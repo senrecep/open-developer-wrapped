@@ -1,0 +1,31 @@
+// Dashboard view model (§10.9, §13.5). Pinned contract, paste-identical with the server-read and web briefs.
+import type { CivilDate, ConnectionId, InstantUtc, NotCollectedReason, ProviderId } from '@odw/domain';
+import type { RepoScope } from '@odw/analytics';
+
+export type KpiId = 'commits' | 'active_days' | 'current_streak' | 'longest_streak' | 'active_repos' | 'prs_merged' | 'reviews_given' | 'lines_changed';
+export type TileState =
+  | { kind: 'value'; value: number; display: string }
+  | { kind: 'zero' }
+  | { kind: 'partial'; lowerBound: number; display: string /* '≥ 12' */; missingRepos: Array<{ fullName: string; reason: string }> }
+  | { kind: 'unavailable'; reason: string; providerIds: ProviderId[]; caveat: string | null; aboutHref: string }
+  | { kind: 'not_collected'; reason: NotCollectedReason; cta: { label: string; href: string } }
+  | { kind: 'identity_unresolved'; cta: { label: string; href: '/identity' } };
+export interface TileModel { id: KpiId; label: string; state: TileState; detail: string | null; aboutHref: string }
+export interface ChartPoint { key: string; label: string; value: number }
+export interface HeatmapModel { source: 'activity' | 'contributions'; calendarLabel: string; caveat: string | null; weeks: Array<Array<{ date: CivilDate; count: number; level: 0 | 1 | 2 | 3 | 4 } | null>> }
+export type Section<T> = { state: 'ready'; data: T } | { state: 'empty'; message: string } | { state: 'unavailable'; reason: string; caveat: string | null } | { state: 'not_collected'; cta: { label: string; href: string } };
+export interface DashboardViewModel {
+  schemaVersion: 1; configHash: string; state: 'empty' | 'ready';
+  header: { period: { kind: 'year' | 'month' | 'custom'; start: CivilDate; endExclusive: CivilDate; label: string }; availableYears: number[]; scope: RepoScope | 'mixed'; providers: Array<{ connectionId: ConnectionId; providerId: ProviderId; selected: boolean }>; lastSyncAt: InstantUtc | null; stale: boolean };
+  kpis: TileModel[]; // exactly 8, in KpiId order
+  heatmap: { activity: HeatmapModel; contributions: HeatmapModel | null };
+  monthly: Section<ChartPoint[]>; punchCard: Section<{ weekdays: string[]; cells: number[][]; max: number }>;
+  topRepos: Section<Array<{ label: string; fullNames: string[]; commits: number; prs: number }>>;
+  languages: Section<{ shares: Array<{ language: string; share: number }>; approximate: boolean; caption: string }>;
+  prFunnel: Section<{ opened: number; merged: number; closed: number; open: number; draft: number; mergedDateUnknown: number }>;
+  prLifetime: Section<{ medianHours: number; p90Hours: number }>;
+  reviewDonut: Section<Array<{ state: string; count: number }>>;
+  providerSplit: Array<{ connectionId: ConnectionId; providerId: ProviderId; commits: number | null; prsMerged: number | null; reviewsGiven: number | null }>;
+  coverage: { ratio: number | null; blocking: boolean; failingRepos: Array<{ fullName: string; reason: string }> };
+  syncIssues: Array<{ code: string; fullName: string | null; count: number }>;
+}
