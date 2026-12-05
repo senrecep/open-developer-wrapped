@@ -37,8 +37,9 @@ never part of a share: shares are built from an allow-list of aggregates and nam
 Every provider request goes through a route allow-list (see [provider-guide.md](provider-guide.md)). The GitHub
 allow-list contains no contents, git data, blob, archive, tarball, zipball, compare or file endpoints and no write
 methods; GraphQL is limited to a fixed set of read-only query documents. A request outside the list is refused before
-it leaves the server. The one commit-detail endpoint used for line stats keeps the totals and discards any per-file
-patch while parsing.
+it leaves the server. The one commit-detail endpoint used for line stats keeps the totals, the commit message and the
+signature verdict, and discards any per-file patch, file name and signature payload while parsing. The message is
+handled like any other: parsed, then dropped unless you chose to store messages.
 
 The GitHub App and fine-grained token need the **Contents: read** permission only because GitHub ties commit history
 to it ([github-setup.md](github-setup.md)).
@@ -69,7 +70,10 @@ Then:
 - **Delete data** (`delete_data`): every row the connection owns is deleted in one transaction (commit and pull request
   observations, reviews, comments, languages, contribution days, coverage, checkpoints, sync jobs and runs, aliases
   it suggested, and the connection itself). Shared rows that no other connection references any more are removed too.
-  Data of your other connections is not touched.
+  Data of your other connections is not touched. A review or review comment on a pull request that another
+  connection still lists is kept only if that connection would store it itself: a connection that found the pull
+  request through its own pull request listing keeps all of them; one that found it only through its review
+  contributions keeps just its own account's reviews and comments, and the rest are deleted.
 
 ### Secure delete
 
