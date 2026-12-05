@@ -1,0 +1,18 @@
+{
+  "description": "Bitbucket 429: text/plain body, no rate-limit headers.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user/workspaces?pagelen=100"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "bodyText": "Rate limit for this resource has been exceeded"
+      }
+    }
+  ]
+}

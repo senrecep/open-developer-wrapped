@@ -1,0 +1,51 @@
+{
+  "description": "Viewer account and emails.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "user",
+          "uuid": "{00000000-0000-4000-8000-000000000001}",
+          "account_id": "557058:00000000-0000-4000-8000-000000000001",
+          "nickname": "octocat",
+          "display_name": "Octo Cat"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user/emails?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "email": "OctoCat@Example.com",
+              "is_confirmed": true,
+              "is_primary": true
+            },
+            {
+              "email": "octo.unconfirmed@example.com",
+              "is_confirmed": false
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

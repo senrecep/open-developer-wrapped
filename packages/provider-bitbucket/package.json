@@ -19,6 +19,10 @@
   },
   "dependencies": {
     "@odw/domain": "workspace:*",
-    "@odw/provider-sdk": "workspace:*"
+    "@odw/provider-sdk": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "msw": "3.0.9"
   }
 }

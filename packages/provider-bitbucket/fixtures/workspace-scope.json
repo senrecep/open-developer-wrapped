@@ -1,0 +1,176 @@
+{
+  "description": "Three workspaces; the API token is scoped away from the middle one (403) and a fourth is gone (404).",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user/workspaces?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "workspace_access",
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-team",
+                "uuid": "{20000000-0000-4000-8000-000000000001}"
+              }
+            },
+            {
+              "type": "workspace_access",
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-private",
+                "uuid": "{20000000-0000-4000-8000-000000000003}"
+              }
+            },
+            {
+              "type": "workspace_access",
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-gone",
+                "uuid": "{20000000-0000-4000-8000-000000000004}"
+              }
+            },
+            {
+              "type": "workspace_access",
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-labs",
+                "uuid": "{20000000-0000-4000-8000-000000000002}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "repository",
+              "uuid": "{10000000-0000-4000-8000-000000000001}",
+              "full_name": "octo-team/hello-world",
+              "name": "hello-world",
+              "slug": "hello-world",
+              "description": "",
+              "is_private": true,
+              "mainbranch": {
+                "type": "branch",
+                "name": "main"
+              },
+              "created_on": "2025-01-10T09:00:00.123456+00:00",
+              "updated_on": "2026-05-20T10:00:00.654321+00:00",
+              "language": "typescript",
+              "links": {
+                "html": {
+                  "href": "https://bitbucket.org/octo-team/hello-world"
+                }
+              },
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-team",
+                "uuid": "{20000000-0000-4000-8000-000000000001}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-private?pagelen=100"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "error",
+          "error": {
+            "message": "Your credentials lack one or more required privilege scopes."
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-gone?pagelen=100"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "error",
+          "error": {
+            "message": "Workspace not found"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-labs?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "repository",
+              "uuid": "{10000000-0000-4000-8000-000000000003}",
+              "full_name": "octo-labs/spoon",
+              "name": "spoon",
+              "slug": "spoon",
+              "description": "",
+              "is_private": true,
+              "mainbranch": {
+                "type": "branch",
+                "name": "main"
+              },
+              "created_on": "2025-01-10T09:00:00.123456+00:00",
+              "updated_on": "2026-05-20T10:00:00.654321+00:00",
+              "language": "typescript",
+              "links": {
+                "html": {
+                  "href": "https://bitbucket.org/octo-labs/spoon"
+                }
+              },
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-labs",
+                "uuid": "{20000000-0000-4000-8000-000000000002}"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

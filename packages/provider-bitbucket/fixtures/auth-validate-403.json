@@ -1,0 +1,43 @@
+{
+  "description": "Token validation: workspace scope missing.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "user",
+          "uuid": "{00000000-0000-4000-8000-000000000001}",
+          "account_id": "557058:00000000-0000-4000-8000-000000000001",
+          "nickname": "octocat",
+          "display_name": "Octo Cat"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user/workspaces?pagelen=1"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "error",
+          "error": {
+            "message": "Your credentials lack one or more required privilege scopes."
+          }
+        }
+      }
+    }
+  ]
+}

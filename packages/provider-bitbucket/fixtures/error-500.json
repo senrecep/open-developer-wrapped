@@ -1,0 +1,18 @@
+{
+  "description": "Workspace listing server error.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user/workspaces?pagelen=100"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "text/html"
+        },
+        "bodyText": "<html><body>Internal error</body></html>"
+      }
+    }
+  ]
+}

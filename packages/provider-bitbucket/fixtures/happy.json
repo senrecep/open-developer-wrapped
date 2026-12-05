@@ -1,0 +1,750 @@
+{
+  "description": "Synthetic happy path: two workspaces, three repositories (paged), commits, pull requests and PR sub-resources.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user/workspaces?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 100,
+          "values": [
+            {
+              "type": "workspace_access",
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-team",
+                "uuid": "{20000000-0000-4000-8000-000000000001}"
+              }
+            },
+            {
+              "type": "workspace_access",
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-labs",
+                "uuid": "{20000000-0000-4000-8000-000000000002}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 1,
+          "values": [
+            {
+              "type": "repository",
+              "uuid": "{10000000-0000-4000-8000-000000000001}",
+              "full_name": "octo-team/hello-world",
+              "name": "hello-world",
+              "slug": "hello-world",
+              "description": "",
+              "is_private": true,
+              "mainbranch": {
+                "type": "branch",
+                "name": "main"
+              },
+              "created_on": "2025-01-10T09:00:00.123456+00:00",
+              "updated_on": "2026-05-20T10:00:00.654321+00:00",
+              "language": "typescript",
+              "links": {
+                "html": {
+                  "href": "https://bitbucket.org/octo-team/hello-world"
+                }
+              },
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-team",
+                "uuid": "{20000000-0000-4000-8000-000000000001}"
+              }
+            }
+          ],
+          "next": "https://api.bitbucket.org/2.0/repositories/octo-team?pagelen=100&page=2"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team?pagelen=100&page=2"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 1,
+          "values": [
+            {
+              "type": "repository",
+              "uuid": "{10000000-0000-4000-8000-000000000002}",
+              "full_name": "octo-team/spoon-fork",
+              "name": "spoon-fork",
+              "slug": "spoon-fork",
+              "description": "A fork",
+              "is_private": false,
+              "mainbranch": null,
+              "created_on": "2025-01-10T09:00:00.123456+00:00",
+              "updated_on": "2026-05-20T10:00:00.654321+00:00",
+              "language": "typescript",
+              "links": {
+                "html": {
+                  "href": "https://bitbucket.org/octo-team/spoon-fork"
+                }
+              },
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-team",
+                "uuid": "{20000000-0000-4000-8000-000000000001}"
+              },
+              "parent": {
+                "type": "repository",
+                "full_name": "octo-labs/spoon",
+                "uuid": "{00000000-0000-4000-8000-000000000077}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-labs?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 100,
+          "values": [
+            {
+              "type": "repository",
+              "uuid": "{10000000-0000-4000-8000-000000000003}",
+              "full_name": "octo-labs/spoon",
+              "name": "spoon",
+              "slug": "spoon",
+              "description": "",
+              "is_private": true,
+              "mainbranch": {
+                "type": "branch",
+                "name": "main"
+              },
+              "created_on": "2025-01-10T09:00:00.123456+00:00",
+              "updated_on": "2026-05-20T10:00:00.654321+00:00",
+              "language": "",
+              "links": {
+                "html": {
+                  "href": "https://bitbucket.org/octo-labs/spoon"
+                }
+              },
+              "workspace": {
+                "type": "workspace",
+                "slug": "octo-labs",
+                "uuid": "{20000000-0000-4000-8000-000000000002}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commits?include=main&pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 2,
+          "values": [
+            {
+              "type": "commit",
+              "hash": "cccccccccccccccccccccccccccccccccccccccc",
+              "date": "2026-05-03T12:00:00+02:00",
+              "message": "feat: add greeting",
+              "author": {
+                "type": "author",
+                "raw": "Octo Cat <OctoCat@Example.com>",
+                "user": {
+                  "type": "user",
+                  "uuid": "{00000000-0000-4000-8000-000000000001}",
+                  "account_id": "557058:00000000-0000-4000-8000-000000000001",
+                  "nickname": "octocat",
+                  "display_name": "Octo Cat"
+                }
+              },
+              "parents": [
+                {
+                  "type": "commit",
+                  "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ]
+            },
+            {
+              "type": "commit",
+              "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "date": "2026-05-02T08:30:00.000000+00:00",
+              "message": "chore: bump version",
+              "author": {
+                "type": "author",
+                "raw": "Pipelines Bot <bot@example.com>",
+                "user": {
+                  "type": "app_user",
+                  "uuid": "{00000000-0000-4000-8000-000000000009}",
+                  "display_name": "Pipelines Bot"
+                }
+              },
+              "parents": [
+                {
+                  "type": "commit",
+                  "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              ]
+            }
+          ],
+          "next": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commits?include=main&pagelen=100&ctx=c3RhcnQ&page=YWJjZA"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commits?include=main&pagelen=100&ctx=c3RhcnQ&page=YWJjZA"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 2,
+          "values": [
+            {
+              "type": "commit",
+              "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "date": "2026-05-01T09:00:00+00:00",
+              "message": "initial commit",
+              "author": {
+                "type": "author",
+                "raw": "Unlinked Dev <unlinked@example.com>"
+              },
+              "parents": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&sort=-updated_on&fields=%2Bvalues.participants&pagelen=50"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 50,
+          "values": [
+            {
+              "type": "pullrequest",
+              "id": 7,
+              "title": "Add greeting",
+              "state": "MERGED",
+              "draft": false,
+              "author": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000001}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000001",
+                "nickname": "octocat",
+                "display_name": "Octo Cat"
+              },
+              "created_on": "2026-05-04T10:00:00.000000+00:00",
+              "updated_on": "2026-05-09T10:00:00.000000+00:00",
+              "merge_commit": {
+                "hash": "dddddddddddd"
+              },
+              "participants": [
+                {
+                  "type": "participant",
+                  "user": {
+                    "type": "user",
+                    "uuid": "{00000000-0000-4000-8000-000000000002}",
+                    "account_id": "557058:00000000-0000-4000-8000-000000000002",
+                    "nickname": "hubot",
+                    "display_name": "Hu Bot"
+                  },
+                  "role": "REVIEWER",
+                  "approved": true,
+                  "state": "approved",
+                  "participated_on": "2026-05-05T10:00:00+00:00"
+                },
+                {
+                  "type": "participant",
+                  "user": {
+                    "type": "user",
+                    "uuid": "{00000000-0000-4000-8000-000000000003}",
+                    "account_id": "557058:00000000-0000-4000-8000-000000000003",
+                    "nickname": "monalisa",
+                    "display_name": "Mona Lisa"
+                  },
+                  "role": "PARTICIPANT",
+                  "approved": false,
+                  "state": null,
+                  "participated_on": "2026-05-06T10:00:00+00:00"
+                }
+              ]
+            },
+            {
+              "type": "pullrequest",
+              "id": 8,
+              "title": "Draft idea",
+              "state": "OPEN",
+              "draft": true,
+              "author": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000001}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000001",
+                "nickname": "octocat",
+                "display_name": "Octo Cat"
+              },
+              "created_on": "2026-05-07T10:00:00+00:00",
+              "updated_on": "2026-05-08T10:00:00+00:00",
+              "merge_commit": null,
+              "participants": []
+            },
+            {
+              "type": "pullrequest",
+              "id": 6,
+              "title": "Old attempt",
+              "state": "DECLINED",
+              "author": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000002}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000002",
+                "nickname": "hubot",
+                "display_name": "Hu Bot"
+              },
+              "created_on": "2026-04-01T10:00:00+00:00",
+              "updated_on": "2026-04-02T10:00:00+00:00",
+              "participants": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/refs/branches?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 100,
+          "values": [
+            {
+              "type": "branch",
+              "name": "main",
+              "target": {
+                "hash": "cccccccccccccccccccccccccccccccccccccccc"
+              }
+            },
+            {
+              "type": "branch",
+              "name": "feature/greeting",
+              "target": {
+                "hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "repository",
+          "uuid": "{10000000-0000-4000-8000-000000000001}",
+          "full_name": "octo-team/hello-world",
+          "name": "hello-world",
+          "slug": "hello-world",
+          "description": "",
+          "is_private": true,
+          "mainbranch": {
+            "type": "branch",
+            "name": "main"
+          },
+          "created_on": "2025-01-10T09:00:00.123456+00:00",
+          "updated_on": "2026-05-20T10:00:00.654321+00:00",
+          "language": "typescript",
+          "links": {
+            "html": {
+              "href": "https://bitbucket.org/octo-team/hello-world"
+            }
+          },
+          "workspace": {
+            "type": "workspace",
+            "slug": "octo-team",
+            "uuid": "{20000000-0000-4000-8000-000000000001}"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commit/cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "commit",
+          "hash": "cccccccccccccccccccccccccccccccccccccccc",
+          "date": "2026-05-03T12:00:00+00:00",
+          "message": "message 0",
+          "author": {
+            "raw": "Octo Cat <octocat@example.com>",
+            "user": {
+              "type": "user",
+              "uuid": "{00000000-0000-4000-8000-000000000001}",
+              "account_id": "557058:00000000-0000-4000-8000-000000000001",
+              "nickname": "octocat",
+              "display_name": "Octo Cat"
+            }
+          },
+          "parents": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "commit",
+          "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "date": "2026-05-02T12:00:00+00:00",
+          "message": "message 1",
+          "author": {
+            "raw": "Octo Cat <octocat@example.com>",
+            "user": {
+              "type": "user",
+              "uuid": "{00000000-0000-4000-8000-000000000001}",
+              "account_id": "557058:00000000-0000-4000-8000-000000000001",
+              "nickname": "octocat",
+              "display_name": "Octo Cat"
+            }
+          },
+          "parents": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "commit",
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "date": "2026-05-01T12:00:00+00:00",
+          "message": "message 2",
+          "author": {
+            "raw": "Octo Cat <octocat@example.com>",
+            "user": {
+              "type": "user",
+              "uuid": "{00000000-0000-4000-8000-000000000001}",
+              "account_id": "557058:00000000-0000-4000-8000-000000000001",
+              "nickname": "octocat",
+              "display_name": "Octo Cat"
+            }
+          },
+          "parents": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/pullrequests/7/activity?pagelen=50"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 50,
+          "values": [
+            {
+              "pull_request": {
+                "id": 7
+              },
+              "update": {
+                "state": "MERGED",
+                "date": "2026-05-08T15:00:00.000000+00:00",
+                "author": {
+                  "type": "user",
+                  "uuid": "{00000000-0000-4000-8000-000000000001}",
+                  "account_id": "557058:00000000-0000-4000-8000-000000000001",
+                  "nickname": "octocat",
+                  "display_name": "Octo Cat"
+                }
+              }
+            },
+            {
+              "pull_request": {
+                "id": 7
+              },
+              "approval": {
+                "date": "2026-05-06T11:00:00.000000+00:00",
+                "user": {
+                  "type": "user",
+                  "uuid": "{00000000-0000-4000-8000-000000000002}",
+                  "account_id": "557058:00000000-0000-4000-8000-000000000002",
+                  "nickname": "hubot",
+                  "display_name": "Hu Bot"
+                }
+              }
+            },
+            {
+              "pull_request": {
+                "id": 7
+              },
+              "comment": {
+                "id": 101
+              }
+            },
+            {
+              "pull_request": {
+                "id": 7
+              },
+              "update": {
+                "state": "OPEN",
+                "date": "2026-05-04T10:00:00.000000+00:00",
+                "author": {
+                  "type": "user",
+                  "uuid": "{00000000-0000-4000-8000-000000000001}",
+                  "account_id": "557058:00000000-0000-4000-8000-000000000001",
+                  "nickname": "octocat",
+                  "display_name": "Octo Cat"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/pullrequests/7"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "pullrequest",
+          "id": 7,
+          "title": "Add greeting",
+          "state": "MERGED",
+          "author": {
+            "type": "user",
+            "uuid": "{00000000-0000-4000-8000-000000000001}",
+            "account_id": "557058:00000000-0000-4000-8000-000000000001",
+            "nickname": "octocat",
+            "display_name": "Octo Cat"
+          },
+          "created_on": "2026-05-04T10:00:00+00:00",
+          "updated_on": "2026-05-09T10:00:00+00:00",
+          "merge_commit": {
+            "hash": "dddddddddddd"
+          },
+          "participants": [
+            {
+              "user": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000002}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000002",
+                "nickname": "hubot",
+                "display_name": "Hu Bot"
+              },
+              "role": "REVIEWER",
+              "approved": true,
+              "state": "approved"
+            },
+            {
+              "user": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000003}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000003",
+                "nickname": "monalisa",
+                "display_name": "Mona Lisa"
+              },
+              "role": "PARTICIPANT",
+              "approved": false,
+              "state": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/pullrequests/7/commits?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 100,
+          "values": [
+            {
+              "hash": "cccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/pullrequests/7/comments?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 100,
+          "values": [
+            {
+              "type": "pullrequest_comment",
+              "id": 101,
+              "created_on": "2026-05-05T09:00:00.000000+00:00",
+              "user": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000002}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000002",
+                "nickname": "hubot",
+                "display_name": "Hu Bot"
+              },
+              "inline": {
+                "path": "src/hidden-path.ts",
+                "to": 3
+              },
+              "content": {
+                "raw": "nit"
+              }
+            },
+            {
+              "type": "pullrequest_comment",
+              "id": 102,
+              "created_on": "2026-05-05T09:30:00+00:00",
+              "user": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000003}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000003",
+                "nickname": "monalisa",
+                "display_name": "Mona Lisa"
+              },
+              "content": {
+                "raw": "looks good"
+              }
+            },
+            {
+              "type": "pullrequest_comment",
+              "id": 103,
+              "created_on": "2026-05-05T09:40:00+00:00",
+              "user": {
+                "type": "user",
+                "uuid": "{00000000-0000-4000-8000-000000000003}",
+                "account_id": "557058:00000000-0000-4000-8000-000000000003",
+                "nickname": "monalisa",
+                "display_name": "Mona Lisa"
+              },
+              "deleted": true,
+              "content": {
+                "raw": ""
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

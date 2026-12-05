@@ -1,0 +1,21 @@
+{
+  "description": "Token validation: expired token.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user"
+      },
+      "response": {
+        "status": 401,
+        "headers": {},
+        "body": {
+          "type": "error",
+          "error": {
+            "message": "Unauthorized"
+          }
+        }
+      }
+    }
+  ]
+}

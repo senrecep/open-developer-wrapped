@@ -1,0 +1,22 @@
+{
+  "description": "OAuth refresh with a revoked refresh token.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://bitbucket.org/site/oauth2/access_token",
+        "bodyText": "grant_type=refresh_token&refresh_token=bb-synthetic-refresh-1"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "invalid_grant",
+          "error_description": "Invalid refresh_token"
+        }
+      }
+    }
+  ]
+}

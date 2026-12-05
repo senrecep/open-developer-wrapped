@@ -1,0 +1,102 @@
+{
+  "description": "Commit walk of a branch minus main, two pages linked by opaque ctx/page tokens, in topological (not date) order.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commits?include=feature%2Fgreeting&exclude=main&pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "commit",
+              "hash": "ffffffffffffffffffffffffffffffffffffffff",
+              "date": "2026-05-01T08:00:00+00:00",
+              "message": "fix: late commit with early date",
+              "author": {
+                "raw": "Spoon Knife <spoon@example.com>",
+                "user": {
+                  "type": "user",
+                  "uuid": "{00000000-0000-4000-8000-000000000004}",
+                  "account_id": "557058:00000000-0000-4000-8000-000000000004",
+                  "nickname": "spoon-knife",
+                  "display_name": "Spoon Knife"
+                }
+              },
+              "parents": [
+                {
+                  "type": "commit",
+                  "hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                }
+              ]
+            },
+            {
+              "type": "commit",
+              "hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "date": "2026-05-10T08:00:00+00:00",
+              "message": "feat: early commit with late date",
+              "author": {
+                "raw": "Uuid Only <uuid-only@example.com>",
+                "user": {
+                  "type": "user",
+                  "uuid": "{00000000-0000-4000-8000-000000000005}",
+                  "nickname": "uuid-only",
+                  "display_name": "Uuid Only"
+                }
+              },
+              "parents": [
+                {
+                  "type": "commit",
+                  "hash": "cccccccccccccccccccccccccccccccccccccccc"
+                }
+              ]
+            }
+          ],
+          "next": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commits?include=feature%2Fgreeting&exclude=main&pagelen=100&ctx=Y3R4LTE&page=ZmZmZg"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/commits?include=feature%2Fgreeting&exclude=main&pagelen=100&ctx=Y3R4LTE&page=ZmZmZg"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "commit",
+              "hash": "dddddddddddddddddddddddddddddddddddddddd",
+              "date": "2026-05-09T08:00:00+00:00",
+              "message": "Merge branch",
+              "author": {
+                "raw": "no email here"
+              },
+              "parents": [
+                {
+                  "type": "commit",
+                  "hash": "cccccccccccccccccccccccccccccccccccccccc"
+                },
+                {
+                  "type": "commit",
+                  "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "description": "OAuth code exchange.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://bitbucket.org/site/oauth2/access_token",
+        "bodyText": "grant_type=authorization_code&code=synthetic-code-1"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "access_token": "bb-synthetic-access-1",
+          "refresh_token": "bb-synthetic-refresh-1",
+          "token_type": "bearer",
+          "expires_in": 7200,
+          "scopes": "account email repository pullrequest",
+          "state": "authorization_code"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "description": "Branch list answered 429 once (text/plain, no headers), then 200.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/refs/branches?pagelen=100"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "bodyText": "Rate limit for this resource has been exceeded"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/refs/branches?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 100,
+          "values": [
+            {
+              "name": "main",
+              "target": {
+                "hash": "cccccccccccccccccccccccccccccccccccccccc"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "description": "Viewer account; email list forbidden.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "user",
+          "uuid": "{00000000-0000-4000-8000-000000000005}",
+          "nickname": "uuid-only",
+          "display_name": "Uuid Only"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/user/emails?pagelen=100"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "error",
+          "error": {
+            "message": "Forbidden"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "description": "Diffstat over two pages, a same-origin redirect, a cross-origin redirect and a missing commit.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?pagelen=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "diffstat",
+              "status": "modified",
+              "lines_added": 10,
+              "lines_removed": 2,
+              "old": {
+                "path": "secret-dir/alpha-file.ts"
+              },
+              "new": {
+                "path": "secret-dir/alpha-file.ts"
+              }
+            },
+            {
+              "type": "diffstat",
+              "status": "modified",
+              "lines_added": 5,
+              "lines_removed": 0,
+              "old": {
+                "path": "secret-dir/beta-file.ts"
+              },
+              "new": {
+                "path": "secret-dir/beta-file.ts"
+              }
+            }
+          ],
+          "next": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?pagelen=100&page=2"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?pagelen=100&page=2"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "diffstat",
+              "status": "modified",
+              "lines_added": 1,
+              "lines_removed": 7,
+              "old": {
+                "path": "secret-dir/gamma-file.ts"
+              },
+              "new": {
+                "path": "secret-dir/gamma-file.ts"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?pagelen=100"
+      },
+      "response": {
+        "status": 302,
+        "headers": {
+          "location": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?pagelen=100&page=1"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?pagelen=100&page=1"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "content-type": "application/json"
+        },
+        "body": {
+          "values": [
+            {
+              "type": "diffstat",
+              "status": "modified",
+              "lines_added": 3,
+              "lines_removed": 3,
+              "old": {
+                "path": "secret-dir/delta-file.ts"
+              },
+              "new": {
+                "path": "secret-dir/delta-file.ts"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/cccccccccccccccccccccccccccccccccccccccc?pagelen=100"
+      },
+      "response": {
+        "status": 302,
+        "headers": {
+          "location": "https://example.com/elsewhere/diffstat"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.bitbucket.org/2.0/repositories/octo-team/hello-world/diffstat/dddddddddddddddddddddddddddddddddddddddd?pagelen=100"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "error",
+          "error": {
+            "message": "Commit not found"
+          }
+        }
+      }
+    }
+  ]
+}
