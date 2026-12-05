@@ -11,3 +11,28 @@ export * from './contract.js';
 export type * from './dto.js';
 export * from './errors.js';
 export type * from './infra.js';
+export { abortError, isAbortError, throwIfAborted } from './abort.js';
+export {
+  classifyCommon,
+  failureFromResponse,
+  isSuccess,
+  parseRetryAfterMs,
+  readJson,
+  serverDateOf,
+  type ResponseClassifier,
+} from './classify.js';
+export { createRateGovernor, type RateGovernorOptions, type SnapshotRateGovernor } from './governor.js';
+export * from './http/index.js';
+export {
+  nextLinkUrl,
+  paginateConnection,
+  paginateLink,
+  paginateNextField,
+  withCostCap,
+  type ConnectionPage,
+  type ConnectionPaginatorOptions,
+  type LinkPaginatorOptions,
+  type NextFieldPaginatorOptions,
+} from './pagination.js';
+export { contractRangeSatisfied, createProviderRegistry } from './registry.js';
+export { dtoSchemas, parseDto, type DtoSchemaDriftChecks, type DtoSchemaName } from './schemas.js';

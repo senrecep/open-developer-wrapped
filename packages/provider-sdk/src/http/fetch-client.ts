@@ -1,0 +1,99 @@
+// The only place that touches the global fetch (rule R10). No undici dependency: Node's built-in fetch.
+import { abortError, isAbortError, throwIfAborted } from '../abort.js';
+import { ProviderFailure } from '../errors.js';
+import type { Clock, HttpClient, HttpRequest, HttpResponse } from '../infra.js';
+
+const RETRY_STATUSES = new Set([502, 503, 504]);
+const BASE_DELAY_MS = 500;
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+export interface FetchHttpClientOptions {
+  clock: Clock;
+  userAgent: string;
+  /** Extra attempts after the first one, on network errors and 502/503/504 only. Default 2. */
+  maxRetries?: number;
+  /** Per-attempt timeout; a timeout counts as a network error. Default 60 s. */
+  timeoutMs?: number;
+  /** Jitter source in [0, 1). Default Math.random. */
+  random?: () => number;
+}
+
+/**
+ * Raw transport: `redirect: 'manual'` (3xx responses are returned as-is for the guard to judge), lowercase response
+ * headers, the body as text. Retries network errors and 502/503/504 at most `maxRetries` times with jittered
+ * 500 ms * 2^n waits on `clock.sleep`. A network error that survives the retries becomes ProviderFailure Transient
+ * (no status, no URL); a final 502/503/504 is returned for the adapter to classify. Never logs.
+ */
+export function createFetchHttpClient(o: FetchHttpClientOptions): HttpClient {
+  const maxRetries = o.maxRetries ?? 2;
+  if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new RangeError('maxRetries must be a non-negative integer');
+  const timeoutMs = o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const random = o.random ?? Math.random;
+
+  const backoff = (attempt: number, signal: AbortSignal): Promise<void> => {
+    const base = BASE_DELAY_MS * 2 ** attempt;
+    // Equal jitter: half fixed, half random, so waits never collapse to zero.
+    return o.clock.sleep(Math.round(base / 2 + random() * (base / 2)), signal);
+  };
+
+  return {
+    async send(req: HttpRequest, signal: AbortSignal): Promise<HttpResponse> {
+      for (let attempt = 0; ; attempt++) {
+        throwIfAborted(signal);
+        let outcome: HttpResponse | 'network_error';
+        try {
+          outcome = await attemptOnce(req, o.userAgent, signal, timeoutMs);
+        } catch (e) {
+          if (signal.aborted) throw abortError(signal);
+          if (isAbortError(e)) throw e;
+          outcome = 'network_error';
+        }
+        const retryable = outcome === 'network_error' || RETRY_STATUSES.has(outcome.status);
+        if (retryable && attempt < maxRetries) {
+          await sleepOrAbort(() => backoff(attempt, signal), signal);
+          continue;
+        }
+        if (outcome === 'network_error') throw new ProviderFailure({ kind: 'Transient', retryable: true });
+        return outcome;
+      }
+    },
+  };
+}
+
+async function sleepOrAbort(sleep: () => Promise<void>, signal: AbortSignal): Promise<void> {
+  try {
+    await sleep();
+  } catch (e) {
+    if (signal.aborted) throw abortError(signal);
+    throw e;
+  }
+  throwIfAborted(signal);
+}
+
+async function attemptOnce(req: HttpRequest, userAgent: string, signal: AbortSignal, timeoutMs: number): Promise<HttpResponse> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const combined = AbortSignal.any([signal, timeout]);
+  const headers: Record<string, string> = { ...req.headers, 'user-agent': userAgent };
+  const init: RequestInit = { method: req.method, headers, redirect: 'manual', signal: combined };
+  if (req.body !== undefined) init.body = req.body;
+  let res: Response;
+  try {
+    res = await fetch(req.url, init);
+  } catch (e) {
+    // A timeout is a network error for the retry policy; a caller abort is handled by send().
+    if (timeout.aborted && !signal.aborted) throw new Error('request timed out');
+    throw e;
+  }
+  let bodyText: string;
+  try {
+    bodyText = req.method === 'HEAD' ? '' : await res.text();
+  } catch (e) {
+    if (timeout.aborted && !signal.aborted) throw new Error('response timed out');
+    throw e;
+  }
+  const out: Record<string, string> = {};
+  res.headers.forEach((value, name) => {
+    out[name.toLowerCase()] = value;
+  });
+  return { status: res.status, headers: out, bodyText };
+}

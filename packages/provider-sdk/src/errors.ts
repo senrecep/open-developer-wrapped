@@ -12,8 +12,8 @@ export type ProviderError =
   /** Includes "no access" on providers that 404 private resources. */
   | { kind: 'NotFound'; resource: NotFoundResource }
   | { kind: 'RateLimited'; resetAt?: InstantUtc; retryAfterMs?: number; scope: RateLimitScope }
-  /** 5xx, gateway timeouts, ECONNRESET, DNS, TLS handshake timeout. */
-  | { kind: 'Transient'; status?: number; retryable: true }
+  /** 5xx, gateway timeouts, ECONNRESET, DNS, TLS handshake timeout. `halvePageSize`: retry with half the page size (502/504). */
+  | { kind: 'Transient'; status?: number; retryable: true; halvePageSize?: true }
   | { kind: 'PartialFailure'; succeeded: number; failed: Array<{ item: string; error: ProviderError }> }
   /** Schema mismatch => mapper/contract bug, not retryable. */
   | { kind: 'InvalidResponse'; detail: string }

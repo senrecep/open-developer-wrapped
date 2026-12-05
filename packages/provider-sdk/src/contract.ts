@@ -14,7 +14,8 @@ import type {
   CommitDTO,
   CommitQuery,
   CommitStatsDTO,
-  ContributionDayDTO,
+  ContributedRepositoryDTO,
+  ContributionCalendarDTO,
   Cursor,
   LanguageDTO,
   Page,
@@ -26,7 +27,7 @@ import type {
   ReviewCommentDTO,
   ReviewDTO,
 } from './dto.js';
-import type { Credentials, HttpRequest, ProviderDeps, RateBucketSeed, TokenSet } from './infra.js';
+import type { Credentials, HttpRequest, ProviderDeps, RateBucketSeed, Secret, TokenSet } from './infra.js';
 
 /** Semver; a major bump = breaking for adapters. */
 export const PROVIDER_CONTRACT_VERSION = '1.0.0';
@@ -45,6 +46,11 @@ export interface ProviderManifest {
   adapterVersion: string;
   instanceKinds: InstanceKind[];
   defaultBaseUrl?: string;
+  /**
+   * Second pinned origin (e.g. a separate OAuth host), used only by 'token' and 'revoke' routes whose `origin` is
+   * 'auth'. Read and GraphQL routes always go to the connection base URL.
+   */
+  authOrigin?: string;
   /** e.g. a pinned API-version header. */
   apiVersions: { pinned: string; header?: { name: string; value: string } };
   /** Web never hard-codes providers. */
@@ -68,15 +74,26 @@ export interface ProviderManifest {
  */
 export type QueryRules = Record<string, { pattern: string; required?: boolean; repeatable?: boolean }>;
 
+/**
+ * Which pinned origin a route lives on: 'api' = the connection base URL (default), 'auth' = manifest.authOrigin.
+ * Only 'token' and 'revoke' routes may use 'auth'.
+ */
+export type RouteOrigin = 'api' | 'auth';
+
+/**
+ * `pathPattern` is relative to the path prefix of its origin (e.g. `/api/v3` on a self-managed base URL) and is
+ * matched in full; `{name}` stands for exactly one non-empty path segment (no `/`, no encoded `/` or `\`, no dot
+ * segment).
+ */
 export type AllowedRoute =
   /** Sync code. */
   | { category: 'read'; method: 'GET' | 'HEAD'; pathPattern: string; query?: QueryRules }
-  /** No query string. */
+  /** No query string. The body must be `{query, variables}` with `query` byte-equal to a listed document. */
   | { category: 'graphql_read'; method: 'POST'; pathPattern: string; persistedQueryIds: string[] }
   /** Auth module only. */
-  | { category: 'token'; method: 'POST'; pathPattern: string; query?: QueryRules }
+  | { category: 'token'; method: 'POST'; pathPattern: string; query?: QueryRules; origin?: RouteOrigin }
   /** Disconnect only. */
-  | { category: 'revoke'; method: 'DELETE' | 'POST'; pathPattern: string; query?: QueryRules };
+  | { category: 'revoke'; method: 'DELETE' | 'POST'; pathPattern: string; query?: QueryRules; origin?: RouteOrigin };
 
 export type AllowedRouteCategory = AllowedRoute['category'];
 
@@ -99,18 +116,34 @@ export interface ProviderRegistry {
 export interface ProviderFactory {
   manifest: ProviderManifest;
   create(deps: ProviderDeps, conn: ConnectionConfig): ProviderAdapter;
+  /**
+   * Persisted GraphQL documents: id -> exact document text. A 'graphql_read' request is allowed only when its
+   * `query` is byte-equal to the document of an id listed in the route's `persistedQueryIds`, and the document
+   * contains no mutation or subscription.
+   */
+  graphqlDocuments?: Readonly<Record<string, string>>;
 }
 
 // ---------- auth ----------
+
+/** Whether a credential kind can write on the provider (ODW itself never writes; 'read_write' drives a UI warning). */
+export type AuthAccess = 'read_only' | 'read_write';
+/** What a credential kind can see: one owner, everything the account can access, or app installations only. */
+export type AuthCoverage = 'single_owner' | 'all_accessible' | 'installations';
+export type OAuthFlow = 'web' | 'device';
 
 export type AuthMethodDescriptor =
   | {
       id: string;
       kind: 'oauth';
+      /** Supported authorization flows: browser redirect and/or device code. */
+      flows: OAuthFlow[];
       pkce: 'required' | 'supported' | 'unsupported' | 'unknown';
       needsClientSecret: boolean;
       scopes: string[];
       refresh: 'rotating' | 'static' | 'none';
+      access: AuthAccess;
+      coverage: AuthCoverage;
     }
   | {
       id: string;
@@ -121,7 +154,25 @@ export type AuthMethodDescriptor =
       requiredScopes: string[];
       forbiddenScopes?: string[];
       createUrl: string;
+      access: AuthAccess;
+      coverage: AuthCoverage;
     };
+
+/** Result of starting a device-code flow. `deviceCode` stays in server memory; only `userCode` is shown. */
+export interface DeviceAuthorization {
+  deviceCode: Secret;
+  userCode: string;
+  verificationUri: string;
+  expiresInSec: number;
+  intervalSec: number;
+}
+
+export type DevicePoll =
+  | { status: 'pending' }
+  | { status: 'slow_down'; intervalSec: number }
+  | { status: 'expired' }
+  | { status: 'denied' }
+  | { status: 'complete'; tokens: TokenSet };
 
 /** The provider account a credential belongs to. */
 export interface ProviderAccount {
@@ -143,6 +194,10 @@ export type RevokeResult = 'revoked' | 'not_supported' | 'failed';
 export interface AuthStrategy {
   beginAuthorization?(p: { redirectUri: string; state: string; codeChallenge?: string }): URL;
   completeAuthorization?(p: { code: string; redirectUri: string; codeVerifier?: string }): Promise<TokenSet>;
+  /** Device flow, step 1 (uses 'token' routes only). */
+  beginDeviceAuthorization?(signal: AbortSignal): Promise<DeviceAuthorization>;
+  /** Device flow, step 2: one poll; the caller honours `intervalSec` and `slow_down`. */
+  pollDeviceAuthorization?(deviceCode: Secret, signal: AbortSignal): Promise<DevicePoll>;
   /** Token kinds: validate the pasted token, return identity, scopes and the credential scope key. */
   validate(creds: Credentials, signal: AbortSignal): Promise<AuthValidation>;
   /** Refresh if the provider supports it; only called by the connections module (single-flight). */
@@ -174,6 +229,16 @@ export interface ProviderAdapter {
   getViewer(signal: AbortSignal): Promise<ProviderAccount & { emails: ViewerEmails }>;
 
   listRepositories(q: { cursor?: Cursor }, signal: AbortSignal): AsyncIterable<Page<RepositoryDTO>>;
+  /** Repositories the viewer contributed to in [from, to] that `listRepositories` may not return (others' repos). */
+  listContributedRepositories?(
+    q: { from: InstantUtc; to: InstantUtc; cursor?: Cursor },
+    signal: AbortSignal,
+  ): AsyncIterable<Page<ContributedRepositoryDTO>>;
+  /**
+   * One repository by its `owner/name` full name, read-only. Sync resolves contributed repositories (above) with it.
+   * Throws `NotFound` / `Forbidden` like any other read when the repository is gone or not visible.
+   */
+  getRepository?(fullName: string, signal: AbortSignal): Promise<RepositoryDTO>;
   listBranches?(repo: RepoRef, q: { cursor?: Cursor }, signal: AbortSignal): AsyncIterable<Page<BranchDTO>>;
   listCommits(repo: RepoRef, q: CommitQuery, signal: AbortSignal): AsyncIterable<Page<CommitDTO>>;
   /** Sums only. */
@@ -186,5 +251,5 @@ export interface ProviderAdapter {
   getContributionCalendar?(
     q: { from: InstantUtc; to: InstantUtc },
     signal: AbortSignal,
-  ): Promise<Availability<ContributionDayDTO[]>>;
+  ): Promise<Availability<ContributionCalendarDTO>>;
 }

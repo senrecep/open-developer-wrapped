@@ -1,6 +1,7 @@
 // Shared infrastructure injected into adapters (report §9.4) and the credential boundary (rule R11).
-// Interfaces only: the HttpClient, RateGovernor and logger implementations are P2 (packages/provider-sdk/src/http/).
+// Interfaces only. Implementations: HttpClient in src/http/, RateGovernor in governor.ts; the logger is the app's.
 import type { ConnectionId, InstantUtc } from '@odw/domain';
+import type { RateLimitScope } from './errors.js';
 
 // ---------- secrets & credentials ----------
 
@@ -75,8 +76,9 @@ export interface HttpResponse {
 }
 
 /**
- * Outbound HTTP for adapters (§9.5, §11.7): enforces manifest.allowedRoutes and their query rules, pins the
- * connection host, follows no redirects, applies AuthStrategy.authorize and the rate governor.
+ * Outbound HTTP for adapters (§9.5, §11.7). The guarded client (createGuardedHttpClient) enforces
+ * manifest.allowedRoutes and their query rules, pins the origin and follows only allowed same-origin redirects.
+ * Adapters apply AuthStrategy.authorize and the rate governor around `send`.
  */
 export interface HttpClient {
   send(req: HttpRequest, signal: AbortSignal): Promise<HttpResponse>;
@@ -96,11 +98,36 @@ export interface RateObservation {
   resetAt?: InstantUtc;
   retryAfterMs?: number;
   status?: number;
+  /**
+   * Set when the adapter classified the response as a rate limit (e.g. a GraphQL 200 whose error names a secondary
+   * limit, §9.3 rows 6-7). A 429 counts as a limit even without it; a 403 only with it or with `remaining: 0`.
+   */
+  limited?: RateLimitScope;
 }
 
+/**
+ * Per-key token buckets (§9.4). Every `acquire` takes a concurrency slot that the next `observe` for the same key
+ * releases (call `observe` after every acquired request, also after failures, or `release` when there is nothing to
+ * observe); a slot that is never released expires after the governor's lease time.
+ */
 export interface RateGovernor {
   acquire(bucket: BucketKey, cost: number, signal: AbortSignal): Promise<void>;
   observe(bucket: BucketKey, o: RateObservation): void;
+  /** Releases one concurrency slot of the key without an observation. */
+  release?(bucket: BucketKey): void;
+}
+
+/** Persisted governor state of one key (table rate_bucket_state). */
+export interface BucketState extends BucketKey {
+  remaining: number;
+  resetAt: InstantUtc;
+  updatedAt: InstantUtc;
+}
+
+/** Synchronous persistence port for governor state; the db layer implements it. */
+export interface GovernorStore {
+  load(k: BucketKey): BucketState | undefined;
+  save(states: readonly BucketState[]): void;
 }
 
 /** Manifest seed for one governor bucket (§9.4 table). */
@@ -138,8 +165,10 @@ export interface RedactingLogger {
 }
 
 export interface ProviderDeps {
-  /** Enforces manifest.allowedRoutes, host pinning, no redirects (§9.5, §11.7). */
+  /** Guarded for 'read' and 'graphql_read' routes: allow-list, host pinning, same-origin redirects only (§9.5, §11.7). */
   http: HttpClient;
+  /** Guarded for 'token' and 'revoke' routes only (auth module and disconnect); may reach manifest.authOrigin. */
+  authHttp: HttpClient;
   /** Buckets keyed (host, providerUserId, bucket). */
   governor: RateGovernor;
   /** From the connections module; refresh is single-flight there. */

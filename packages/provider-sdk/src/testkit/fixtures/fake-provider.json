@@ -1,0 +1,587 @@
+{
+  "manifestId": "fakeprov",
+  "baseUrl": "https://api.example.com",
+  "account": {
+    "id": 583231,
+    "login": "octocat"
+  },
+  "scenarios": {
+    "happy": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "id": 583231,
+            "login": "octocat",
+            "name": "User 1"
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=1"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "link": "<https://api.example.com/user/repos?page=2>; rel=\"next\"",
+            "x-ratelimit-remaining": "4990",
+            "x-ratelimit-reset": "1780275600",
+            "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+          },
+          "body": [
+            {
+              "id": 1296269,
+              "name": "hello-world",
+              "full_name": "octocat/hello-world",
+              "owner": {
+                "id": 583231,
+                "login": "octocat",
+                "type": "User"
+              },
+              "description": "lorem ipsum",
+              "private": false,
+              "fork": false,
+              "archived": false,
+              "default_branch": "main",
+              "created_at": "2025-01-26T19:01:12Z",
+              "updated_at": "2026-05-26T19:14:43Z",
+              "pushed_at": "2026-05-26T19:06:43Z",
+              "html_url": "https://example.com/octocat/hello-world"
+            },
+            {
+              "id": 1296270,
+              "name": "spoon-knife",
+              "full_name": "octocat/spoon-knife",
+              "owner": {
+                "id": 583231,
+                "login": "octocat",
+                "type": "User"
+              },
+              "description": null,
+              "private": true,
+              "fork": true,
+              "archived": false,
+              "default_branch": "main",
+              "created_at": "2025-02-01T10:00:00Z",
+              "html_url": "https://example.com/octocat/spoon-knife"
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=2"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "link": "<https://api.example.com/user/repos?page=1>; rel=\"prev\", <https://api.example.com/user/repos?page=3>; rel=\"next\"",
+            "x-ratelimit-remaining": "4989",
+            "x-ratelimit-reset": "1780275600"
+          },
+          "body": [
+            {
+              "id": 1296271,
+              "name": "linguist",
+              "full_name": "octo-org/linguist",
+              "owner": {
+                "id": 9919,
+                "login": "octo-org",
+                "type": "Organization"
+              },
+              "description": "lorem ipsum dolor sit amet",
+              "private": false,
+              "fork": false,
+              "archived": true,
+              "default_branch": "trunk",
+              "html_url": "https://example.com/octo-org/linguist"
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=3"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "link": "<https://api.example.com/user/repos?page=2>; rel=\"prev\"",
+            "x-ratelimit-remaining": "4988"
+          },
+          "body": [
+            {
+              "id": 1296272,
+              "name": "empty",
+              "full_name": "octo-org/empty",
+              "owner": {
+                "id": 9919,
+                "login": "octo-org",
+                "type": "Organization"
+              },
+              "description": null,
+              "private": false,
+              "fork": false,
+              "archived": false,
+              "html_url": "https://example.com/octo-org/empty"
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/repos/octocat/hello-world/commits?sha=main"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "link": "<https://api.example.com/repos/octocat/hello-world/commits?sha=main&page=2>; rel=\"next\""
+          },
+          "body": [
+            {
+              "sha": "1111111111111111111111111111111111111111",
+              "parents": [
+                {
+                  "sha": "2222222222222222222222222222222222222222"
+                }
+              ],
+              "author": {
+                "id": 583231,
+                "login": "octocat"
+              },
+              "commit": {
+                "author": {
+                  "name": "User 1",
+                  "email": "octocat-1@example.com",
+                  "date": "2026-05-20T10:00:00Z"
+                },
+                "committer": {
+                  "name": "User 1",
+                  "email": "octocat-1@example.com",
+                  "date": "2026-05-20T10:05:00Z"
+                },
+                "message": "feat: lorem ipsum"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/repos/octocat/hello-world/commits?sha=main&page=2"
+        },
+        "response": {
+          "status": 200,
+          "body": [
+            {
+              "sha": "2222222222222222222222222222222222222222",
+              "parents": [],
+              "author": null,
+              "commit": {
+                "author": {
+                  "name": "User 2",
+                  "email": "user2@example.invalid",
+                  "date": "2026-05-19T08:00:00+02:00"
+                },
+                "committer": {
+                  "name": "User 2",
+                  "email": "user2@example.invalid",
+                  "date": "2026-05-19T06:00:00Z"
+                },
+                "message": "lorem ipsum"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/pulls?state=all&sort=updated"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "items": [
+              {
+                "id": 10001,
+                "number": 7,
+                "repository": {
+                  "id": 1296269,
+                  "full_name": "octocat/hello-world",
+                  "default_branch": "main"
+                },
+                "user": {
+                  "id": 583231,
+                  "login": "octocat"
+                },
+                "title": "lorem ipsum",
+                "state": "closed",
+                "draft": false,
+                "created_at": "2026-05-18T09:00:00Z",
+                "updated_at": "2026-05-21T09:00:00Z",
+                "merged_at": "2026-05-21T09:00:00Z",
+                "closed_at": "2026-05-21T09:00:00Z",
+                "commits": 2,
+                "additions": 40,
+                "deletions": 3,
+                "changed_files": 4
+              }
+            ],
+            "next": "/user/pulls?state=all&sort=updated&page=2"
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/pulls?state=all&sort=updated&page=2"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "items": [
+              {
+                "id": 10002,
+                "number": 9,
+                "repository": {
+                  "id": 1296271,
+                  "full_name": "octo-org/linguist"
+                },
+                "user": {
+                  "id": 583231,
+                  "login": "octocat"
+                },
+                "title": null,
+                "state": "open",
+                "draft": true,
+                "created_at": "2026-05-25T09:00:00Z",
+                "merged_at": null,
+                "closed_at": null,
+                "commits": 1,
+                "additions": 1,
+                "deletions": 0,
+                "changed_files": 1
+              }
+            ],
+            "next": null
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/meta"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "features": {
+              "branches": true,
+              "languages": true,
+              "calendar": true
+            }
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/repos/octocat/hello-world/branches"
+        },
+        "response": {
+          "status": 200,
+          "body": [
+            {
+              "name": "main",
+              "commit": {
+                "sha": "1111111111111111111111111111111111111111"
+              }
+            },
+            {
+              "name": "dev",
+              "commit": {
+                "sha": "3333333333333333333333333333333333333333"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/repos/octocat/hello-world/languages"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "TypeScript": 12000,
+            "CSS": 300
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/calendar?from=2025-06-01&to=2026-06-01"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "days": [
+              {
+                "date": "2026-05-30",
+                "count": 3
+              },
+              {
+                "date": "2026-05-31",
+                "count": 0
+              }
+            ],
+            "restricted": 2
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.com/graphql",
+          "graphql": {
+            "documentId": "Contributed",
+            "variables": {
+              "from": "2025-06-01T00:00:00.000Z",
+              "to": "2026-06-01T00:00:00.000Z",
+              "after": null
+            }
+          }
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "data": {
+              "viewer": {
+                "contributed": {
+                  "nodes": [
+                    {
+                      "id": "R_kgDOAAAAAQ",
+                      "nameWithOwner": "octo-org/other",
+                      "isPrivate": false
+                    }
+                  ],
+                  "pageInfo": {
+                    "hasNextPage": true,
+                    "endCursor": "Y3Vyc29yOjE="
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "url": "https://api.example.com/graphql",
+          "graphql": {
+            "documentId": "Contributed",
+            "variables": {
+              "from": "2025-06-01T00:00:00.000Z",
+              "to": "2026-06-01T00:00:00.000Z",
+              "after": "Y3Vyc29yOjE="
+            }
+          }
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "data": {
+              "viewer": {
+                "contributed": {
+                  "nodes": [
+                    {
+                      "id": "R_kgDOAAAAAg",
+                      "nameWithOwner": "octo-org/private-tool",
+                      "isPrivate": true
+                    }
+                  ],
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "Y3Vyc29yOjI="
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/repos/octocat/hello-world/pulls/7/commits"
+        },
+        "response": {
+          "status": 200,
+          "body": [
+            {
+              "sha": "1111111111111111111111111111111111111111"
+            },
+            {
+              "sha": "2222222222222222222222222222222222222222"
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/repos/octocat/hello-world/pulls/7/reviews"
+        },
+        "response": {
+          "status": 200,
+          "body": [
+            {
+              "id": 80,
+              "user": {
+                "id": 9920,
+                "login": "octocat-2"
+              },
+              "state": "APPROVED",
+              "submitted_at": "2026-05-20T12:00:00Z"
+            },
+            {
+              "id": 81,
+              "user": {
+                "id": 9921,
+                "login": "octocat-3"
+              },
+              "state": "PENDING",
+              "submitted_at": null
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/repos/octocat/hello-world/pulls/7/comments"
+        },
+        "response": {
+          "status": 200,
+          "body": [
+            {
+              "id": 90,
+              "user": {
+                "id": 9920,
+                "login": "octocat-2"
+              },
+              "created_at": "2026-05-20T11:00:00Z",
+              "path_present": true
+            }
+          ]
+        }
+      }
+    ],
+    "http401": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=1"
+        },
+        "response": {
+          "status": 401,
+          "body": {
+            "message": "Bad credentials"
+          }
+        }
+      }
+    ],
+    "http403": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=1"
+        },
+        "response": {
+          "status": 403,
+          "headers": {
+            "x-ratelimit-remaining": "4000"
+          },
+          "body": {
+            "message": "Forbidden"
+          }
+        }
+      }
+    ],
+    "http404": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=1"
+        },
+        "response": {
+          "status": 404,
+          "body": {
+            "message": "Not Found"
+          }
+        }
+      }
+    ],
+    "http429": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=1"
+        },
+        "response": {
+          "status": 429,
+          "headers": {
+            "retry-after": "30"
+          },
+          "body": {
+            "message": "Too Many Requests"
+          }
+        }
+      }
+    ],
+    "http5xx": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/user/repos?page=1"
+        },
+        "response": {
+          "status": 503,
+          "bodyText": "unavailable"
+        }
+      }
+    ],
+    "unsupported": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.com/meta"
+        },
+        "response": {
+          "status": 200,
+          "body": {
+            "features": {
+              "branches": false,
+              "languages": false,
+              "calendar": false
+            }
+          }
+        }
+      }
+    ]
+  }
+}

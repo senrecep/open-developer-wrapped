@@ -1,5 +1,5 @@
 // DTO and query specification (report §9.2a). Plain JSON shapes returned by adapters: the domain types minus local
-// ids, provenance and canonical ids. Runtime (zod) validation at the adapter boundary arrives with the P2 SDK.
+// ids, provenance and canonical ids. Runtime validation at the adapter boundary: `dtoSchemas` / `parseDto` (schemas.ts).
 import type {
   Availability,
   ContributorRef,
@@ -49,13 +49,28 @@ export interface RepositoryDTO {
   owner: { externalOwnerId: string; kind: Owner['kind']; login: string };
   name: string;
   fullName: string;
+  /** Provider repository description; null when empty. Kept or dropped by the normaliser per privacy settings. */
+  description: string | null;
   visibility: RepositoryVisibility;
   defaultBranch?: string;
   isFork: Availability<boolean>;
   isArchived: Availability<boolean>;
   createdAt?: InstantUtc;
+  updatedAt?: InstantUtc;
   pushedAt?: InstantUtc;
   webUrl: string;
+}
+
+/**
+ * A repository the viewer contributed to in a time range (contribution graph or PR search), possibly owned by
+ * someone else. Sync resolves it to a RepositoryDTO through normal repository reads where access allows.
+ */
+export interface ContributedRepositoryDTO {
+  fullName: string;
+  externalRepositoryId?: string;
+  /** null = the source did not say. */
+  isPrivate: boolean | null;
+  source: 'contributions' | 'pr_search';
 }
 
 export interface BranchDTO {
@@ -134,6 +149,12 @@ export interface ContributionDayDTO {
   /** YYYY-MM-DD, provider-bucketed. */
   date: string;
   count: number;
+}
+
+export interface ContributionCalendarDTO {
+  days: ContributionDayDTO[];
+  /** Private contributions the provider counts but does not attribute to a day or repository (0 when none). */
+  restrictedContributionsCount: number;
 }
 
 export interface CommitQuery {
