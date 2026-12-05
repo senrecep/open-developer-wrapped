@@ -1,0 +1,22 @@
+{
+  "description": "GET /user/repos answers 401 Bad credentials.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&visibility=all&sort=pushed&per_page=100"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "message": "Bad credentials",
+          "status": "401"
+        }
+      }
+    }
+  ]
+}

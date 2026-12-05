@@ -1,0 +1,85 @@
+{
+  "description": "GraphQL 200 with x-ratelimit-remaining 0 and no errors (data is kept), then a RATE_LIMITED error answer.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "repoRefs",
+          "variables": {
+            "owner": "octocat-1",
+            "name": "hello-world",
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "5000"
+        },
+        "body": {
+          "data": {
+            "repository": {
+              "refs": {
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "YnJhbmNoOjI="
+                },
+                "nodes": [
+                  {
+                    "name": "feature/greeting",
+                    "target": {
+                      "oid": "3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d"
+                    }
+                  },
+                  {
+                    "name": "main",
+                    "target": {
+                      "oid": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewer"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "5000"
+        },
+        "body": {
+          "data": null,
+          "errors": [
+            {
+              "type": "RATE_LIMITED",
+              "message": "API rate limit exceeded for user ID 10001."
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

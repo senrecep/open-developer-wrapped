@@ -1,0 +1,26 @@
+{
+  "description": "GET /user/repos answers 403 without rate-limit signals.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&visibility=all&sort=pushed&per_page=100"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000"
+        },
+        "body": {
+          "message": "Resource not accessible by personal access token",
+          "status": "403"
+        }
+      }
+    }
+  ]
+}

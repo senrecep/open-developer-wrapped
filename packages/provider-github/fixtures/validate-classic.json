@@ -1,0 +1,30 @@
+{
+  "description": "GET /user for a classic token with repo.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "x-oauth-scopes": "repo, read:user, user:email"
+        },
+        "body": {
+          "login": "octocat-1",
+          "id": 10001,
+          "node_id": "U_kgDOAAAnEQ",
+          "type": "User",
+          "name": "User One"
+        }
+      }
+    }
+  ]
+}

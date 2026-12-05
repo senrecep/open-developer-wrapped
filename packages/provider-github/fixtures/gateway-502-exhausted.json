@@ -1,0 +1,22 @@
+{
+  "description": "GraphQL history answers 502 at every page size.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "refHistory"
+        }
+      },
+      "response": {
+        "status": 502,
+        "headers": {
+          "content-type": "text/html",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "bodyText": "<html><body>502 Bad Gateway</body></html>"
+      }
+    }
+  ]
+}

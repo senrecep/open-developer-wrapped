@@ -1,0 +1,45 @@
+{
+  "description": "An organization has not approved the fine-grained PAT yet: 403 on /user validation and on an org repository.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000"
+        },
+        "body": {
+          "message": "This fine-grained personal access token is pending approval by the organization."
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/octo-org/private-tools/commits/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000"
+        },
+        "body": {
+          "message": "This fine-grained personal access token is pending approval by the organization."
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,221 @@
+{
+  "description": "GraphQL history answers 502 at 50 items per page; the same page at 25 succeeds and the walk continues at 25.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "refHistory",
+          "variables": {
+            "owner": "octocat-1",
+            "name": "hello-world",
+            "qualifiedName": "refs/heads/main",
+            "first": 50,
+            "full": true
+          }
+        }
+      },
+      "response": {
+        "status": 502,
+        "headers": {
+          "content-type": "text/html",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "bodyText": "<html><body>502 Bad Gateway</body></html>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "refHistory",
+          "variables": {
+            "owner": "octocat-1",
+            "name": "hello-world",
+            "qualifiedName": "refs/heads/main",
+            "first": 25,
+            "full": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "repository": {
+              "ref": {
+                "target": {
+                  "history": {
+                    "pageInfo": {
+                      "hasNextPage": true,
+                      "endCursor": "Y3Vyc29yOjI="
+                    },
+                    "nodes": [
+                      {
+                        "oid": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+                        "committedDate": "2026-05-20T07:05:00Z",
+                        "authoredDate": "2026-05-20T07:00:00Z",
+                        "parents": {
+                          "totalCount": 1,
+                          "nodes": [
+                            {
+                              "oid": "2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"
+                            }
+                          ]
+                        },
+                        "author": {
+                          "email": "user1@example.invalid",
+                          "name": "User One",
+                          "date": "2026-05-20T10:00:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAAnEQ",
+                            "login": "octocat-1"
+                          }
+                        },
+                        "committer": {
+                          "email": "user1@example.invalid",
+                          "name": "User One",
+                          "date": "2026-05-20T10:05:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAAnEQ",
+                            "login": "octocat-1"
+                          }
+                        },
+                        "message": "feat: add greeting\n\nSigned-off-by: User One <user1@example.invalid>",
+                        "additions": 10,
+                        "deletions": 2,
+                        "changedFilesIfAvailable": 3,
+                        "signature": {
+                          "isValid": true,
+                          "state": "VALID"
+                        }
+                      },
+                      {
+                        "oid": "2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c",
+                        "committedDate": "2026-05-19T12:00:00Z",
+                        "authoredDate": "2026-05-19T11:00:00Z",
+                        "parents": {
+                          "totalCount": 1,
+                          "nodes": [
+                            {
+                              "oid": "3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d"
+                            }
+                          ]
+                        },
+                        "author": {
+                          "email": "user9@example.invalid",
+                          "name": "Someone Unlinked",
+                          "date": "2026-05-19T11:00:00Z",
+                          "user": null
+                        },
+                        "committer": {
+                          "email": "noreply@example.com",
+                          "name": "Web Flow",
+                          "date": "2026-05-19T12:00:00Z",
+                          "user": null
+                        },
+                        "message": "docs: update readme",
+                        "additions": null,
+                        "deletions": null,
+                        "changedFilesIfAvailable": null,
+                        "signature": null
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "refHistory",
+          "variables": {
+            "owner": "octocat-1",
+            "name": "hello-world",
+            "qualifiedName": "refs/heads/main",
+            "first": 25,
+            "full": true,
+            "after": "Y3Vyc29yOjI="
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "repository": {
+              "ref": {
+                "target": {
+                  "history": {
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": "Y3Vyc29yOjM="
+                    },
+                    "nodes": [
+                      {
+                        "oid": "3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d",
+                        "committedDate": "2026-05-18T09:00:00Z",
+                        "authoredDate": "2026-05-18T09:00:00Z",
+                        "parents": {
+                          "totalCount": 0,
+                          "nodes": []
+                        },
+                        "author": {
+                          "email": "helper@example.com",
+                          "name": "octo-helper[bot]",
+                          "date": "2026-05-18T09:00:00Z",
+                          "user": {
+                            "id": "BOT_kgDOAAAnFA",
+                            "login": "octo-helper[bot]"
+                          }
+                        },
+                        "committer": {
+                          "email": "helper@example.com",
+                          "name": "octo-helper[bot]",
+                          "date": "2026-05-18T09:00:00Z",
+                          "user": null
+                        },
+                        "message": "chore: initial commit",
+                        "additions": 100,
+                        "deletions": 0,
+                        "changedFilesIfAvailable": 5,
+                        "signature": {
+                          "isValid": false,
+                          "state": "UNKNOWN_KEY"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

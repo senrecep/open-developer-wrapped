@@ -1,0 +1,21 @@
+{
+  "description": "GET /user/repos answers 500.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&visibility=all&sort=pushed&per_page=100"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "message": "Server Error"
+        }
+      }
+    }
+  ]
+}

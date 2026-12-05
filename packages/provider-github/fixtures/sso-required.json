@@ -1,0 +1,47 @@
+{
+  "description": "SAML SSO enforcement: 403 with x-github-sso.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000",
+          "x-github-sso": "required; url=https://github.com/orgs/octo-org/sso?authorization_request=SYNTHETIC"
+        },
+        "body": {
+          "message": "Resource protected by organization SAML enforcement."
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/octo-org/private-tools/commits/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000",
+          "x-github-sso": "required; url=https://github.com/orgs/octo-org/sso?authorization_request=SYNTHETIC"
+        },
+        "body": {
+          "message": "Resource protected by organization SAML enforcement."
+        }
+      }
+    }
+  ]
+}

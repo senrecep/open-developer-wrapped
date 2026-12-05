@@ -1,0 +1,55 @@
+{
+  "description": "GET /user/emails answers 403 (token without the email permission).",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewer"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "id": "U_kgDOAAAnEQ",
+              "databaseId": 10001,
+              "login": "octocat-1",
+              "name": "User One"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/emails?per_page=100"
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000"
+        },
+        "body": {
+          "message": "Resource not accessible by personal access token"
+        }
+      }
+    }
+  ]
+}

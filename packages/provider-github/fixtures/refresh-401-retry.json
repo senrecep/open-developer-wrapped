@@ -1,0 +1,66 @@
+{
+  "description": "GET /user/repos answers 401 once (expired access token); after a refresh the retry succeeds.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&visibility=all&sort=pushed&per_page=100"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "message": "Bad credentials"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&visibility=all&sort=pushed&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": [
+          {
+            "id": 20001,
+            "node_id": "R_kgDOAABOIQ",
+            "name": "hello-world",
+            "full_name": "octocat-1/hello-world",
+            "private": false,
+            "visibility": "public",
+            "owner": {
+              "login": "octocat-1",
+              "id": 10001,
+              "node_id": "U_kgDOAAAnEQ",
+              "type": "User",
+              "avatar_url": "https://avatars.example.com/u/1"
+            },
+            "html_url": "https://github.com/octocat-1/hello-world",
+            "description": "Synthetic fixture repository",
+            "fork": false,
+            "archived": false,
+            "created_at": "2024-01-10T08:00:00Z",
+            "updated_at": "2026-05-20T08:00:00Z",
+            "pushed_at": "2026-05-21T08:00:00Z",
+            "default_branch": "main",
+            "ssh_url": "git@github.com:octocat-1/hello-world.git",
+            "size": 120,
+            "stargazers_count": 3
+          }
+        ]
+      }
+    }
+  ]
+}

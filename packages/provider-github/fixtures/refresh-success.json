@@ -1,0 +1,30 @@
+{
+  "description": "Refresh-token grant succeeds with a rotated refresh token.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://github.com/login/oauth/access_token"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "access_token": "synthetic-access-2",
+          "expires_in": 28800,
+          "refresh_token": "synthetic-refresh-2",
+          "refresh_token_expires_in": 15897600,
+          "token_type": "bearer",
+          "scope": ""
+        }
+      }
+    }
+  ]
+}
