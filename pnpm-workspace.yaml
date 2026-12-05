@@ -1,0 +1,8 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+minimumReleaseAgeExclude:
+  - msw@3.0.9
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true

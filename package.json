@@ -1,0 +1,33 @@
+{
+  "name": "open-developer-wrapped",
+  "private": true,
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r --filter ./packages/** --filter ./apps/** run build",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "lint:deps": "depcruise apps packages --config .dependency-cruiser.cjs",
+    "lint:provider-literals": "node scripts/check-provider-literals.mjs",
+    "ci:credential-guard": "node scripts/ci-credential-guard.mjs",
+    "dev": "pnpm --filter @odw/server dev",
+    "lint:no-fetch": "node scripts/check-no-fetch.mjs",
+    "typecheck:web": "pnpm --filter @odw/web run typecheck",
+    "e2e": "pnpm --filter @odw/web run test:e2e",
+    "check:image": "bash scripts/check-image.sh",
+    "audit:prod": "pnpm audit --prod --audit-level high"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vitest": "5.1.2",
+    "fast-check": "4.11.0",
+    "dependency-cruiser": "18.9.0",
+    "@playwright/test": "1.65.2",
+    "msw": "3.0.9",
+    "@types/node": "^24"
+  }
+}

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+/data/
+/secrets/
+/backups/
+coverage/
+playwright-report/
+test-results/
+.omc/
+*.tsbuildinfo

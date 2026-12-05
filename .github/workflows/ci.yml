@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install
+        run: npx -y pnpm@12.26.0 install --frozen-lockfile
+      - name: Dependency audit (production deps, fails on high/critical)
+        run: npx -y pnpm@12.26.0 audit --prod --audit-level high
+      - name: Credential guard
+        run: node scripts/ci-credential-guard.mjs
+      - name: Typecheck (tsc -b)
+        run: npx tsc -b
+      - name: Typecheck web
+        run: npx tsc --noEmit -p apps/web
+      - name: Unit tests
+        run: npx vitest run
+      - name: Dependency rules
+        run: npx depcruise apps packages --config .dependency-cruiser.cjs
+      - name: Provider literal check (R12)
+        run: node scripts/check-provider-literals.mjs
+      - name: No global fetch check (R10)
+        run: node scripts/check-no-fetch.mjs
+      - name: Planted bad import must fail depcruise
+        run: |
+          set -u
+          planted=packages/analytics/src/__planted_bad_import.ts
+          printf 'import "../../db/src/index.js";\nexport {};\n' > "$planted"
+          if npx depcruise apps packages --config .dependency-cruiser.cjs; then
+            rm -f "$planted"
+            echo "depcruise accepted a forbidden analytics -> db import" >&2
+            exit 1
+          fi
+          rm -f "$planted"
+          echo "depcruise rejected the planted import as expected"
+      - name: Build web
+        run: npx -y pnpm@12.26.0 --filter @odw/web build
+
+  docker:
+    name: docker build and image checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (no push)
+        run: docker build -f docker/Dockerfile -t odw:ci .
+      # Runs the image through docker/compose.yaml and asserts: non-root user, read-only root FS, healthcheck
+      # healthy, /secrets 0700 and key file 0600, loopback-only port, no sources/tests/maps/dev packages,
+      # `odw admin create` via compose exec and a working sign-in.
+      - name: Image runtime checks
+        run: bash scripts/check-image.sh odw:ci
+
+  e2e:
+    name: playwright e2e
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npx -y pnpm@12.26.0 install --frozen-lockfile
+      - run: npx tsc -b
+      - run: npx -y pnpm@12.26.0 --filter @odw/web build
+      - run: npx playwright install --with-deps chromium
+      - name: Playwright
+        working-directory: apps/web
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: apps/web/test-results/
+          retention-days: 7

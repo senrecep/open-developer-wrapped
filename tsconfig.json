@@ -1,0 +1,32 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/domain"
+    },
+    {
+      "path": "packages/analytics"
+    },
+    {
+      "path": "packages/reports"
+    },
+    {
+      "path": "packages/provider-sdk"
+    },
+    {
+      "path": "packages/provider-github"
+    },
+    {
+      "path": "packages/provider-bitbucket"
+    },
+    {
+      "path": "packages/db"
+    },
+    {
+      "path": "packages/sync"
+    },
+    {
+      "path": "apps/server"
+    }
+  ]
+}
