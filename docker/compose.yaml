@@ -1,0 +1,38 @@
+# Run from the repository root:  docker compose -f docker/compose.yaml up --build
+# Set ODW_PUBLIC_URL (and ODW_ALLOWED_HOSTS) when serving anything other than http://localhost:3000.
+# The port is published on 127.0.0.1 only (report section 11.7). Put a reverse proxy in front for remote access
+# (ready setup: docker/compose.caddy.yaml); ODW_BIND=0.0.0.0 exposes it on every interface, over plain HTTP, and bypasses host
+# firewalls such as ufw. See README "Exposing the instance".
+services:
+  odw:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: ${ODW_IMAGE:-odw:local}
+    restart: unless-stopped
+    ports:
+      - "${ODW_BIND:-127.0.0.1}:${ODW_HOST_PORT:-3000}:3000"
+    environment:
+      ODW_PUBLIC_URL: ${ODW_PUBLIC_URL:-http://localhost:${ODW_HOST_PORT:-3000}}
+      ODW_ALLOWED_HOSTS: ${ODW_ALLOWED_HOSTS:-}
+      # Empty by default: the client address is the TCP peer. Requests to the published port can all arrive from the
+      # Docker network gateway (observed with Docker on macOS), and behind a reverse proxy every request arrives from
+      # the proxy, so the per-client login lockout groups such clients together. When a proxy fronts this service, set this to the proxy's
+      # address or network range (docs/env-reference.md); never to a range that untrusted clients can connect from.
+      ODW_TRUSTED_PROXIES: ${ODW_TRUSTED_PROXIES:-}
+      ODW_LOG_LEVEL: ${ODW_LOG_LEVEL:-info}
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - odw-data:/data
+      # The master key lives on its own volume so it can be backed up and restored separately from the database.
+      - odw-secrets:/secrets
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  odw-data:
+  odw-secrets:

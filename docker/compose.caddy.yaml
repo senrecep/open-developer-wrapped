@@ -1,0 +1,54 @@
+# Caddy reverse proxy with automatic HTTPS in front of odw. Run from the repository root:
+#   ODW_DOMAIN=odw.example.com docker compose -f docker/compose.yaml -f docker/compose.caddy.yaml up -d
+# odw is only reachable through Caddy (its host port is removed). Caddy has a fixed address on a dedicated network and
+# odw trusts exactly that address for X-Forwarded-For, so the login lockout is per client. The subnet and address are
+# fixed values: change them together (both addresses must be inside the subnet and not the gateway, .1; odw is pinned
+# too so Docker never hands Caddy's address to it) if 172.31.255.0/24 clashes with a network you use.
+services:
+  odw:
+    ports: !reset []
+    environment:
+      ODW_PUBLIC_URL: https://${ODW_DOMAIN:?set ODW_DOMAIN to the public host name, e.g. odw.example.com}
+      ODW_ALLOWED_HOSTS: ${ODW_DOMAIN}
+      ODW_TRUSTED_PROXIES: 172.31.255.2
+    networks:
+      proxy:
+        ipv4_address: 172.31.255.3
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      - odw
+    environment:
+      ODW_DOMAIN: ${ODW_DOMAIN:?set ODW_DOMAIN to the public host name, e.g. odw.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      proxy:
+        ipv4_address: 172.31.255.2
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.31.255.0/24
+
+volumes:
+  caddy-data:
+  caddy-config:

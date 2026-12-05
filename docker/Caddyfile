@@ -1,0 +1,12 @@
+# Caddyfile for the Caddy overlay (docker/compose.caddy.yaml). Run from the repository root:
+#   ODW_DOMAIN=odw.example.com docker compose -f docker/compose.yaml -f docker/compose.caddy.yaml up -d
+# The overlay mounts this file read-only into the caddy service, passes ODW_DOMAIN to it, and sets on the odw service:
+#   ODW_PUBLIC_URL=https://$ODW_DOMAIN, ODW_ALLOWED_HOSTS=$ODW_DOMAIN and ODW_TRUSTED_PROXIES=<Caddy's pinned address>.
+# odw's host port is removed, so Caddy is the only way in; DNS for $ODW_DOMAIN must point at this host and ports
+# 80 and 443 must be reachable for automatic HTTPS.
+# Caddy replaces any X-Forwarded-For sent by the client, and odw only reads the header from the trusted proxy, so
+# the login lockout is per client address.
+{$ODW_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy odw:3000
+}
