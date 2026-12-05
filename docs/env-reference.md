@@ -18,19 +18,23 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_IMAGE` | `odw:local` | Compose only: image tag to run. |
 | `ODW_LOG_LEVEL` | `info` | pino level. Tokens and keys are never logged. |
 | `BETTER_AUTH_TELEMETRY` | `0` | Leave at `0`. |
-| `ODW_PROVIDERS` | `github` | Comma-separated provider adapters to load. An unknown id stops startup. Bitbucket (P4) and GitLab (P7) are added here when they ship. |
+| `ODW_PROVIDERS` | `github,bitbucket` | Comma-separated provider adapters to load (known ids: `github`, `bitbucket`). An unknown id stops startup; duplicates are ignored, and an empty value means the default. Set `ODW_PROVIDERS=github` to hide Bitbucket. GitLab (P7) is added here when it ships. |
 | `ODW_SYNC_CRON` | `0 3 * * *` | Schedule of the daily sync, in cron syntax and the server's timezone (default 03:00). Each run requests a scheduled sync for every active connection; "Sync now" works at any time. |
 | `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS` | `0` | `1` allows provider base URLs that resolve to private addresses (RFC 1918, `100.64/10`, `fc00::/7`), for self-managed provider instances on your own network. Loopback, link-local, cloud metadata, multicast and reserved addresses stay blocked either way, and base URLs must be `https://`. |
 | `ODW_GITHUB_CLIENT_ID` | unset | Client ID of **your own** GitHub App (docs/github-setup.md). Enables the "GitHub App" sign-in method with the device flow. Without it only token methods are offered. |
 | `ODW_GITHUB_CLIENT_SECRET` | unset | Client secret of the same App. Also enables the browser (web) flow, whose callback is `/api/connections/oauth/callback`, and provider-side revocation on disconnect. Never written to the database or logged. |
-| `ODW_BITBUCKET_CLIENT_ID`, `ODW_BITBUCKET_CLIENT_SECRET`, `ODW_GITLAB_CLIENT_ID`, `ODW_GITLAB_CLIENT_SECRET` | unset | Reserved for the Bitbucket (P4) and GitLab (P7) providers. Not read yet. |
+| `ODW_BITBUCKET_CLIENT_ID` | unset | Key of **your own** Bitbucket Cloud OAuth consumer ([bitbucket-setup.md](bitbucket-setup.md)). Optional: it only enables the Bitbucket OAuth (browser) method, together with the secret below. The Atlassian API token method needs no server configuration. |
+| `ODW_BITBUCKET_CLIENT_SECRET` | unset | Secret of the same consumer. Bitbucket's token endpoint needs both values, so the OAuth method is offered only when both are set; with either one missing it is shown as unavailable. Its callback is `/api/connections/oauth/callback`. Bitbucket has no revoke endpoint, so disconnect gives manual revocation guidance. Never written to the database or logged. |
+| `ODW_GITLAB_CLIENT_ID`, `ODW_GITLAB_CLIENT_SECRET` | unset | Reserved for the GitLab (P7) provider. Not read yet. |
 
 Provider app credentials come from the environment only and are never stored in the database. CI fails if any
 `ODW_<PROVIDER>_CLIENT_*` variable listed in `.env.example` is non-empty (`scripts/ci-credential-guard.mjs`): tests
 use synthetic fixtures, never real credentials.
 
 See also: [auth-setup.md](auth-setup.md) (which credential to use), [github-setup.md](github-setup.md) (registering
-the App and creating tokens) and [privacy.md](privacy.md) (what is collected).
+the App and creating tokens), [bitbucket-setup.md](bitbucket-setup.md) (Atlassian API token and OAuth consumer),
+[api-limitations.md](api-limitations.md) (what each provider cannot report) and [privacy.md](privacy.md) (what is
+collected).
 
 ## Key handling
 

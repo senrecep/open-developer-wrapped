@@ -1,0 +1,170 @@
+# Provider API limitations
+
+Open Developer Wrapped never fills a gap with a guess. When a provider cannot supply a number, the dashboard says so
+instead of showing a zero or an estimate. This page lists, per provider, what each API cannot report, how the sync
+works around it, and what you see as a result.
+
+## How gaps are shown
+
+Every optional value carries an availability state (architecture report §8.1):
+
+| State | Meaning | On the dashboard |
+|---|---|---|
+| `available` | The provider reported it; `0` is a real zero | The number |
+| `unavailable` | The provider cannot report it, with a reason such as `provider_does_not_support` or `auth_type_limitation` | A muted tile naming the reason |
+| `not_collected` | It could be fetched, but was not: disabled by you, not synced yet, or an expensive opt-in (`expensive_opt_in`) | A tile explaining how to turn it on |
+
+Totals built from partly available inputs show their coverage ("at least", or "N of M commits"). Each provider
+declares what it supports in its manifest (`staticCapabilities`, narrowed per connection by `resolveCapabilities`);
+the connection's capability page in the web app shows that list with its caveats.
+
+Where an observation is not confirmed by a live, authenticated test, this page says so and names the open question
+(OQ-…) in the architecture report §17.4.
+
+## GitHub
+
+Kept short here; the setup side is in [github-setup.md](github-setup.md).
+
+- **Rate limits.** 5,000 requests per hour for REST and 5,000 points per hour for GraphQL per user, read from the
+  response headers; the secondary (per-minute) limits are counted by the client.
+- **Contribution calendar.** Counts only default-branch commits with linked emails, may lag up to 24 hours, and is
+  never added to commit totals. Under a GitHub App user token it is `unavailable` (`auth_type_limitation`).
+- **Token coverage.** A fine-grained token covers one resource owner; other owners' repositories appear in the
+  coverage report (`outside_token_owner`), not as zeros.
+
+## Bitbucket Cloud
+
+Applies to the Bitbucket Cloud provider (`https://api.bitbucket.org`, API 2.0). Setup is in
+[bitbucket-setup.md](bitbucket-setup.md).
+
+### Rate limit: 1,000 requests per hour
+
+- Bitbucket allows about **1,000 requests per hour per user** on `/2.0/repositories/*` (commits, branches, pull
+  requests, activity, diffstat), in a rolling one-hour window. Every credential of the same user shares this
+  budget. Endpoints outside that prefix (`/2.0/user`, `/2.0/user/workspaces`) have no documented limit.
+- Bitbucket sends **no rate-limit headers** to API-token and OAuth clients, so the budget is **counted by the
+  client**: the rate governor keeps a 1,000-per-hour bucket and paces it at **80 %** (`paceFraction 0.8`), about
+  800 requests per hour, leaving headroom for anything else using the same account.
+- When Bitbucket answers **429**, it does so as `text/plain` with **no `Retry-After` and no rate-limit headers**. The
+  sync treats it as a rate limit of unknown scope and backs off for **at least 60 seconds**, then resumes the job
+  from its last checkpoint without refetching what it already stored. This shape was observed on anonymous requests
+  only; the authenticated 429 is still unconfirmed (OQ-BB2), and the fixtures mirror the anonymous shape.
+
+### Commit dates: date kind unknown
+
+- A Bitbucket commit has a single `date`. Bitbucket does not document whether it is the author date or the
+  committer date. A public probe showed it is not reliably the author date (OQ-BB1, partly answered); a comparison
+  against a clone has not been run.
+- The provider therefore declares its date kind as `unknown`. Commits are placed on days and hours by that date,
+  normalised to UTC, and the dashboard shows a **date caveat** naming how many commits in the period rely on a date
+  of unknown kind and which providers they came from. Day, hour and streak figures that include those commits may
+  be shifted where author and committer dates differ (for example after a rebase).
+
+### No committer
+
+The commit list returns `author` (`raw` and, when the email is linked to an account, `user`) but **no committer**:
+the field exists in the API schema but was absent from every live response. Attribution uses the author only.
+Commits whose email is not linked to a Bitbucket account carry only `author.raw` and are attributed through your
+confirmed email aliases ([privacy.md](privacy.md)).
+
+### No signatures: commit verification is unavailable
+
+No Bitbucket commit field exposing signature status was found (OQ-BB6; treated as absent until shown otherwise).
+**Signed-commit** metrics are `unavailable` (`provider_does_not_support`) for Bitbucket, never "0 signed".
+
+### No archived flag
+
+The repository schema has **no archived flag**. Whether a Bitbucket repository is archived is `unavailable`, never
+"not archived".
+
+### No date filter on commits
+
+`/commits` has **no date parameters** and silently ignores the `q` filter, so the sync cannot ask for "commits since
+X". It walks history instead:
+
+- the default branch first, then **one walk per other branch with `exclude=<main branch>`**, so commits already
+  reached through the default branch are not paged again;
+- each walk stops at a boundary below the start of the range (the same frontier rules as GitHub's walk, report
+  §12.4), because the list is in topological, not strictly date, order and old commits can appear late;
+- incremental runs stop once they reach commits already stored.
+
+The cost of the first sync therefore grows with the size of the history above the range, not only with your commits
+in it.
+
+### Pull requests: the OPEN-only default
+
+Bitbucket's pull request list returns **only `OPEN` pull requests unless states are named**. The sync always asks
+explicitly for `OPEN`, `MERGED`, `DECLINED` and `SUPERSEDED`, so merged and declined pull requests are never
+silently missing.
+
+There is no "pull requests I authored or reviewed" listing across workspaces, so pull requests are listed **per
+repository** (`semantics.prListing: 'per_repo'`), newest update first, with an `updated_on` watermark for
+incremental runs. The sync keeps only pull requests you authored (full details) or took part in as a reviewer or
+participant (review details only) and drops the rest of the team's pull requests without storing them.
+
+### No merge date
+
+Bitbucket pull requests have **no `merged_on`** (and no `closed_on`). For each merged pull request you kept, the
+merge time is derived, in this order:
+
+1. from the pull request's activity log (the update entry that changed its state to merged): method
+   `activity_log`;
+2. otherwise from the date of its merge commit: method `merge_commit_date`;
+3. otherwise the merge time stays unknown (`unavailable`).
+
+`updated_on` is **never** used: it changes whenever anyone touches the pull request, sometimes years after the merge.
+A merge time once known is never replaced by a weaker or missing one on a later run.
+
+### Reviews come from the activity log
+
+Bitbucket has no review objects. Reviews are derived from the pull request's activity log:
+
+- an **approval** entry counts as an approving review at its date;
+- a **changes-requested** entry counts as a changes-requested review at its date. Its exact shape is not documented
+  (OQ-BB7) and is parsed defensively; an entry that cannot be read is skipped, not guessed;
+- an approval shown on the pull request's participant list with **no matching activity entry** still counts as a
+  review, with its **date unknown**: it is included in totals but not placed on a day.
+
+`participants[].participated_on` is never used as a review date: for non-approvers it is the time of the last
+comment, not of a review.
+
+### No contribution calendar
+
+Bitbucket has **no contribution calendar** or user activity feed. The provider calendar capability is `unavailable`
+(`provider_does_not_support`) for Bitbucket connections; active days and streaks are computed from the synced
+commits (with the date caveat above), as for every provider.
+
+### Language is a single label
+
+A Bitbucket repository has one optional `language` string, set by the repository owner, with **no byte
+breakdown** (often it is empty). The provider declares its language measure as `label`. Language shares are
+computed per repository and weighted by your activity in it (report §10.6): a labelled Bitbucket repository
+contributes its whole weight to that one language, and one without a label counts as "Other/none". When labelled
+repositories carry more than 30 % of the weight, the language chart is captioned as approximate ("some repos report
+only a primary language").
+
+### Cross-workspace endpoints are gone
+
+Bitbucket removed the endpoints that listed every repository or workspace a user can see (`/2.0/repositories`,
+`/2.0/workspaces` and the `/2.0/user/permissions/*` lists, sunset on 2026-04-14). Discovery now goes workspace by
+workspace:
+
+1. `GET /2.0/user/workspaces` lists the workspaces you belong to;
+2. `GET /2.0/repositories/{workspace}` lists each workspace's repositories you can read.
+
+Consequences:
+
+- Repositories in workspaces you are **not a member of** (for example a public repository you contributed to in
+  someone else's workspace) cannot be discovered.
+- A workspace whose listing is refused (`403` or `404`), typically because the API token is limited to another
+  workspace, is recorded as a `workspace_scope` sync issue for that workspace instead of being reported as empty.
+  The issue resolves on the next sync that lists the workspace ([bitbucket-setup.md](bitbucket-setup.md)).
+- Repositories are listed without Bitbucket's `role` filter, so repositories you can read only through project-
+  or workspace-level access are included. The workspace list itself is used without your role in each workspace.
+
+### Line stats are an opt-in
+
+Bitbucket's commit list carries no line counts. Lines added and deleted need one diffstat request per commit, so
+they are `not_collected` (`expensive_opt_in`) until you enable line stats for the connection. The toggle shows the
+estimated cost, merge commits are skipped, and the work is paced within the 80 % budget and resumes after
+interruptions ([bitbucket-setup.md](bitbucket-setup.md), section 3).

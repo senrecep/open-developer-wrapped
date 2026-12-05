@@ -1,8 +1,9 @@
 # Provider guide
 
-How a provider adapter (GitHub today; Bitbucket and GitLab later) plugs into Open Developer Wrapped. The contract is
-`@odw/provider-sdk` 1.0.0 (`PROVIDER_CONTRACT_VERSION`), specified in the architecture report §9.2 to §9.7. This
-guide summarises it for adapter authors; the TypeScript in `packages/provider-sdk/src/contract.ts` is authoritative.
+How a provider adapter (GitHub and Bitbucket Cloud today; GitLab later) plugs into Open Developer Wrapped. The
+contract is `@odw/provider-sdk` 1.1.0 (`PROVIDER_CONTRACT_VERSION`), specified in the architecture report §9.2 to
+§9.7; the additive 1.1.0 changes are listed in section 1a. This guide summarises it for adapter authors; the
+TypeScript in `packages/provider-sdk/src/contract.ts` is authoritative.
 
 Ground rules, enforced by code and CI rather than by convention:
 
@@ -36,11 +37,11 @@ interface ProviderFactory {
 | Field | Purpose |
 |---|---|
 | `id`, `displayName`, `branding` | Identity and UI presentation. The web app never hard-codes providers. |
-| `contractVersion`, `adapterVersion` | Contract range the adapter implements (for example `^1.0.0`) and its own version. The registry refuses an incompatible major. |
+| `contractVersion`, `adapterVersion` | Contract range the adapter implements (for example `^1.0.0`, or `^1.1.0` for an adapter that relies on the 1.1.0 additions) and its own version. The registry refuses an incompatible major. |
 | `instanceKinds`, `defaultBaseUrl`, `authOrigin` | Cloud or self-managed, the API base URL, and an optional second origin used only by token and revoke routes (GitHub: `https://github.com` next to `https://api.github.com`). |
 | `apiVersions` | A pinned API version and, optionally, the header that carries it. |
-| `authMethods` | Ordered list of `AuthMethodDescriptor`s: `oauth` (flows `web` and/or `device`) or `token`, each with `access` (`read_only` or `read_write`) and `coverage` (`single_owner`, `all_accessible` or `installations`). |
-| `staticCapabilities` | Best-case capability states; `resolveCapabilities` narrows them per connection. |
+| `authMethods` | Ordered list of `AuthMethodDescriptor`s: `oauth` (flows `web` and/or `device`, plus `pkce`) or `token` (with `tokenLabel`, optional `extraFields` and `expiry`), each with `access` (`read_only` or `read_write`) and `coverage` (`single_owner`, `all_accessible` or `installations`). See "Token methods with extra fields" below. |
+| `staticCapabilities` | Best-case capability states; `resolveCapabilities` narrows them per connection. A state may carry `optIn` (section 1a). |
 | `allowedRoutes` | The route allow-list (section 2). |
 | `rateBuckets` | Rate budget seeds for the governor (§9.4). |
 | `stability` | `stable` or `experiment` per data source. |
@@ -50,11 +51,14 @@ interface ProviderFactory {
 `AuthStrategy` is the only code that sees secrets:
 
 - `validate(creds)`: checks a pasted token and returns identity, scopes and the credential scope key.
-- `beginAuthorization` / `completeAuthorization`: browser (web) flow with `state` and PKCE.
+- `beginAuthorization` / `completeAuthorization`: browser (web) flow with `state`, and PKCE when the method's
+  `pkce` is `required` or `supported`. With `unsupported` or `unknown` the server sends no `code_challenge`
+  (Bitbucket declares `unknown`, open question OQ-BB8).
 - `beginDeviceAuthorization` / `pollDeviceAuthorization`: device flow. A poll returns `pending`, `slow_down`
   (with a new interval), `expired`, `denied` or `complete`.
 - `refresh`: called only by the server's connections module, single-flight per connection.
-- `revoke`: best effort on disconnect; returns `revoked`, `not_supported` or `failed`.
+- `revoke`: best effort on disconnect; returns `revoked`, `not_supported` or `failed`. A provider without a revoke
+  endpoint (Bitbucket) returns `not_supported`, and the UI shows where to revoke the grant by hand.
 - `authorize(req, creds)`: adds the authorization header. Secrets are `Secret` objects whose value is revealed only
   here; they are never logged.
 
@@ -62,9 +66,10 @@ interface ProviderFactory {
 
 `ProviderAdapter` exposes `validateConnection` (returns a `ConnectionCheck`; failure codes include `auth_expired`,
 `missing_scope`, `forbidden_scope_present` and `pending_approval`), `resolveCapabilities`, `getViewer`, and the
-streams: `listRepositories`, `listContributedRepositories?`, `listBranches?`, `listCommits`, `getCommitStats?`,
-`listPullRequests`, `listPullRequestCommits?`, `listReviews?`, `listReviewComments?`, `getLanguages?` and
-`getContributionCalendar?`.
+streams and reads: `listRepositories`, `listContributedRepositories?`, `getRepository?`, `listBranches?`,
+`listCommits`, `getCommitStats?`, `getCommitDetails?` (1.1.0), `listPullRequests`, `getPullRequestMergeInfo?`
+(1.1.0), `listReviewedPullRequests?`, `listPullRequestCommits?`, `listReviews?`, `listReviewComments?`,
+`getLanguages?` and `getContributionCalendar?`.
 
 Streams are `AsyncIterable<Page<T>>`. Every page carries a cursor, so the sync engine can stop and resume. Every DTO
 is parsed with the sdk's zod schemas (`parseDto`) before it leaves the adapter, and so is the `getViewer` result
@@ -77,11 +82,110 @@ Errors are thrown as `ProviderFailure` carrying a typed `ProviderError` (`AuthEx
 `NotFound`, `RateLimited`, `Transient`, `PartialFailure`, `InvalidResponse`, `Unsupported`). The sync engine decides on retries; adapters classify
 responses and never sleep on their own.
 
+### Token methods with extra fields
+
+A `token` method describes what the connect form asks for:
+
+- `tokenLabel`: the label of the secret field;
+- `expiry`: `mandatory`, `optional` or `none`, shown next to the field;
+- `extraFields`: additional values the provider needs besides the token, from `email` and `username`.
+
+`GET /api/providers` returns all three for each token method. The connect request carries the extra values as
+`username` and `email` (trimmed, 1 to 254 characters; `email` must be a valid address). A value is **required
+exactly when the method lists it** (a missing one is a `400` with code `missing_field`) and **rejected with a `400`
+when it does not**. The extra values are part of the credential: they are stored encrypted with the token (a
+`username` as the Basic-auth user name) and reach the adapter only through `AuthStrategy.authorize`.
+
+Bitbucket's API token method uses `extraFields: ['username']` to carry the **Atlassian account email**, which
+Bitbucket expects as the Basic-auth user name; the web app labels the field "Atlassian account email" in its
+provider presentation code ([bitbucket-setup.md](bitbucket-setup.md)).
+
 ### Dependencies
 
 `ProviderDeps` gives the adapter everything from outside: `http` (guarded for `read` and `graphql_read` routes),
 `authHttp` (guarded for `token` and `revoke` routes), `credentials`, the rate `governor`, a `clock`, a redacting
 `logger` and the validated `baseUrl`. Nothing else is reachable.
+
+## 1a. Contract 1.1.0 additions
+
+1.1.0 is additive: a 1.0.0 adapter (such as the GitHub adapter, `^1.0.0`) keeps working unchanged, because every
+addition is optional and sync only uses it when present.
+
+### `getPullRequestMergeInfo?(pr, signal)`
+
+Returns `PullRequestMergeInfoDTO { mergedAt: Availability<InstantUtc | null>; mergedAtMethod?: MergedAtMethod }`
+for one merged pull request. Implement it when the listing cannot say when a pull request was merged: the listing
+then reports `mergedAt` as `not_collected`, and sync calls this method (in its `pr.details` step) **only for merged
+pull requests it keeps**, never for the rest of a shared repository. `mergedAtMethod` names the source:
+`native`, `activity_log` or `merge_commit_date`. Never derive a merge time from an "updated" timestamp; return
+`unavailable` instead. Sync never replaces an available `mergedAt` with a missing one.
+
+### `getCommitDetails?(repo, shas, signal)`
+
+Streams `Page<CommitDetailEntryDTO>`, where `CommitDetailEntryDTO = { sha, detail: CommitDetailDTO }`: the message,
+signature verdict and raw author date of commits that sync first stored from a graph-only row (an observation
+promoted from a commit it had only seen as a parent, report §12.4 step 4). Sync enqueues a `commit.detail` job for
+such rows when they lack detail, **independently of any line-stats opt-in**, because on some providers (Bitbucket)
+the stats read is not where the detail comes from. One item per SHA found; a SHA the provider cannot read is left
+out and reported through `Page.partial`. Providers whose `getCommitStats` already returns `detail` need not
+implement it.
+
+### `PullRequestDTO.participants?`
+
+`PullRequestParticipantDTO[]`, each `{ user: ContributorRef; role: 'reviewer' or 'participant'; approved: boolean;
+state: 'approved', 'changes_requested' or null }`. Set it when the listing carries reviewers and participants. Sync
+uses it to keep pull requests the viewer took part in (see `per_repo` below). The `user.externalUserId` must use the
+same identity form as the connection's `externalAccountId` (for Bitbucket: `account_id`, else `uuid` with braces).
+
+### `CapabilityState.optIn?`
+
+```ts
+interface CapabilityOptIn {
+  requestsPerItem: number;
+  requestsPerHour: number;
+  skipMergeCommits: boolean;
+}
+```
+
+When a capability state carries `optIn`, that capability runs **only when the connection's opt-in for that
+capability key is enabled**. The adapter never sees the toggle (rule R4): sync combines the stored capability state
+with the connection's opt-in in one gate. Today sync honours it for `commitStats`:
+
+- while the opt-in is off, the observations stay `not_collected` (`expensive_opt_in`);
+- `requestsPerItem` and `requestsPerHour` feed the cost preview: `estimatedHours = ceil(pendingItems ×
+  requestsPerItem / requestsPerHour × 10) / 10`, where `pendingItems` counts your attributed commits that still lack
+  stats. Set `requestsPerHour` to the paced budget (Bitbucket: 800, 80 % of 1,000);
+- `skipMergeCommits: true` excludes commits with more than one parent; they stay `not_collected` and are never
+  enqueued again.
+
+The opt-ins are stored per connection (`provider_connection.opt_ins_json`) and deleted with it. The admin API is
+`GET /api/connections/:id/opt-ins` and `PUT /api/connections/:id/opt-ins/:capability` with `{ enabled }`; enabling
+requests a sync of that connection.
+
+### `semantics.prListing: 'per_repo'`
+
+`prListing` (in `ResolvedCapabilities.semantics`) tells sync how pull requests are found:
+
+- `viewer_authored` (GitHub): `listPullRequests({ scope: 'viewer', ... })` returns the viewer's own pull requests;
+  reviewed ones come from `listReviewedPullRequests`.
+- `per_repo` (Bitbucket): there is no cross-repository listing, so sync calls `listPullRequests({ scope: { repo },
+  states, order: 'updated_desc', updatedSince, cursor })` once per repository, with its own checkpoint per
+  repository. `states` is always explicit and names every state, because some providers (Bitbucket) return open
+  pull requests only when no state is given. `updatedSince` is the watermark of the previous run. Sync then
+  filters on the client: pull requests the viewer authored get full details; pull requests where the viewer is a
+  participant or reviewer get review details only; all others are dropped without being stored.
+
+The adapter does not filter by author or participant and does not enumerate other owners on its own; it lists what
+it is asked for.
+
+### The `workspace_scope` partial convention
+
+A `listRepositories` page may carry `partial: { reason: 'workspace_scope', affected: [ownerSlug, ...] }` to name
+owners (Bitbucket workspaces, or organisations) whose repositories could not be listed, for example because the
+token is limited to another workspace or the owner answered `403`/`404`. Sync's discover step records one
+`workspace_scope` sync issue per owner (stream `repositories`, no repository, detail `{ owner }`) and resolves it
+once a later discover lists that owner without a partial. A `partial` without `affected` keeps the generic
+`partial_listing` meaning. Do not return an empty page for an unreachable owner as if it had no repositories.
 
 ## 2. The route allow-list (§9.5, §11.7)
 
@@ -192,7 +296,7 @@ without review.
 
 Providers are wired in one place, `apps/server/src/providers.ts`. Its `loadProviders(env)` holds a static import map
 from provider id to a dynamic import of the provider package and registers the factories listed in `ODW_PROVIDERS`
-(default `github`; an unknown id stops startup). OAuth app credentials are read generically as
+(default `github,bitbucket`; an unknown id stops startup). OAuth app credentials are read generically as
 `ODW_<ID>_CLIENT_ID` and `ODW_<ID>_CLIENT_SECRET` and handed to the provider's factory function.
 
 To add a provider:
