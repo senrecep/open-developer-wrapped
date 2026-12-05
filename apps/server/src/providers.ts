@@ -20,9 +20,17 @@ export const PROVIDER_LOADERS: ProviderLoaders = {
         ...(c.clientSecret !== undefined ? { appClientSecret: c.clientSecret } : {}),
       });
   },
+  bitbucket: async () => {
+    const { createBitbucketProvider } = await import('@odw/provider-bitbucket');
+    return (c) =>
+      createBitbucketProvider({
+        ...(c.clientId !== undefined ? { oauthClientId: c.clientId } : {}),
+        ...(c.clientSecret !== undefined ? { oauthClientSecret: c.clientSecret } : {}),
+      });
+  },
 };
 
-export const DEFAULT_PROVIDER_IDS: readonly string[] = ['github'];
+export const DEFAULT_PROVIDER_IDS: readonly string[] = ['github', 'bitbucket'];
 
 export class UnknownProviderError extends Error {
   override readonly name = 'UnknownProviderError';

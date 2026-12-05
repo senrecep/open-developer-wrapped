@@ -11,7 +11,7 @@ import type { Hono } from 'hono';
 import { createApp } from '../app.js';
 import { createAuth } from '../auth.js';
 import { createCredentialSource, type ConnectionCredentials, type CredentialSourceOptions } from '../connections/credential-source.js';
-import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore } from '../connections/db-stores.js';
+import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from '../connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from '../connections/deps-factory.js';
 import type { ConnectionStore, SyncEnginePort } from '../connections/ports.js';
 import { createConnectionsService, type ConnectionsService } from '../connections/service.js';
@@ -53,6 +53,8 @@ export interface P2HarnessOptions {
    * engine of the sync harness). `engine` then still holds the unused fake.
    */
   syncEngine?: SyncEnginePort;
+  /** Pending items an opt-in would fetch (sync's selector in production). Default: 0 for every capability. */
+  optInPending?: (connectionId: string, capability: string) => number;
 }
 
 export interface P2Harness {
@@ -150,6 +152,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     factory,
     credentials,
     connections,
+    optIns: dbOptInStore(handle.db, o.optInPending ?? (() => 0)),
     engine: routedEngine,
     clients: { [FAKE_PROVIDER_ID]: { clientId: client.id, clientSecret: client.secret } },
     publicOrigin: origin,

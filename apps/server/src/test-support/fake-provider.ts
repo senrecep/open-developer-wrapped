@@ -83,6 +83,10 @@ function createFakeAdapter(deps: ProviderDeps, conn: ConnectionConfig, app: Fake
 
   const auth: AuthStrategy = {
     authorize(req, creds) {
+      if (creds.kind === 'token' && creds.username !== undefined) {
+        const basic = Buffer.from(`${creds.username}:${creds.token.reveal()}`).toString('base64');
+        return { ...req, headers: { ...req.headers, authorization: `Basic ${basic}` } };
+      }
       return { ...req, headers: { ...req.headers, authorization: `Bearer ${bearer(creds)}` } };
     },
 
@@ -93,7 +97,13 @@ function createFakeAdapter(deps: ProviderDeps, conn: ConnectionConfig, app: Fake
       const account = accountOf(res);
       const scopes = scopesOf(res);
       const credentialScopeKey =
-        conn.authMethodId === METHOD.fineGrained ? `fg:${account.username}` : conn.authMethodId === METHOD.classic ? 'classic' : `app:${clientId()}`;
+        conn.authMethodId === METHOD.fineGrained
+          ? `fg:${account.username}`
+          : conn.authMethodId === METHOD.classic
+            ? 'classic'
+            : conn.authMethodId === METHOD.userToken
+              ? 'user-token'
+              : `app:${clientId()}`;
       return { account, credentialScopeKey, ...(scopes !== undefined ? { scopes } : {}) };
     },
 

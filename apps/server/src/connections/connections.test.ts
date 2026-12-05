@@ -1,8 +1,8 @@
 // End-to-end tests of the provider-connection API: the real connections module, credential store and SDK HTTP stack
 // over a fake provider whose hosts are answered by MSW. Nothing leaves the process.
 import { createHash } from 'node:crypto';
-import { developersRepo, identityAlias, providerCredential, user } from '@odw/db';
-import { asConnectionId } from '@odw/domain';
+import { developersRepo, getConnectionOptIns, identityAlias, providerCredential, user } from '@odw/db';
+import { asConnectionId, toInstantUtc, type CapabilityMap, type ResolvedCapabilities } from '@odw/domain';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -27,7 +27,7 @@ interface Ctx {
   cookie: string;
 }
 
-async function setup(o: Partial<Pick<P2HarnessOptions, 'client'>> = {}): Promise<Ctx> {
+async function setup(o: Partial<Pick<P2HarnessOptions, 'client' | 'optInPending'>> = {}): Promise<Ctx> {
   const keyring = createKeyring(new MasterKey(generateKeyMaterial(), 'env', null));
   const h = createP2Harness({ keyring, ...o });
   harnesses.push(h);
@@ -91,7 +91,7 @@ describe('GET /api/providers', () => {
     const { providers } = await json<{ providers: Array<{ id: string; authMethods: Array<Record<string, unknown>> }> }>(res);
     expect(providers).toHaveLength(1);
     const methods = providers[0]?.authMethods ?? [];
-    expect(methods.map((m) => m['id'])).toEqual([METHOD.app, METHOD.fineGrained, METHOD.classic]);
+    expect(methods.map((m) => m['id'])).toEqual([METHOD.app, METHOD.fineGrained, METHOD.classic, METHOD.userToken]);
     expect(methods[0]).toMatchObject({ kind: 'oauth', flows: ['web', 'device'], access: 'read_only', available: true });
     expect(methods[1]).toMatchObject({
       kind: 'token',
@@ -108,6 +108,9 @@ describe('GET /api/providers', () => {
       requiredScopes: ['repo', 'read:user', 'user:email'],
       createUrl: 'https://github.com/settings/tokens/new',
     });
+    expect(methods[1]).toMatchObject({ tokenLabel: 'Fine-grained token', extraFields: [], expiry: 'mandatory' });
+    expect(methods[3]).toMatchObject({ kind: 'token', tokenLabel: 'API token', extraFields: ['username'], expiry: 'mandatory', available: true });
+    expect(methods[0]).not.toHaveProperty('extraFields');
     expect(JSON.stringify(providers)).not.toContain(FAKE_CLIENT_SECRET);
   });
 
@@ -275,6 +278,177 @@ describe('POST /api/connections/token', () => {
     expect(conn.activeRun).toBeNull();
     expect(c.h.connections.list()).toHaveLength(1);
     expect(c.h.logs.join('\n')).toContain('connection.initial_sync_failed');
+  });
+});
+
+describe('token methods with extra fields', () => {
+  const USERNAME = 'octocat@example.com';
+
+  async function connectUserToken(c: Ctx, body: Record<string, unknown>) {
+    const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.userToken, ...body }, c.cookie);
+    return { status: res.status, body: await json(res) };
+  }
+
+  it('requires each listed extra field before calling the provider', async () => {
+    const c = await setup();
+    const token = fakeToken.fineGrained();
+    c.hub.grantBasic(USERNAME, token, OCTOCAT);
+    expect(await connectUserToken(c, { token })).toEqual({ status: 400, body: { error: 'missing_field' } });
+    expect(await connectUserToken(c, { token, username: '   ' })).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(c.hub.counts.user).toBe(0);
+    expect(c.h.connections.list()).toEqual([]);
+  });
+
+  it('refuses extra fields the method does not list', async () => {
+    const c = await setup();
+    const token = fakeToken.fineGrained();
+    c.hub.grant(token, OCTOCAT);
+    const attempt = async (extra: Record<string, unknown>) => {
+      const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token, ...extra }, c.cookie);
+      return { status: res.status, body: await json(res) };
+    };
+    expect(await attempt({ username: USERNAME })).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await attempt({ email: 'octocat@example.com' })).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await connectUserToken(c, { token, username: USERNAME, email: 'octocat@example.com' })).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await attempt({ email: 'not-an-email' })).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(c.h.connections.list()).toEqual([]);
+  });
+
+  it('passes the trimmed username to validate() and keeps it, and the token, out of logs and responses', async () => {
+    const c = await setup();
+    const token = fakeToken.fineGrained();
+    // The hub only accepts Basic credentials built from this exact username and token.
+    c.hub.grantBasic(USERNAME, token, OCTOCAT);
+    const res = await connectUserToken(c, { token, username: `  ${USERNAME} ` });
+    expect(res.status).toBe(201);
+    const conn = (res.body as unknown as { connection: ConnectionJson }).connection;
+    expect(conn).toMatchObject({ provider: FAKE_PROVIDER_ID, login: 'octocat', authMethodId: METHOD.userToken, status: 'active' });
+
+    const stored = c.h.connections.get(asConnectionId(conn.id));
+    expect(stored?.credentialScopeKey).toBe('user-token');
+    const creds = stored !== undefined ? c.h.credentials.read(stored) : undefined;
+    expect(creds?.kind === 'token' ? creds.username : undefined).toBe(USERNAME);
+    const rows = credentialRows(c.h);
+    expect(JSON.stringify(rows)).not.toContain(token);
+    expect(JSON.stringify(rows)).not.toContain(USERNAME);
+
+    // A wrong username is refused by the provider, proving the field reaches the credentials.
+    const other = await connectUserToken(c, { token, username: 'someone@example.com' });
+    expect(other.status).toBe(422);
+
+    const list = await c.h.get('/api/connections', c.cookie);
+    const everything = [JSON.stringify(c.h.logs), ...c.h.bodies, await list.text()].join('\n');
+    expect(everything).not.toContain(token);
+    expect(everything).not.toContain(USERNAME);
+  });
+});
+
+describe('opt-ins', () => {
+  /** Stored capabilities where commit stats are an opt-in costing 2 requests per commit at 800 requests an hour. */
+  const OPT_IN_CAPS: ResolvedCapabilities = {
+    manifestVersion: '1',
+    resolvedAt: toInstantUtc(Date.parse('2026-01-01T00:00:00.000Z')),
+    // Only the keys these tests read; the service reads states by key.
+    states: {
+      commits: { support: 'native', display: { label: 'Commits' } },
+      commitStats: {
+        support: 'partial',
+        costHint: 'expensive',
+        display: { label: 'Commit stats' },
+        optIn: { requestsPerItem: 2, requestsPerHour: 800, skipMergeCommits: true },
+      },
+    } as Partial<CapabilityMap> as CapabilityMap,
+    semantics: { commitDateKind: 'author', commitWalk: 'graph_closure', prListing: 'viewer_authored', languageMeasure: 'bytes' },
+  };
+
+  function storeCapabilities(c: Ctx, id: string, caps: ResolvedCapabilities | null): void {
+    c.h.handle.sqlite
+      .prepare('UPDATE provider_connection SET capabilities_json = ? WHERE id = ?')
+      .run(caps === null ? null : JSON.stringify(caps), id);
+  }
+
+  const optInPath = (id: string, capability = '') => `/api/connections/${id}/opt-ins${capability === '' ? '' : `/${capability}`}`;
+
+  it('reports stored capabilities on GET /api/connections (null before discovery)', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const before = await json<{ connections: Array<{ capabilities: unknown }> }>(await c.h.get('/api/connections', c.cookie));
+    expect(before.connections[0]?.capabilities).toBeNull();
+    storeCapabilities(c, conn.id, OPT_IN_CAPS);
+    const after = await json<{ connections: Array<{ capabilities: ResolvedCapabilities }> }>(await c.h.get('/api/connections', c.cookie));
+    expect(after.connections[0]?.capabilities).toEqual(OPT_IN_CAPS);
+  });
+
+  it('lists only the capabilities that declare an opt-in, with the time estimate', async () => {
+    const pending = new Map<string, number>([['commitStats', 1234]]);
+    const c = await setup({ optInPending: (_id, capability) => pending.get(capability) ?? 0 });
+    const { conn } = await connectFineGrained(c);
+    expect(await json(await c.h.get(optInPath(conn.id), c.cookie))).toEqual({ optIns: [] });
+
+    storeCapabilities(c, conn.id, OPT_IN_CAPS);
+    const res = await c.h.get(optInPath(conn.id), c.cookie);
+    expect(res.status).toBe(200);
+    // ceil(1234 * 2 / 800 * 10) / 10 = ceil(30.85) / 10 = 3.1
+    expect(await json(res)).toEqual({
+      optIns: [{ capability: 'commitStats', enabled: false, pendingItems: 1234, requestsPerItem: 2, requestsPerHour: 800, estimatedHours: 3.1 }],
+    });
+
+    pending.set('commitStats', 0);
+    const none = await json<{ optIns: Array<{ estimatedHours: number }> }>(await c.h.get(optInPath(conn.id), c.cookie));
+    expect(none.optIns[0]?.estimatedHours).toBe(0);
+  });
+
+  it('turns an opt-in on (queuing a sync) and off (not), persisting the flag', async () => {
+    const c = await setup({ optInPending: () => 400 });
+    const { conn } = await connectFineGrained(c);
+    storeCapabilities(c, conn.id, OPT_IN_CAPS);
+    const syncsBefore = c.h.engine.calls.requestSync.length;
+
+    const on = await c.h.send('PUT', optInPath(conn.id, 'commitStats'), { enabled: true }, c.cookie);
+    expect(on.status).toBe(200);
+    expect(await json(on)).toEqual({ capability: 'commitStats', enabled: true, pendingItems: 400, requestsPerItem: 2, requestsPerHour: 800, estimatedHours: 1 });
+    expect(getConnectionOptIns(c.h.handle.db, asConnectionId(conn.id))).toEqual({ commitStats: true });
+    expect(c.h.engine.calls.requestSync.slice(syncsBefore)).toEqual([{ connectionId: conn.id, trigger: 'manual' }]);
+    const listed = await json<{ optIns: Array<{ enabled: boolean }> }>(await c.h.get(optInPath(conn.id), c.cookie));
+    expect(listed.optIns.map((x) => x.enabled)).toEqual([true]);
+
+    const off = await c.h.send('PUT', optInPath(conn.id, 'commitStats'), { enabled: false }, c.cookie);
+    expect(off.status).toBe(200);
+    expect(await json(off)).toMatchObject({ capability: 'commitStats', enabled: false });
+    expect(getConnectionOptIns(c.h.handle.db, asConnectionId(conn.id))).toEqual({ commitStats: false });
+    expect(c.h.engine.calls.requestSync.slice(syncsBefore)).toHaveLength(1);
+    expect(c.h.logs.some((l) => l.includes('connection.opt_in_changed'))).toBe(true);
+  });
+
+  it('answers 404 for an unknown connection or a capability without an opt-in, and 400 for a bad body', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    storeCapabilities(c, conn.id, OPT_IN_CAPS);
+    const put = async (id: string, capability: string, body: unknown) => {
+      const res = await c.h.send('PUT', optInPath(id, capability), body, c.cookie);
+      return { status: res.status, body: await json(res) };
+    };
+    expect(await put('nope', 'commitStats', { enabled: true })).toEqual({ status: 404, body: { error: 'not_found' } });
+    const missing = await c.h.get(optInPath('nope'), c.cookie);
+    expect({ status: missing.status, body: await json(missing) }).toEqual({ status: 404, body: { error: 'not_found' } });
+    expect(await put(conn.id, 'pullRequests', { enabled: true })).toEqual({ status: 404, body: { error: 'not_opt_in' } });
+    expect(await put(conn.id, 'constructor', { enabled: true })).toEqual({ status: 404, body: { error: 'not_opt_in' } });
+    expect(await put(conn.id, 'commitStats', { enabled: 'yes' })).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await put(conn.id, 'commitStats', {})).toEqual({ status: 400, body: { error: 'invalid_body' } });
+
+    storeCapabilities(c, conn.id, null);
+    expect(await put(conn.id, 'commitStats', { enabled: true })).toEqual({ status: 404, body: { error: 'not_opt_in' } });
+    expect(getConnectionOptIns(c.h.handle.db, asConnectionId(conn.id))).toEqual({});
+    expect(c.h.engine.calls.requestSync.filter((x) => x.trigger === 'manual')).toEqual([]);
+  });
+
+  it('refuses a cross-origin toggle', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    storeCapabilities(c, conn.id, OPT_IN_CAPS);
+    const res = await c.h.send('PUT', optInPath(conn.id, 'commitStats'), { enabled: true }, c.cookie, { origin: 'https://evil.example' });
+    expect(res.status).toBe(403);
+    expect(getConnectionOptIns(c.h.handle.db, asConnectionId(conn.id))).toEqual({});
   });
 });
 
@@ -622,6 +796,8 @@ describe('access control', () => {
     { method: 'DELETE', path: '/api/connections/c1?data=keep' },
     { method: 'POST', path: '/api/connections/c1/sync' },
     { method: 'GET', path: '/api/connections/c1/coverage' },
+    { method: 'GET', path: '/api/connections/c1/opt-ins' },
+    { method: 'PUT', path: '/api/connections/c1/opt-ins/commitStats' },
     { method: 'GET', path: '/api/sync' },
     { method: 'POST', path: '/api/sync/runs/run-1/cancel' },
     { method: 'GET', path: '/api/identity/aliases' },

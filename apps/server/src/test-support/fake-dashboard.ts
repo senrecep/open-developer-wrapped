@@ -48,6 +48,7 @@ export function createFakeDashboard(): FakeDashboard {
         providerSplit: [],
         coverage: { ratio: null, blocking: false, failingRepos: [] },
         syncIssues: ctx.syncIssues,
+        dateKindCaveat: null,
       };
       return view;
     },

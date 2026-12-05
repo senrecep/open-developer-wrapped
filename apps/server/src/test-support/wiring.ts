@@ -32,6 +32,8 @@ export function emptyP2(db: OdwDatabase, read?: P2Deps['read']): P2Deps & { engi
     disconnect: async () => missing(),
     requestSync: missing,
     coverage: missing,
+    listOptIns: missing,
+    setOptIn: missing,
     clearFlows: () => undefined,
   };
   return { connections, engine: createFakeEngine(), identity: dbIdentityStore(db), ...(read !== undefined ? { read } : {}) };
@@ -65,6 +67,9 @@ export function createTestWiring(o: { failEngine?: Error } = {}): TestWiring {
       deps = d;
       engine = createFakeEngine();
       return engine;
+    },
+    async loadOptInPending() {
+      return () => 0;
     },
     depsSdk: TEST_DEPS_SDK,
     clock: systemClock,

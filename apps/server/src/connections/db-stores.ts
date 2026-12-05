@@ -7,9 +7,21 @@ import {
   disconnectConnection,
   DuplicateAliasError,
   DuplicateConnectionError,
+  getConnectionOptIns,
+  readModel,
+  setConnectionOptIn,
   type OdwDatabase,
 } from '@odw/db';
-import { DuplicateAlias, DuplicateConnection, type ConnectionStore, type CredentialRowStore, type IdentityStore } from './ports.js';
+import type { ConnectionId } from '@odw/domain';
+import { parseCapabilities } from '../read-model/to-domain.js';
+import {
+  DuplicateAlias,
+  DuplicateConnection,
+  type ConnectionStore,
+  type CredentialRowStore,
+  type IdentityStore,
+  type OptInStore,
+} from './ports.js';
 
 export function dbConnectionStore(db: OdwDatabase): ConnectionStore {
   return {
@@ -26,6 +38,23 @@ export function dbConnectionStore(db: OdwDatabase): ConnectionStore {
     setStatus: (id, s) => connectionsRepo.setStatus(db, id, s),
     updateValidation: (id, v) => connectionsRepo.updateValidation(db, id, v),
     disconnect: (id, mode) => disconnectConnection(db, id, mode),
+    capabilities(id) {
+      // A handful of connections per instance: scanning the read-model rows avoids a second query shape.
+      const r = readModel.connections(db).find((c) => c.id === id);
+      return r === undefined ? null : (parseCapabilities(r.capabilitiesJson) ?? null);
+    },
+  };
+}
+
+/**
+ * The opt-in flags over `provider_connection.opt_ins_json`. `pendingCount` is sync's selector (`optInPendingCount`),
+ * passed in so this module stays a thin adapter over storage.
+ */
+export function dbOptInStore(db: OdwDatabase, pendingCount: (id: ConnectionId, capability: string) => number): OptInStore {
+  return {
+    flags: (id) => getConnectionOptIns(db, id),
+    set: (id, capability, enabled, now) => setConnectionOptIn(db, id, capability, enabled, now),
+    pendingCount,
   };
 }
 

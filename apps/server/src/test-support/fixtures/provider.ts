@@ -9,7 +9,7 @@ import { http, HttpResponse, type HttpHandler } from 'msw';
 export const FAKE_PROVIDER_ID = 'github';
 export const API_BASE = 'https://api.github.com';
 export const AUTH_BASE = 'https://github.com';
-export const METHOD = { app: 'github_app_user', fineGrained: 'fine_grained_pat', classic: 'classic_pat_full' } as const;
+export const METHOD = { app: 'github_app_user', fineGrained: 'fine_grained_pat', classic: 'classic_pat_full', userToken: 'user_api_token' } as const;
 export const FAKE_CLIENT_ID = 'Iv1.0000fakeclient';
 /** Built at runtime so no secret-shaped literal sits in the source. */
 export const FAKE_CLIENT_SECRET = ['cs', randomBytes(20).toString('hex')].join('_');
@@ -81,6 +81,18 @@ export const fakeManifest: ProviderManifest = {
       access: 'read_write',
       coverage: 'all_accessible',
     },
+    {
+      // A token sent as Basic auth together with an account name (the generic `extraFields` path).
+      id: METHOD.userToken,
+      kind: 'token',
+      tokenLabel: 'API token',
+      extraFields: ['username'],
+      expiry: 'mandatory',
+      requiredScopes: [],
+      createUrl: 'https://docs.example.com/api-tokens',
+      access: 'read_only',
+      coverage: 'all_accessible',
+    },
   ],
   staticCapabilities: CAPABILITIES,
   allowedRoutes: [
@@ -112,6 +124,8 @@ export interface FakeHub {
   readonly handlers: HttpHandler[];
   /** Makes `token` a valid bearer token for `account`. */
   grant(token: string, account: FakeAccount): void;
+  /** Makes `username:token` valid Basic credentials for `account`. */
+  grantBasic(username: string, token: string, account: FakeAccount): void;
   /** Requests per endpoint. */
   readonly counts: { user: number; deviceCode: number; devicePoll: number; refresh: number; exchange: number; revoke: number };
   /** The account behind OAuth (device and web) tokens. */
@@ -146,6 +160,7 @@ export function createFakeHub(): FakeHub {
   const hub: FakeHub = {
     handlers: [],
     grant: (token, account) => void grants.set(token, account),
+    grantBasic: (username, token, account) => void grants.set(`basic:${Buffer.from(`${username}:${token}`).toString('base64')}`, account),
     counts: { user: 0, deviceCode: 0, devicePoll: 0, refresh: 0, exchange: 0, revoke: 0 },
     oauthAccount: { id: 583231, login: 'octocat' },
     devicePolls: [],
@@ -183,8 +198,10 @@ export function createFakeHub(): FakeHub {
   hub.handlers.push(
     http.get(`${API_BASE}/user`, ({ request }) => {
       hub.counts.user++;
-      const m = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '');
-      const account = m?.[1] !== undefined ? grants.get(m[1]) : undefined;
+      const header = request.headers.get('authorization') ?? '';
+      const m = /^Bearer (.+)$/.exec(header);
+      const b = /^Basic (.+)$/.exec(header);
+      const account = m?.[1] !== undefined ? grants.get(m[1]) : b?.[1] !== undefined ? grants.get(`basic:${b[1]}`) : undefined;
       if (account === undefined) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
       if (account.status !== undefined && account.status !== 200) return HttpResponse.json({ message: 'nope' }, { status: account.status });
       const headers: Record<string, string> = account.scopes !== undefined ? { 'x-oauth-scopes': account.scopes } : {};

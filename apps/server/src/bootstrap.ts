@@ -8,7 +8,7 @@ import { createAuth } from './auth.js';
 import type { SecretEnv, ServerConfig } from './config.js';
 import { systemClock } from './connections/clock.js';
 import { createCredentialSource } from './connections/credential-source.js';
-import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore } from './connections/db-stores.js';
+import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from './connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from './connections/deps-factory.js';
 import type { SyncEnginePort } from './connections/ports.js';
 import { createConnectionsService, type ProviderClients } from './connections/service.js';
@@ -30,10 +30,15 @@ export interface EngineDeps {
   logger: RedactingLogger;
 }
 
+/** Items a disabled opt-in capability would collect for one connection. */
+export type OptInPendingCount = (db: OdwDatabase, connectionId: ConnectionId, capability: string) => number;
+
 /** The parts of startup that reach provider packages and the sync engine (replaced in tests). */
 export interface ServerWiring {
   loadRegistry(o: { ids: readonly string[]; clients: Readonly<Record<string, ProviderClientConfig>> }): Promise<ProviderRegistry>;
   createEngine(deps: EngineDeps): Promise<SyncEnginePort>;
+  /** The count of items waiting behind an opt-in capability (the @odw/sync optInPendingCount). */
+  loadOptInPending(): Promise<OptInPendingCount>;
   depsSdk: DepsFactorySdk;
   clock: Clock;
 }
@@ -44,6 +49,10 @@ export const defaultWiring: ServerWiring = {
   async createEngine(deps) {
     const { createSyncEngine } = await import('@odw/sync');
     return createSyncEngine(deps);
+  },
+  async loadOptInPending() {
+    const { optInPendingCount } = await import('@odw/sync');
+    return optInPendingCount;
   },
   depsSdk: DEFAULT_DEPS_SDK,
   clock: systemClock,
@@ -152,12 +161,14 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       logger: sdkLogger.child({ component: 'scheduler' }),
     });
     stopScheduler = () => scheduler.stop();
+    const optInPending = await wiring.loadOptInPending();
     const service = createConnectionsService({
       registry,
       factory,
       credentials: credentialSource,
       connections,
       engine: syncEngine,
+      optIns: dbOptInStore(handle.db, (id, capability) => optInPending(handle.db, id, capability)),
       clients: configured satisfies ProviderClients,
       publicOrigin: config.publicOrigin,
       clock: wiring.clock,

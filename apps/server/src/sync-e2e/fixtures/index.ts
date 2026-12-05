@@ -27,3 +27,26 @@ export function loadExchanges(): FixtureExchange[] {
   const file = JSON.parse(readFileSync(new URL('./initial-sync.json', import.meta.url), 'utf8')) as FixtureFile;
   return file.exchanges;
 }
+
+// ---------- provider ids and the synthetic Bitbucket account ----------
+// Tests outside fixtures/ name providers only through these constants (rule R12: provider literals stay in fixtures).
+
+export const PROVIDER_IDS = { github: 'github', bitbucket: 'bitbucket' } as const;
+export const METHOD_IDS = { githubFineGrained: 'fine_grained_pat', bitbucketApiToken: 'bitbucket_api_token', bitbucketOauth: 'bitbucket_oauth' } as const;
+
+export {
+  BB_API,
+  BB_SITE,
+  bbSha,
+  bitbucketWorld,
+  topoWalk,
+  type BbCall,
+  type BbUserJson,
+  type BbWorld,
+  type BbWorldCommit,
+  type BbWorldPullRequest,
+  type BbWorldRepo,
+  type BbWorldServer,
+  type BbWorldWorkspace,
+} from './bitbucket-world.js';
+export * from './bitbucket-accounts.js';

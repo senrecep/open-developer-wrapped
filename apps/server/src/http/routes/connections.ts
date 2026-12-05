@@ -11,7 +11,7 @@ const DATA_MODES: Readonly<Record<string, DisconnectMode>> = { keep: 'keep_data'
 const RETURN_PATH = '/connections';
 const returnUrl = (key: 'connected' | 'error', value: string) => `${RETURN_PATH}?${key}=${encodeURIComponent(value)}`;
 
-/** `/api/connections/*`: token, device and web connect; disconnect; manual sync; coverage. */
+/** `/api/connections/*`: token, device and web connect; disconnect; manual sync; coverage; opt-ins. */
 export function connectionRoutes(service: ConnectionsService, logger: Logger): Hono<ApiEnv> {
   const r = new Hono<ApiEnv>();
   const signalOf = (c: { req: { raw: Request } }) => c.req.raw.signal;
@@ -69,6 +69,12 @@ export function connectionRoutes(service: ConnectionsService, logger: Logger): H
   r.post('/:id/sync', (c) => handle(c, () => c.json(service.requestSync(c.req.param('id')), 202)));
 
   r.get('/:id/coverage', (c) => handle(c, () => c.json(service.coverage(c.req.param('id')))));
+
+  r.get('/:id/opt-ins', (c) => handle(c, () => c.json({ optIns: service.listOptIns(c.req.param('id')) })));
+
+  r.put('/:id/opt-ins/:capability', (c) =>
+    handle(c, async () => c.json(service.setOptIn(c.req.param('id'), c.req.param('capability'), await jsonBody(c)))),
+  );
 
   return r;
 }

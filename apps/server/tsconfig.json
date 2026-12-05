@@ -27,6 +27,9 @@
       "path": "../../packages/provider-github"
     },
     {
+      "path": "../../packages/provider-bitbucket"
+    },
+    {
       "path": "../../packages/sync"
     },
     {

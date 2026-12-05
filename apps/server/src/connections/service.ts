@@ -17,6 +17,7 @@ import {
   type Secret,
   type TokenSet,
 } from '@odw/provider-sdk';
+import type { CapabilityOptIn, CapabilityState, ResolvedCapabilities } from '@odw/domain';
 import type { CoverageReport, RunView } from '@odw/sync';
 import { z } from 'zod';
 import { inMemoryCredentials, type ConnectionCredentials } from './credential-source.js';
@@ -27,6 +28,7 @@ import {
   type ConnectionRecord,
   type ConnectionStore,
   type DisconnectMode,
+  type OptInStore,
   type SyncEnginePort,
 } from './ports.js';
 import { createSecret } from './secret.js';
@@ -49,7 +51,14 @@ export interface AuthMethodView {
   createUrl?: string;
   requiredScopes: string[];
   available: boolean;
+  /** Token methods only: the provider's name for the credential, the extra fields the connect form asks for, and
+   * whether the provider requires the token to expire. */
+  tokenLabel?: string;
+  extraFields?: TokenExtraField[];
+  expiry?: 'mandatory' | 'optional' | 'none';
 }
+
+export type TokenExtraField = 'email' | 'username';
 
 export interface ProviderView {
   id: string;
@@ -69,6 +78,20 @@ export interface ConnectionView {
   createdAt: string;
   lastRun: RunView | null;
   activeRun: RunView | null;
+  /** The capabilities sync resolved for this connection on its last discover; null before the first one. */
+  capabilities: ResolvedCapabilities | null;
+}
+
+/** One opt-in capability of a connection with its cost preview (S4). */
+export interface OptInView {
+  capability: string;
+  enabled: boolean;
+  /** Items the opt-in would fetch now (e.g. attributed non-merge commits without line stats). */
+  pendingItems: number;
+  requestsPerItem: number;
+  requestsPerHour: number;
+  /** `ceil(pendingItems * requestsPerItem / requestsPerHour * 10) / 10`: hours of API budget, one decimal, rounded up. */
+  estimatedHours: number;
 }
 
 export interface DeviceStartView {
@@ -91,6 +114,7 @@ export interface ConnectionsServiceOptions {
   factory: ProviderDepsFactory;
   credentials: ConnectionCredentials;
   connections: ConnectionStore;
+  optIns: OptInStore;
   engine: SyncEnginePort;
   clients: ProviderClients;
   /** ODW_PUBLIC_URL origin: the OAuth redirect URI is built from it. */
@@ -112,6 +136,10 @@ export interface ConnectionsService {
   disconnect(id: string, mode: DisconnectMode, signal: AbortSignal): Promise<DisconnectView>;
   requestSync(id: string): { runId: string; deduped: boolean };
   coverage(id: string): CoverageReport;
+  /** The connection's opt-in capabilities (only those whose stored capability state declares `optIn`). */
+  listOptIns(id: string): OptInView[];
+  /** Turns one opt-in on or off; turning it on queues a sync of the connection. */
+  setOptIn(id: string, capability: string, body: unknown): OptInView;
   /** Drops every pending device and web flow (shutdown). */
   clearFlows(): void;
 }
@@ -122,9 +150,26 @@ const tokenBodySchema = z.object({
   authMethodId: idSchema,
   token: z.string().trim().min(1).max(4096),
   acknowledgeWriteScope: z.boolean().optional(),
+  username: z.string().trim().min(1).max(254).optional(),
+  email: z.string().trim().max(254).pipe(z.email()).optional(),
 });
+const EXTRA_FIELDS: readonly TokenExtraField[] = ['username', 'email'];
 const deviceStartSchema = z.object({ provider: idSchema, authMethodId: idSchema });
 const devicePollSchema = z.object({ flowId: z.string().min(1).max(128) });
+const optInBodySchema = z.object({ enabled: z.boolean() });
+
+/** Cost model of a stored capability state, when it declares a usable one (positive, finite rates). */
+function optInOf(caps: ResolvedCapabilities | null, capability: string): CapabilityOptIn | undefined {
+  if (caps === null || !Object.hasOwn(caps.states, capability)) return undefined;
+  const optIn = (caps.states as Record<string, CapabilityState | undefined>)[capability]?.optIn;
+  if (optIn === undefined || optIn === null || typeof optIn !== 'object') return undefined;
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
+  return ok(optIn.requestsPerItem) && ok(optIn.requestsPerHour) ? optIn : undefined;
+}
+
+export function estimatedHours(pendingItems: number, requestsPerItem: number, requestsPerHour: number): number {
+  return Math.ceil(((pendingItems * requestsPerItem) / requestsPerHour) * 10) / 10;
+}
 
 const KNOWN_CHECK_CODES = new Set(['auth_expired', 'missing_scope', 'forbidden_scope_present', 'pending_approval']);
 
@@ -199,7 +244,18 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
 
   function methodView(provider: string, d: AuthMethodDescriptor): AuthMethodView {
     if (d.kind === 'token') {
-      return { id: d.id, kind: 'token', access: d.access, coverage: d.coverage, createUrl: d.createUrl, requiredScopes: [...d.requiredScopes], available: true };
+      return {
+        id: d.id,
+        kind: 'token',
+        access: d.access,
+        coverage: d.coverage,
+        createUrl: d.createUrl,
+        requiredScopes: [...d.requiredScopes],
+        available: true,
+        tokenLabel: d.tokenLabel,
+        extraFields: [...(d.extraFields ?? [])],
+        expiry: d.expiry,
+      };
     }
     const flows = oauthFlows(provider, d);
     return { id: d.id, kind: 'oauth', flows, access: d.access, coverage: d.coverage, requiredScopes: [...d.scopes], available: flows.length > 0 };
@@ -220,6 +276,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       createdAt: row.createdAt,
       lastRun: finished[0] ?? null,
       activeRun: runs.find((r) => r.finishedAt === null) ?? null,
+      capabilities: o.connections.capabilities(row.id),
     };
   }
 
@@ -308,6 +365,25 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     return { factory, descriptor };
   }
 
+  function optInView(conn: ConnectionRecord, capability: string, cost: CapabilityOptIn, flags: Record<string, boolean>): OptInView {
+    const pendingItems = o.optIns.pendingCount(conn.id, capability);
+    return {
+      capability,
+      enabled: Object.hasOwn(flags, capability) && flags[capability] === true,
+      pendingItems,
+      requestsPerItem: cost.requestsPerItem,
+      requestsPerHour: cost.requestsPerHour,
+      estimatedHours: estimatedHours(pendingItems, cost.requestsPerItem, cost.requestsPerHour),
+    };
+  }
+
+  /** The opt-in routes answer `not_found` (S4) rather than the older `connection_not_found`. */
+  function optInConnection(id: string): ConnectionRecord {
+    const r = id.length === 0 || id.length > 128 ? undefined : o.connections.get(asConnectionId(id));
+    if (r === undefined) throw new ConnectionError(404, 'not_found');
+    return r;
+  }
+
   return {
     listProviders() {
       return o.registry.list().map((m) => ({ id: m.id, displayName: m.displayName, authMethods: m.authMethods.map((d) => methodView(m.id, d)) }));
@@ -327,11 +403,22 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       const { provider, authMethodId, token, acknowledgeWriteScope } = parsed.data;
       const factory = factoryFor(provider);
       if (factory === undefined) throw invalidBody();
-      const descriptor = factory.manifest.authMethods.find((m) => m.id === authMethodId && m.kind === 'token');
+      const descriptor = factory.manifest.authMethods.find(
+        (m): m is Extract<AuthMethodDescriptor, { kind: 'token' }> => m.id === authMethodId && m.kind === 'token',
+      );
       if (descriptor === undefined) throw invalidBody();
+      // Extra fields are generic: each one the method lists is required, each one it does not list is refused.
+      const listed = new Set<TokenExtraField>(descriptor.extraFields ?? []);
+      const extras: Partial<Record<TokenExtraField, string>> = {};
+      for (const field of EXTRA_FIELDS) {
+        const value = parsed.data[field];
+        if (listed.has(field) && value === undefined) throw new ConnectionError(400, 'missing_field');
+        if (!listed.has(field) && value !== undefined) throw invalidBody();
+        if (value !== undefined) extras[field] = value;
+      }
       if (descriptor.access === 'read_write' && acknowledgeWriteScope !== true) throw new ConnectionError(422, 'write_scope_not_acknowledged');
       const target = newTarget(provider, authMethodId, factory);
-      const creds: Credentials = { kind: 'token', authMethodId, token: createSecret(token) };
+      const creds: Credentials = { kind: 'token', authMethodId, token: createSecret(token), ...extras };
       return finishConnect(target, descriptor, creds, signal);
     },
 
@@ -493,6 +580,38 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
 
     coverage(id) {
       return o.engine.coverage(row(id).id);
+    },
+
+    listOptIns(id) {
+      const conn = optInConnection(id);
+      const caps = o.connections.capabilities(conn.id);
+      if (caps === null) return [];
+      const flags = o.optIns.flags(conn.id);
+      const out: OptInView[] = [];
+      for (const capability of Object.keys(caps.states).sort()) {
+        const cost = optInOf(caps, capability);
+        if (cost !== undefined) out.push(optInView(conn, capability, cost, flags));
+      }
+      return out;
+    },
+
+    setOptIn(id, capability, body) {
+      const conn = optInConnection(id);
+      const cost = optInOf(o.connections.capabilities(conn.id), capability);
+      if (cost === undefined) throw new ConnectionError(404, 'not_opt_in');
+      const parsed = optInBodySchema.safeParse(body);
+      if (!parsed.success) throw invalidBody();
+      const enabled = parsed.data.enabled;
+      if (!o.optIns.set(conn.id, capability, enabled, o.clock.now().toISOString())) throw new ConnectionError(404, 'not_found');
+      o.logger.info({ event: 'connection.opt_in_changed', connectionId: conn.id, capability, enabled }, 'connection opt-in changed');
+      if (enabled && conn.status !== 'disabled') {
+        try {
+          o.engine.requestSync(conn.id, 'manual');
+        } catch (err) {
+          o.logger.warn({ event: 'connection.opt_in_sync_failed', connectionId: conn.id, err }, 'could not queue the opt-in sync');
+        }
+      }
+      return optInView(conn, capability, cost, o.optIns.flags(conn.id));
     },
 
     clearFlows() {

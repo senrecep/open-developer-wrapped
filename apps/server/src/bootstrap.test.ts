@@ -215,7 +215,11 @@ describe('startServer', () => {
       const wiring = createTestWiring();
       server = await startServer(config, secrets, logger, wiring);
 
-      expect(wiring.registryRequests).toEqual([{ ids: [PROVIDER], clients: { [PROVIDER]: { clientId: true, clientSecret: true } } }]);
+      // Every default provider is requested; only the first has client values configured.
+      const presence = Object.fromEntries(
+        DEFAULT_PROVIDER_IDS.map((id) => [id, id === PROVIDER ? { clientId: true, clientSecret: true } : { clientId: false, clientSecret: false }]),
+      );
+      expect(wiring.registryRequests).toEqual([{ ids: [...DEFAULT_PROVIDER_IDS], clients: presence }]);
       const engine = wiring.engine();
       expect(engine?.started).toBe(true);
       const deps = wiring.engineDeps();

@@ -1,7 +1,7 @@
 // Storage and engine ports of the connections module. The production implementations live in db-stores.ts (over the
 // @odw/db repositories) and the sync engine; tests substitute their own.
 import type { aliasesRepo, ConnectionRow, EncryptedCredential } from '@odw/db';
-import type { ConnectionId } from '@odw/domain';
+import type { ConnectionId, ResolvedCapabilities } from '@odw/domain';
 import type { ReattributeResult, SyncEngine } from '@odw/sync';
 
 export type ConnectionRecord = ConnectionRow;
@@ -26,6 +26,18 @@ export interface ConnectionStore {
   updateValidation(id: ConnectionId, v: { scopes: string[]; writeCapable: boolean; login: string }): void;
   /** Deletes the credentials and cancels jobs; keep_data disables the connection, delete_data removes its rows. */
   disconnect(id: ConnectionId, mode: DisconnectMode): { deletedRows: number };
+  /** The capabilities sync resolved and stored for the connection on discover; null when none (or unreadable). */
+  capabilities(id: ConnectionId): ResolvedCapabilities | null;
+}
+
+/** Per-connection opt-in flags (`provider_connection.opt_ins_json`) and the work an opt-in would start. */
+export interface OptInStore {
+  /** The stored flags keyed by capability; `{}` for an unknown connection or one never toggled. */
+  flags(id: ConnectionId): Record<string, boolean>;
+  /** Sets one flag and keeps the others. False when the connection does not exist (nothing written). */
+  set(id: ConnectionId, capability: string, enabled: boolean, now: string): boolean;
+  /** Items the opt-in would fetch for this connection, counted as if it were enabled. */
+  pendingCount(id: ConnectionId, capability: string): number;
 }
 
 /** Ciphertext rows of provider_credential. Never sees plaintext. */
