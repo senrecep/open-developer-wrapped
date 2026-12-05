@@ -8,7 +8,8 @@
     "src"
   ],
   "exclude": [
-    "src/**/*.test.ts"
+    "src/**/*.test.ts",
+    "src/test-support/**"
   ],
   "references": [
     {
@@ -19,6 +20,12 @@
     },
     {
       "path": "../../packages/provider-sdk"
+    },
+    {
+      "path": "../../packages/provider-github"
+    },
+    {
+      "path": "../../packages/sync"
     }
   ]
 }

@@ -6,3 +6,17 @@ minimumReleaseAgeExclude:
 allowBuilds:
   better-sqlite3: true
   esbuild: true
+
+# Production closure of @odw/server (P2 prod-tree fix, checked by scripts/check-prod-tree.mjs on a real
+# `pnpm deploy --prod` and by scripts/check-image.sh step 6 on the image).
+# Optional peers resolve only from a project's own dependencies, not from whatever another workspace project installs:
+# better-auth's optional peers drizzle-kit, react and react-dom stay out of the server's closure (apps/web still
+# gets react and react-dom for better-auth/react, because it depends on them itself).
+projectScopedOptionalPeers: true
+overrides:
+  # The root devDependency vitest would still satisfy better-auth's optional vitest peer (root peers are visible to
+  # every project) and drag vite, esbuild and @types/* into production. ODW never runs better-auth's test helpers.
+  "better-auth>vitest:peer": "-"
+  # Type-only and unused optional peers of drizzle-orm. @odw/db keeps @types/better-sqlite3 as its own devDependency.
+  "drizzle-orm>@types/better-sqlite3:peer": "-"
+  "drizzle-orm>kysely:peer": "-"

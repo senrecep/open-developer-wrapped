@@ -32,21 +32,18 @@ COPY packages packages
 RUN pnpm -r run build
 
 # Production server tree (workspace packages are copied in, dev dependencies dropped).
+# What lands here is decided upstream, not pruned after the fact:
+# - every @odw package and apps/server publish only `files` (dist; @odw/db also migrations), so sources, tests,
+#   tsconfig and tsbuildinfo never reach the deploy;
+# - pnpm-workspace.yaml keeps better-auth's optional peers (drizzle-kit, react, react-dom, vitest) and drizzle-orm's
+#   type-only peers out of the server's production closure (projectScopedOptionalPeers plus `:peer` removal overrides).
+# scripts/check-prod-tree.mjs asserts both outcomes on a real `pnpm deploy --prod`; scripts/check-image.sh step 6
+# re-checks the image.
 RUN pnpm deploy --prod --filter @odw/server /out/server
 
-# Keep only dist and production dependencies in the runtime tree:
-# - sources, tests, tsconfig and tsbuildinfo of the server and the deployed @odw workspace packages, and all source maps;
-# - dev-only tools that the lockfile pulls in through better-auth's optional peers (drizzle-kit, react, react-dom,
-#   vitest -> tsx/esbuild) and their dependency closures. No runtime code imports them; scripts/check-image.sh proves
-#   the server still boots, creates the admin and signs in after the prune.
+# Source maps (ours and third-party ones shipped inside npm packages) and the symlinks left dangling by the deploy
+# are removed here; check-image.sh scans all of /app for both.
 RUN cd /out/server \
- && rm -rf src tsconfig*.json *.tsbuildinfo \
- && for d in node_modules/.pnpm/@odw+*/node_modules/@odw/*; do rm -rf "$d/src" "$d"/tsconfig*.json "$d"/*.tsbuildinfo; done \
- && cd node_modules/.pnpm \
- && rm -rf tsx@* drizzle-kit@* esbuild@* @esbuild+* @esbuild-kit+* @drizzle-team+brocli@* get-tsconfig@* \
-      resolve-pkg-maps@* source-map-support@* source-map@* buffer-from@* react@* react-dom@* scheduler@* @types+* \
-      undici-types@* \
- && cd /out/server \
  && find . -type f -name '*.map' -delete \
  && find . -xtype l -delete
 

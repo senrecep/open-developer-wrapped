@@ -7,6 +7,9 @@
   "bin": {
     "odw": "./dist/cli/index.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -b",
     "dev": "tsx watch --conditions=@odw/source src/main.ts",
@@ -17,7 +20,9 @@
     "@hono/node-server": "2.1.11",
     "@odw/db": "workspace:*",
     "@odw/domain": "workspace:*",
+    "@odw/provider-github": "workspace:*",
     "@odw/provider-sdk": "workspace:*",
+    "@odw/sync": "workspace:*",
     "better-auth": "1.7.29",
     "better-sqlite3": "13.2.0",
     "croner": "11.0.1",
@@ -26,6 +31,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "msw": "3.0.9",
     "tsx": "4.23.15"
   }
 }
