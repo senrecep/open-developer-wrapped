@@ -1,7 +1,7 @@
 // GitHub adapter behaviour against the MSW fixtures: mapping, filters, paging, errors, refresh, abort.
 import type { InstantUtc, Sha } from '@odw/domain';
 import { dtoSchemas, isAbortError, isProviderFailure, parseDto, type CredentialHandle, type Cursor, type ProviderError } from '@odw/provider-sdk';
-import type { TestDeps } from '@odw/provider-sdk/testkit';
+import type { FixtureExchange, TestDeps } from '@odw/provider-sdk/testkit';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { GithubAdapter, authoredByViewer, yearWindows } from './adapter.js';
 import { AUTH_METHOD } from './manifest.js';
@@ -129,6 +129,98 @@ describe('viewer', () => {
   });
 });
 
+describe('viewer validation', () => {
+  const HEADERS = { 'content-type': 'application/json; charset=utf-8', date: 'Mon, 01 Jun 2026 00:00:00 GMT' };
+  const viewerExchange = (viewer: Record<string, unknown>): FixtureExchange => ({
+    request: { method: 'POST', url: `${API}/graphql`, graphql: { documentId: 'viewer' } },
+    response: { status: 200, headers: HEADERS, body: { data: { viewer } } },
+  });
+  const emailsExchange = (status: number, body: unknown): FixtureExchange => ({
+    request: { method: 'GET', url: `${API}/user/emails?per_page=100` },
+    response: { status, headers: HEADERS, body },
+  });
+  const VIEWER = { id: 'U_kgDOAAAnEw', databaseId: 10003, login: 'octocat-3', name: 'User Three' };
+  const EMAILS = [{ email: 'user3@example.invalid', verified: true, primary: true, visibility: 'private' }];
+  /** Every fixture value a failure detail must never echo. */
+  const LEAKS = ['octocat-3', '10003', 'User Three', 'user3@example.invalid', 'U_kgDOAAAnEw', 'noreply'];
+
+  it('a well-formed viewer passes dtoSchemas.viewer unchanged', async () => {
+    useExchanges([viewerExchange(VIEWER), emailsExchange(200, EMAILS)]);
+    const { adapter } = setup();
+    const v = await adapter.getViewer(signal());
+    expect(parseDto(dtoSchemas.viewer, v)).toEqual(v);
+    expect(v).toEqual({
+      externalAccountId: 'U_kgDOAAAnEw',
+      username: 'octocat-3',
+      displayName: 'User Three',
+      instanceBaseUrl: 'https://github.com',
+      emails: {
+        status: 'available',
+        value: [
+          { email: 'user3@example.invalid', verified: true },
+          { email: '10003+octocat-3@users.noreply.github.com', verified: true },
+          { email: 'octocat-3@users.noreply.github.com', verified: true },
+        ],
+      },
+    });
+  });
+
+  it('a null name leaves displayName absent rather than undefined', async () => {
+    useExchanges([viewerExchange({ ...VIEWER, name: null, databaseId: null }), emailsExchange(200, [])]);
+    const { adapter } = setup();
+    const v = await adapter.getViewer(signal());
+    expect('displayName' in v).toBe(false);
+    expect(v.emails).toEqual({ status: 'available', value: [{ email: 'octocat-3@users.noreply.github.com', verified: true }] });
+  });
+
+  it.each([
+    ['an empty id', { ...VIEWER, id: '' }, 'invalid DTO: externalAccountId: too_small'],
+    ['an empty login', { ...VIEWER, login: '' }, 'invalid DTO: username: too_small'],
+  ])('%s fails dtoSchemas.viewer with InvalidResponse and no fixture values', async (_name, viewer, detail) => {
+    useExchanges([viewerExchange(viewer), emailsExchange(200, EMAILS)]);
+    const { adapter, deps } = setup();
+    const err = await failure(adapter.getViewer(signal()));
+    expect(err).toEqual({ kind: 'InvalidResponse', detail });
+    for (const leak of LEAKS) expect(JSON.stringify(err)).not.toContain(leak);
+    expect(JSON.stringify(deps.logs)).not.toContain(SYNTHETIC.fineGrained);
+  });
+
+  it('a missing id fails with InvalidResponse before any email request, with no fixture values', async () => {
+    const { id: _id, ...noId } = VIEWER;
+    useExchanges([viewerExchange(noId)]);
+    const { adapter, deps } = setup();
+    const err = await failure(adapter.getViewer(signal()));
+    expect(err.kind).toBe('InvalidResponse');
+    for (const leak of LEAKS) expect(JSON.stringify(err)).not.toContain(leak);
+    expect(deps.requests.map((r) => r.url.pathname)).toEqual(['/graphql']);
+  });
+
+  it('an emails 404 keeps the documented fallback: available, with the noreply aliases only', async () => {
+    useExchanges([viewerExchange(VIEWER), emailsExchange(404, { message: 'Not Found' })]);
+    const { adapter, deps } = setup();
+    const v = await adapter.getViewer(signal());
+    expect(v.emails).toEqual({
+      status: 'available',
+      value: [
+        { email: '10003+octocat-3@users.noreply.github.com', verified: true },
+        { email: 'octocat-3@users.noreply.github.com', verified: true },
+      ],
+    });
+    const warns = deps.logs.filter((l) => l.level === 'warn');
+    expect(warns).toHaveLength(1);
+    expect(JSON.stringify(warns)).toContain('NotFound');
+    expect(JSON.stringify(deps.logs)).not.toContain(SYNTHETIC.fineGrained);
+  });
+
+  it('an emails 500 is not swallowed by the fallback', async () => {
+    useExchanges([viewerExchange(VIEWER), emailsExchange(500, { message: 'boom' })]);
+    const { adapter } = setup();
+    const err = await failure(adapter.getViewer(signal()));
+    expect(err.kind).not.toBe('NotFound');
+    expect(err.kind).not.toBe('Forbidden');
+  });
+});
+
 describe('branches and commits', () => {
   it('lists branches with lowercase tip shas', async () => {
     useFixtures('happy');
@@ -169,11 +261,13 @@ describe('branches and commits', () => {
     ]);
   });
 
-  it('graph mode with an author filter and since: no message, no stats, no committer', async () => {
+  it('graph mode with an author filter and since: no message, no stats, no committer; the raw author date is kept', async () => {
     useFixtures('happy');
     const { adapter } = setup();
     const q = { ref: 'main', fields: 'graph', since: '2026-05-01T00:00:00.000Z' as InstantUtc, authorFilter: { externalUserId: 'U_kgDOAAAnEQ' } } as const;
     const [c] = items(await drain(adapter.listCommits(HELLO, q, signal())));
+    // A promoted observation takes its raw author date (with the offset) from this walk (§12.4 step 4).
+    expect(c?.authorDateRaw).toMatch(/[+-]\d\d:\d\d$/);
     expect(c?.message).toBeNull();
     expect(c?.stats).toBeUndefined();
     expect(c?.committer).toBeUndefined();
@@ -199,14 +293,72 @@ describe('branches and commits', () => {
     expect(deps.requests).toHaveLength(0);
   });
 
-  it('commit stats: sums and file count; a commit gone from the repository is a partial page', async () => {
+  it('commit stats: sums, file count, message and signature verdict; a commit gone from the repository is a partial page', async () => {
     useFixtures('happy');
     const { adapter } = setup();
     const pages = await drain(adapter.getCommitStats!(HELLO, [SHA1 as Sha, SHA4 as Sha], signal()));
     expect(pages[0]?.items).toEqual([
-      { sha: SHA1, stats: { additions: { status: 'available', value: 10 }, deletions: { status: 'available', value: 2 }, changedFiles: { status: 'available', value: 3 } } },
+      {
+        sha: SHA1,
+        stats: { additions: { status: 'available', value: 10 }, deletions: { status: 'available', value: 2 }, changedFiles: { status: 'available', value: 3 } },
+        detail: {
+          message: 'feat: add greeting\n\nCo-authored-by: Helper <helper@example.com>',
+          verification: { status: 'available', value: { verified: true, reason: 'valid' } },
+          authorDateRaw: '2026-05-20T10:00:00+03:00',
+        },
+      },
     ]);
     expect(pages[1]).toEqual({ items: [], partial: { reason: 'commit_not_found', affected: [SHA4] } });
+  });
+
+  it('commit stats: REST signature reasons are spelled like the GraphQL signature state', async () => {
+    const detail = (reason: string, verified = false) => ({
+      request: { method: 'GET', url: `${API}/repos/octocat-1/hello-world/commits/${SHA1}` },
+      response: { status: 200, body: { sha: SHA1, commit: { message: 'chore: x', verification: { verified, reason, signature: null, payload: null } } } },
+    });
+    const cases: Array<[string, string]> = [
+      ['malformed_signature', 'malformed_sig'],
+      ['unknown_signature_type', 'unknown_sig_type'],
+      ['unsigned', 'unsigned'],
+      ['unknown_key', 'unknown_key'],
+    ];
+    const noCommit = { request: { method: 'POST', url: `${API}/graphql`, graphql: { documentId: 'commitAuthorDate' } }, response: { status: 200, body: { data: { repository: { object: null } } } } };
+    useExchanges([...cases.map(([rest]) => detail(rest)), noCommit] as FixtureExchange[]);
+    const { adapter } = setup();
+    const got: unknown[] = [];
+    for (let i = 0; i < cases.length; i++) {
+      for (const p of await drain(adapter.getCommitStats!(HELLO, [SHA1 as Sha], signal()))) got.push(...p.items.map((x) => x.detail?.verification));
+    }
+    expect(got).toEqual(cases.map(([, reason]) => ({ status: 'available', value: { verified: false, reason } })));
+  });
+
+  it('commit stats: the detail carries the raw author date a commit listing reports, offset kept (§12.4 step 4)', async () => {
+    useFixtures('happy');
+    const listed = items(await drain(setup().adapter.listCommits(HELLO, { ref: 'main', fields: 'full' }, signal()))).find((c) => c.sha === SHA1);
+    const [page] = await drain(setup().adapter.getCommitStats!(HELLO, [SHA1 as Sha], signal()));
+    expect(listed?.authorDateRaw).toBe('2026-05-20T10:00:00+03:00');
+    expect(page?.items[0]?.detail?.authorDateRaw).toBe(listed?.authorDateRaw);
+  });
+
+  it('commit stats: the raw author date falls back to authoredDate, and an unknown or non-commit object gives none', async () => {
+    const rest = { request: { method: 'GET', url: `${API}/repos/octocat-1/hello-world/commits/${SHA1}` }, response: { status: 200, body: { sha: SHA1, commit: { message: 'chore: x' } } } };
+    const gql = (object: unknown) => ({ request: { method: 'POST', url: `${API}/graphql`, graphql: { documentId: 'commitAuthorDate', variables: { owner: 'octocat-1', name: 'hello-world', oid: SHA1 } } }, response: { status: 200, body: { data: { repository: { object } } } } });
+    const got: unknown[] = [];
+    for (const object of [{ authoredDate: '2026-05-20T07:00:00Z', author: null }, {}, null]) {
+      useExchanges([rest, gql(object)] as FixtureExchange[]);
+      const [page] = await drain(setup().adapter.getCommitStats!(HELLO, [SHA1 as Sha], signal()));
+      got.push(page?.items[0]?.detail);
+    }
+    expect(got).toEqual([{ message: 'chore: x', authorDateRaw: '2026-05-20T07:00:00Z' }, { message: 'chore: x' }, { message: 'chore: x' }]);
+  });
+
+  it('commit stats: a detail body without a commit object carries no detail', async () => {
+    useExchanges([
+      { request: { method: 'GET', url: `${API}/repos/octocat-1/hello-world/commits/${SHA1}` }, response: { status: 200, body: { sha: SHA1, stats: { additions: 1, deletions: 0 }, files: [] } } },
+    ] as FixtureExchange[]);
+    const { adapter } = setup();
+    const [page] = await drain(adapter.getCommitStats!(HELLO, [SHA1 as Sha], signal()));
+    expect(page?.items[0]).not.toHaveProperty('detail');
   });
 });
 
@@ -230,6 +382,79 @@ describe('pull requests', () => {
     });
     expect(prs[1]).toMatchObject({ isDraft: { status: 'available', value: true }, state: 'open', mergedAt: { status: 'available', value: null } });
     expect(gqlVars(deps)[0]).toEqual({ first: 50, states: ['CLOSED', 'MERGED', 'OPEN'], orderField: 'UPDATED_AT' });
+  });
+
+  it("reviewed pull requests: the viewer's review contributions, others' pull requests only, across pages", async () => {
+    useFixtures('happy');
+    const { adapter, deps } = setup();
+    const pages = await drain(adapter.listReviewedPullRequests!(YEAR_RANGE, signal()));
+    expect(pages).toHaveLength(2);
+    const prs = items(pages);
+    // #7 is the viewer's own pull request (listPullRequests covers it); the null node is skipped.
+    expect(prs.map((p) => [p.repo.fullName, p.number])).toEqual([
+      ['octocat-1/hello-world', 5],
+      ['octocat-3/upstream', 11],
+    ]);
+    expect(prs[0]).toMatchObject({
+      externalPullRequestId: 'PR_kwDOAABOIc4AAAAF',
+      author: { ...ref, externalUserId: 'U_kgDOAAAnEg', username: 'octocat-2' },
+      state: 'open',
+    });
+    expect(prs[1]).toMatchObject({ state: 'merged', mergedAt: { status: 'available', value: '2026-03-04T08:00:00.000Z' } });
+    expect(pages.at(-1)?.next).toBeUndefined();
+    expect(gqlVars(deps)).toEqual([
+      { from: YEAR_RANGE.from, to: YEAR_RANGE.to, first: 50 },
+      { from: YEAR_RANGE.from, to: YEAR_RANGE.to, first: 50, after: 'cmV2OjM=' },
+    ]);
+  });
+
+  it('reviewed pull requests resume from the cursor of a page; a cursor for another range is rejected', async () => {
+    useFixtures('happy');
+    const { adapter, deps } = setup();
+    const first = await drain(adapter.listReviewedPullRequests!(YEAR_RANGE, signal()));
+    const cursor = first[0]?.next as Cursor;
+    expect(cursor).toBeDefined();
+    deps.requests.length = 0;
+    const rest = await drain(adapter.listReviewedPullRequests!({ ...YEAR_RANGE, cursor }, signal()));
+    expect(items(rest).map((p) => p.number)).toEqual([11]);
+    expect(gqlVars(deps)).toEqual([{ from: YEAR_RANGE.from, to: YEAR_RANGE.to, first: 50, after: 'cmV2OjM=' }]);
+    const other = { from: '2025-06-02T00:00:00.000Z' as InstantUtc, to: YEAR_RANGE.to, cursor };
+    expect(await failure(drain(adapter.listReviewedPullRequests!(other, signal())))).toEqual({ kind: 'InvalidResponse', detail: 'cursor' });
+  });
+
+  it('reviewed pull requests over more than a year: one contribution window per year, oldest first', async () => {
+    const empty = (from: string, to: string) => ({
+      request: {
+        method: 'POST',
+        url: `${API}/graphql`,
+        graphql: { documentId: 'viewerReviewedPullRequests', variables: { from, to, first: 50 } },
+      },
+      response: {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: {
+          data: {
+            viewer: {
+              id: 'U_kgDOAAAnEQ',
+              contributionsCollection: { pullRequestReviewContributions: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+            },
+          },
+        },
+      },
+    });
+    const range = { from: '2024-01-01T00:00:00.000Z' as InstantUtc, to: '2026-06-01T00:00:00.000Z' as InstantUtc };
+    const windows = yearWindows(range.from, range.to);
+    expect(windows).toHaveLength(3);
+    useExchanges(windows.map((w) => empty(w.from, w.to)) as FixtureExchange[]);
+    const { adapter, deps } = setup();
+    const pages = await drain(adapter.listReviewedPullRequests!(range, signal()));
+    expect(pages).toHaveLength(3);
+    expect(pages.map((p) => p.next === undefined)).toEqual([false, false, true]);
+    expect(gqlVars(deps).map((v) => v?.['from'])).toEqual(windows.map((w) => w.from));
+    // Resuming at the second window starts there.
+    deps.requests.length = 0;
+    await drain(adapter.listReviewedPullRequests!({ ...range, cursor: pages[0]?.next as Cursor }, signal()));
+    expect(gqlVars(deps).map((v) => v?.['from'])).toEqual(windows.slice(1).map((w) => w.from));
   });
 
   it('authoredByViewer needs a matching author id', () => {
@@ -397,6 +622,7 @@ describe('DTO conformance', () => {
     const calendar = await adapter.getContributionCalendar!(YEAR_RANGE, signal());
     round(dtoSchemas.contributionCalendar, calendar.status === 'available' ? [calendar.value] : []);
     round(dtoSchemas.contributedRepository, items(await drain(adapter.listContributedRepositories!(YEAR_RANGE, signal()))));
+    round(dtoSchemas.pullRequest, items(await drain(adapter.listReviewedPullRequests!(YEAR_RANGE, signal()))));
   });
 });
 

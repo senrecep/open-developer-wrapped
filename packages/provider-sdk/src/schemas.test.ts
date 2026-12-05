@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { z } from 'zod';
 import type { ContributorRef } from '@odw/domain';
+import type { ProviderAccount, ViewerEmails } from './contract.js';
 import { isProviderFailure } from './errors.js';
 import { dtoSchemas, parseDto, type DtoSchemaName } from './schemas.js';
 
@@ -102,6 +104,28 @@ const VALID: Record<DtoSchemaName, unknown[]> = {
     { fullName: 'org-1/repo-2', isPrivate: null, source: 'pr_search' },
     { fullName: 'org-1/repo-3', externalRepositoryId: 'R3', isPrivate: true, source: 'contributions' },
   ],
+  viewer: [
+    {
+      externalAccountId: 'U_1',
+      username: 'octocat-1',
+      instanceBaseUrl: 'https://example.com',
+      emails: avail([{ email: 'user1@example.invalid', verified: true }]),
+    },
+    {
+      externalAccountId: 'U_2',
+      username: 'octocat-2',
+      displayName: 'User Two',
+      instanceBaseUrl: 'https://example.com',
+      emails: avail([]),
+    },
+    {
+      externalAccountId: 'U_3',
+      username: 'octocat-3',
+      displayName: '',
+      instanceBaseUrl: 'https://example.com',
+      emails: { status: 'unavailable', reason: 'forbidden', detail: 'scope' },
+    },
+  ],
 };
 
 const first = <K extends DtoSchemaName>(k: K) => VALID[k][0] as Record<string, unknown>;
@@ -130,6 +154,15 @@ const INVALID: Array<[DtoSchemaName, string, unknown, string]> = [
   ['contributionCalendar', 'bad day', { days: [{ date: '2026-1-1', count: 1 }], restrictedContributionsCount: 0 }, 'days.[0].date'],
   ['contributedRepository', 'bad source', { fullName: 'a/b', isPrivate: false, source: 'events' }, 'source'],
   ['contributedRepository', 'missing isPrivate', { fullName: 'a/b', source: 'pr_search' }, 'isPrivate'],
+  ['viewer', 'empty id', { ...first('viewer'), externalAccountId: '' }, 'externalAccountId: too_small'],
+  ['viewer', 'missing id', (({ externalAccountId: _i, ...rest }) => rest)(first('viewer')), 'externalAccountId: invalid_type'],
+  ['viewer', 'empty username', { ...first('viewer'), username: '' }, 'username: too_small'],
+  ['viewer', 'undefined displayName', { ...first('viewer'), displayName: undefined }, 'displayName'],
+  ['viewer', 'unknown key', { ...first('viewer'), isBot: false }, '(root): unrecognized_keys isBot'],
+  ['viewer', 'legacy id key', { ...first('viewer'), externalUserId: 'U_1' }, '(root): unrecognized_keys externalUserId'],
+  ['viewer', 'missing emails', (({ emails: _e, ...rest }) => rest)(first('viewer')), 'emails'],
+  ['viewer', 'bad email entry', { ...first('viewer'), emails: avail([{ email: 'user1@example.invalid' }]) }, 'emails.value.[0].verified'],
+  ['viewer', 'non-string email', { ...first('viewer'), emails: avail([{ email: 1, verified: true }]) }, 'emails.value.[0].email'],
 ];
 
 describe('dtoSchemas', () => {
@@ -147,6 +180,7 @@ describe('dtoSchemas', () => {
         'repository',
         'review',
         'reviewComment',
+        'viewer',
       ].sort(),
     );
   });
@@ -167,6 +201,32 @@ describe('dtoSchemas', () => {
       if (!isProviderFailure(e) || e.error.kind !== 'InvalidResponse') throw e;
       expect(e.error.detail).toMatch(/^invalid DTO: /);
       expect(e.error.detail).toContain(fragment);
+    }
+  });
+});
+
+describe('viewer schema', () => {
+  it('matches the getViewer contract type exactly', () => {
+    type Viewer = ProviderAccount & { emails: ViewerEmails };
+    type Out = z.output<typeof dtoSchemas.viewer>;
+    expectTypeOf<Out>().toExtend<Viewer>();
+    expectTypeOf<Viewer>().toExtend<Out>();
+    const sample: Viewer = { externalAccountId: 'U_1', username: 'octocat-1', instanceBaseUrl: 'https://example.com', emails: avail([]) };
+    const parsed: Viewer = parseDto(dtoSchemas.viewer, sample);
+    expect(parsed).toEqual(sample);
+  });
+
+  it('never echoes viewer values in its failure detail', () => {
+    const value = { externalAccountId: '', username: 'octocat-secretish', displayName: 7, instanceBaseUrl: 'https://example.com', emails: avail([{ email: 'hidden@example.invalid', verified: 'yes' }]) };
+    try {
+      parseDto(dtoSchemas.viewer, value);
+      expect.unreachable();
+    } catch (e) {
+      if (!isProviderFailure(e) || e.error.kind !== 'InvalidResponse') throw e;
+      expect(e.error.detail).toBe(
+        'invalid DTO: externalAccountId: too_small; displayName: invalid_type; emails.value.[0].verified: invalid_type',
+      );
+      for (const leak of ['octocat-secretish', 'hidden@example.invalid', 'example.com', 'yes']) expect(e.error.detail).not.toContain(leak);
     }
   });
 });

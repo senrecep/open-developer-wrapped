@@ -143,6 +143,20 @@ export function mapCommit(n: GqlCommitNode, ctx: MapContext, full: boolean): Com
   return dto;
 }
 
+/**
+ * The REST `verification.reason` spelled like the lowercased GraphQL `GitSignatureState` that `mapCommit` stores, so
+ * a commit read either way gets the same reason. Only two REST names differ from the GraphQL ones.
+ */
+const REST_VERIFICATION_REASON: Readonly<Record<string, string>> = {
+  malformed_signature: 'malformed_sig',
+  unknown_signature_type: 'unknown_sig_type',
+};
+
+export function restVerificationReason(reason: string): string {
+  const r = reason.toLowerCase();
+  return REST_VERIFICATION_REASON[r] ?? r;
+}
+
 // ---------- pull requests ----------
 
 export function contributorFromActor(a: GqlActor | null, ctx: MapContext): ContributorRef {

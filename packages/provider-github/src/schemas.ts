@@ -65,9 +65,18 @@ export const restInstallationRepositories = z.object({
   repositories: z.array(restRepository),
 });
 
-/** Only the sums and the number of files: `files[].patch`, names and contents are stripped here. */
+/**
+ * The sums, the number of files, the message and the signature verdict: `files[].patch`, names and contents are
+ * stripped here, like the signature payload itself.
+ */
 export const restCommitDetail = z.object({
   sha: z.string(),
+  commit: z
+    .object({
+      message: z.string(),
+      verification: z.object({ verified: z.boolean(), reason: z.string() }).optional(),
+    })
+    .optional(),
   stats: z.object({ additions: z.number().int(), deletions: z.number().int() }).optional(),
   files: z.array(z.object({})).optional(),
 });
@@ -202,6 +211,15 @@ export const gqlCommitNode = z.object({
 });
 export type GqlCommitNode = z.infer<typeof gqlCommitNode>;
 
+/** `object` is null for an unknown oid and `{}` for a non-commit object (the fragment selects nothing there). */
+export const gqlCommitAuthorDate = z.object({
+  repository: z
+    .object({
+      object: z.object({ authoredDate: z.string().optional(), author: z.object({ date: nullableString.optional() }).nullable().optional() }).nullable(),
+    })
+    .nullable(),
+});
+
 export const gqlRefHistory = z.object({
   repository: z
     .object({
@@ -245,6 +263,18 @@ export const gqlViewerPullRequests = z.object({
   viewer: z.object({
     id: z.string(),
     pullRequests: z.object({ pageInfo, nodes: z.array(gqlPullRequestNode.nullable()) }),
+  }),
+});
+
+export const gqlViewerReviewedPullRequests = z.object({
+  viewer: z.object({
+    id: z.string(),
+    contributionsCollection: z.object({
+      pullRequestReviewContributions: z.object({
+        pageInfo,
+        nodes: z.array(z.object({ occurredAt: z.string(), pullRequest: gqlPullRequestNode.nullable() }).nullable()),
+      }),
+    }),
   }),
 });
 

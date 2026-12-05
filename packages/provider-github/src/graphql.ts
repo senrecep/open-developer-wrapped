@@ -2,7 +2,7 @@
 // GraphQL POST only when its `query` is byte-equal to one of these documents. Every variation (page size, optional
 // filters, 'graph' vs 'full' fields, PR ordering) is therefore a variable or an @include directive: documents are
 // never built from strings at runtime. None selects Blob, Tree, text or object(expression:) (no file contents), and
-// none is a mutation or subscription.
+// none is a mutation or subscription. The one object(oid:) lookup reads only a Commit's author dates.
 
 const VIEWER = `query viewer {
   viewer {
@@ -158,6 +158,57 @@ const VIEWER_PULL_REQUESTS = `query viewerPullRequests($first: Int!, $after: Str
   }
 }`;
 
+const VIEWER_REVIEWED_PULL_REQUESTS = `query viewerReviewedPullRequests($from: DateTime!, $to: DateTime!, $first: Int!, $after: String) {
+  viewer {
+    id
+    contributionsCollection(from: $from, to: $to) {
+      pullRequestReviewContributions(first: $first, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          occurredAt
+          pullRequest {
+            id
+            number
+            title
+            state
+            isDraft
+            createdAt
+            updatedAt
+            mergedAt
+            closedAt
+            additions
+            deletions
+            changedFiles
+            commits {
+              totalCount
+            }
+            author {
+              __typename
+              login
+              ... on User {
+                id
+              }
+              ... on Bot {
+                id
+              }
+            }
+            repository {
+              id
+              nameWithOwner
+              defaultBranchRef {
+                name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
 const PR_REVIEWS = `query prReviews($owner: String!, $name: String!, $number: Int!, $first: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -223,15 +274,32 @@ const COMMIT_CONTRIBUTION_REPOS = `query commitContributionRepos($from: DateTime
   }
 }`;
 
+// The author date with its original UTC offset for one commit: the REST commit detail normalises it to UTC, and a
+// promoted observation needs the raw value a full listing would have written (§12.4 step 4).
+const COMMIT_AUTHOR_DATE = `query commitAuthorDate($owner: String!, $name: String!, $oid: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        authoredDate
+        author {
+          date
+        }
+      }
+    }
+  }
+}`;
+
 export const GRAPHQL_DOCUMENTS = Object.freeze({
   viewer: VIEWER,
   viewerRepositories: VIEWER_REPOSITORIES,
   repoRefs: REPO_REFS,
   refHistory: REF_HISTORY,
   viewerPullRequests: VIEWER_PULL_REQUESTS,
+  viewerReviewedPullRequests: VIEWER_REVIEWED_PULL_REQUESTS,
   prReviews: PR_REVIEWS,
   contributionsYear: CONTRIBUTIONS_YEAR,
   commitContributionRepos: COMMIT_CONTRIBUTION_REPOS,
+  commitAuthorDate: COMMIT_AUTHOR_DATE,
 } as const);
 
 export type GraphqlDocumentId = keyof typeof GRAPHQL_DOCUMENTS;

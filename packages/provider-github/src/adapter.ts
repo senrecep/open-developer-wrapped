@@ -29,17 +29,20 @@ import {
   mapPullRequest,
   mapRestRepository,
   mapReview,
+  restVerificationReason,
   userRef,
   type MapContext,
 } from './mappers.js';
 import {
   gqlCommitContributionRepos,
   gqlContributionsYear,
+  gqlCommitAuthorDate,
   gqlRefHistory,
   gqlRepoRefs,
   gqlViewer,
   gqlViewerPullRequests,
   gqlViewerRepositories,
+  gqlViewerReviewedPullRequests,
   parseOrThrow,
   restCommitDetail,
   restEmails,
@@ -111,6 +114,12 @@ const appReposCursor = z.object({
   ids: z.array(z.number().int()),
   i: z.number().int().nonnegative(),
   u: z.string().optional(),
+});
+const reviewedCursor = z.object({
+  s: z.literal('reviewed'),
+  b: z.string(),
+  w: z.number().int().nonnegative(),
+  c: z.string().optional(),
 });
 const contribCursor = z.object({
   s: z.literal('contributed'),
@@ -312,7 +321,7 @@ export class GithubAdapter implements ProviderAdapter {
       emails: available([...seen.values()]),
     };
     if (v.name !== null && v.name !== '') account.displayName = v.name;
-    return account;
+    return parseDto(dtoSchemas.viewer, account);
   }
 
   // ---------- generic paging ----------
@@ -544,8 +553,29 @@ export class GithubAdapter implements ProviderAdapter {
                 : available(files),
         },
       };
+      // The same read answers the message and the signature verdict, which a promoted observation lacks (§12.4 step
+      // 4). Its author date is normalised to UTC, so one small GraphQL read supplies the raw date with its offset.
+      if (c.commit !== undefined) {
+        const v = c.commit.verification;
+        const raw = await this.commitAuthorDateRaw(repo, sha, signal);
+        dto.detail = {
+          message: c.commit.message,
+          ...(v === undefined ? {} : { verification: available({ verified: v.verified, reason: restVerificationReason(v.reason) }) }),
+          ...(raw === undefined ? {} : { authorDateRaw: raw }),
+        };
+      }
       yield pageOf([parseDto(dtoSchemas.commitStats, dto)], r);
     }
+  }
+
+  /** The author date exactly as a commit listing reports it (`mapCommit`: GitTimestamp first, then authoredDate). */
+  private async commitAuthorDateRaw(repo: RepoRef, sha: Sha, signal: AbortSignal): Promise<string | undefined> {
+    const { owner, name } = splitFullName(repo.fullName);
+    const r = await this.t.graphql('commitAuthorDate', { owner, name, oid: sha }, gqlCommitAuthorDate, signal);
+    const o = r.data.repository?.object;
+    if (o === null || o === undefined) return undefined;
+    const raw = o.author?.date ?? o.authoredDate;
+    return raw === null || raw === undefined || raw === '' ? undefined : raw;
   }
 
   // ---------- pull requests ----------
@@ -594,6 +624,61 @@ export class GithubAdapter implements ProviderAdapter {
         ...(r.partial ? { partial: r.partial } : {}),
       };
     });
+  }
+
+  /**
+   * Pull requests opened by others that the viewer reviewed in [from, to]: `pullRequestReviewContributions` of the
+   * viewer's contribution collection, one year window at a time (GitHub lists one contribution per reviewed PR, its
+   * most recent review). The viewer's own pull requests are left out; `listPullRequests` covers them.
+   */
+  async *listReviewedPullRequests(
+    q: { from: InstantUtc; to: InstantUtc; cursor?: Cursor },
+    signal: AbortSignal,
+  ): AsyncIterable<Page<PullRequestDTO>> {
+    const windows = yearWindows(q.from, q.to);
+    const bind = `${q.from}|${q.to}`;
+    let state: z.infer<typeof reviewedCursor> = { s: 'reviewed', b: bind, w: 0 };
+    if (q.cursor !== undefined) {
+      state = decodeCursor(q.cursor, reviewedCursor);
+      if (state.b !== bind || state.w >= windows.length) throw new ProviderFailure({ kind: 'InvalidResponse', detail: 'cursor' });
+    }
+    for (let i = state.w; i < windows.length; i++) {
+      const w = windows[i] as { from: InstantUtc; to: InstantUtc };
+      const inner = i === state.w && state.c !== undefined ? (state.c as Cursor) : undefined;
+      const pages = this.gqlPages('reviewed', `${bind}|${i}`, inner, signal, async (after, first) => {
+        const r = await this.t.graphql(
+          'viewerReviewedPullRequests',
+          { from: w.from, to: w.to, first, after: after ?? undefined },
+          gqlViewerReviewedPullRequests,
+          signal,
+        );
+        const viewerId = r.data.viewer.id;
+        const conn = r.data.viewer.contributionsCollection.pullRequestReviewContributions;
+        const items: PullRequestDTO[] = [];
+        for (const n of conn.nodes) {
+          if (n === null || n.pullRequest === null) continue;
+          if (authoredByViewer(n.pullRequest.author?.id, viewerId)) continue;
+          items.push(parseDto(dtoSchemas.pullRequest, mapPullRequest(n.pullRequest, this.ctx)));
+        }
+        return {
+          items,
+          hasNextPage: conn.pageInfo.hasNextPage,
+          endCursor: conn.pageInfo.endCursor,
+          meta: r,
+          ...(r.partial ? { partial: r.partial } : {}),
+        };
+      });
+      for await (const page of pages) {
+        const innerNext = page.next;
+        delete page.next;
+        if (innerNext !== undefined) {
+          page.next = encodeCursor({ s: 'reviewed', b: bind, w: i, c: innerNext } satisfies z.infer<typeof reviewedCursor>);
+        } else if (i + 1 < windows.length) {
+          page.next = encodeCursor({ s: 'reviewed', b: bind, w: i + 1 } satisfies z.infer<typeof reviewedCursor>);
+        }
+        yield page;
+      }
+    }
   }
 
   async *listPullRequestCommits(pr: PullRequestRef, q: { cursor?: Cursor }, signal: AbortSignal): AsyncIterable<Page<Sha>> {

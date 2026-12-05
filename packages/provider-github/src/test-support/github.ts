@@ -35,8 +35,10 @@ export const SYNTHETIC = {
 export const unmatchedRequests: string[] = [];
 
 /**
- * Last handler of every handler set: a request no fixture exchange matches fails with a network error. The testkit's
- * catch-all handler returns nothing for such a request, and MSW would then perform it for real.
+ * Last handler of every handler set: a request no fixture exchange matches fails with a network error and is recorded,
+ * so `lifecycle.afterAll` can fail the file. The fixture handlers run with `unmatched: 'fallthrough'` to hand such a
+ * request on to this handler; with the testkit default (`'error'`) they would answer it with a network error
+ * themselves and nothing would be recorded. `server.listen({ onUnhandledFrame: 'error' })` is the outer guard.
  */
 const blockNetwork = http.all('*', ({ request }) => {
   unmatchedRequests.push(`${request.method} ${request.url}`);
@@ -47,7 +49,7 @@ export const server = setupServer(blockNetwork);
 
 /** Replaces all handlers with `exchanges`, then the network block. */
 export function useExchanges(exchanges: readonly FixtureExchange[]): void {
-  server.resetHandlers(...fixtureHandlers(exchanges, { graphqlDocuments: GRAPHQL_DOCUMENTS }), blockNetwork);
+  server.resetHandlers(...fixtureHandlers(exchanges, { graphqlDocuments: GRAPHQL_DOCUMENTS, unmatched: 'fallthrough' }), blockNetwork);
 }
 
 /** Replaces all handlers with the exchanges of the named fixture files (in order), then the network block. */

@@ -99,10 +99,22 @@ export interface CommitDTO {
   verification?: CommitVerification;
 }
 
+/**
+ * The per-commit fields a stats call can also answer, so an observation first written from a stored graph row (§12.4
+ * step 4, promotion) ends with the columns a full commit listing writes.
+ */
+export interface CommitDetailDTO {
+  message: string | null;
+  verification?: CommitVerification;
+  /** The author date as the provider wrote it, original UTC offset included (same value as `CommitDTO.authorDateRaw`). */
+  authorDateRaw?: string;
+}
+
 /** Diffstat is reduced to sums inside the adapter; file paths never leave it. */
 export interface CommitStatsDTO {
   sha: Sha;
   stats: DiffStats;
+  detail?: CommitDetailDTO;
 }
 
 export interface PullRequestDTO {

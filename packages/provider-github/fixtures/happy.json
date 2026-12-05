@@ -1,5 +1,5 @@
 {
-  "description": "Fine-grained PAT, everything succeeds: 2 repository pages (one private), 2 commit pages, branches, pull requests (one by another user, OQ-GH8), reviews, review comments, languages, calendar, contributed repositories, viewer and emails, commit stats.",
+  "description": "Fine-grained PAT, everything succeeds: 2 repository pages (one private), 2 commit pages, branches, pull requests (one by another user, OQ-GH8), pull requests the viewer reviewed (review contributions), reviews, review comments, languages, calendar, contributed repositories, viewer and emails, commit stats (REST detail plus the GraphQL raw author date).",
   "exchanges": [
     {
       "request": {
@@ -872,6 +872,188 @@
     },
     {
       "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewerReviewedPullRequests",
+          "variables": {
+            "from": "2025-06-01T00:00:00.000Z",
+            "to": "2026-06-01T00:00:00.000Z",
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "id": "U_kgDOAAAnEQ",
+              "contributionsCollection": {
+                "pullRequestReviewContributions": {
+                  "pageInfo": {
+                    "hasNextPage": true,
+                    "endCursor": "cmV2OjM="
+                  },
+                  "nodes": [
+                    {
+                      "occurredAt": "2026-05-14T08:00:00Z",
+                      "pullRequest": {
+                        "id": "PR_kwDOAABOIc4AAAAF",
+                        "number": 5,
+                        "title": "fix: someone else",
+                        "state": "OPEN",
+                        "isDraft": false,
+                        "createdAt": "2026-05-08T08:00:00Z",
+                        "updatedAt": "2026-05-15T08:00:00Z",
+                        "mergedAt": null,
+                        "closedAt": null,
+                        "additions": 40,
+                        "deletions": 7,
+                        "changedFiles": 4,
+                        "commits": {
+                          "totalCount": 2
+                        },
+                        "author": {
+                          "__typename": "User",
+                          "login": "octocat-2",
+                          "id": "U_kgDOAAAnEg"
+                        },
+                        "repository": {
+                          "id": "R_kgDOAABOIQ",
+                          "nameWithOwner": "octocat-1/hello-world",
+                          "defaultBranchRef": {
+                            "name": "main"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "occurredAt": "2026-05-12T08:00:00Z",
+                      "pullRequest": {
+                        "id": "PR_kwDOAABOIc4AAAAH",
+                        "number": 7,
+                        "title": "feat: add greeting",
+                        "state": "MERGED",
+                        "isDraft": false,
+                        "createdAt": "2026-05-10T08:00:00Z",
+                        "updatedAt": "2026-05-20T08:00:00Z",
+                        "mergedAt": "2026-05-20T08:00:00Z",
+                        "closedAt": "2026-05-20T08:00:00Z",
+                        "additions": 40,
+                        "deletions": 7,
+                        "changedFiles": 4,
+                        "commits": {
+                          "totalCount": 2
+                        },
+                        "author": {
+                          "__typename": "User",
+                          "login": "octocat-1",
+                          "id": "U_kgDOAAAnEQ"
+                        },
+                        "repository": {
+                          "id": "R_kgDOAABOIQ",
+                          "nameWithOwner": "octocat-1/hello-world",
+                          "defaultBranchRef": {
+                            "name": "main"
+                          }
+                        }
+                      }
+                    },
+                    null
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewerReviewedPullRequests",
+          "variables": {
+            "from": "2025-06-01T00:00:00.000Z",
+            "to": "2026-06-01T00:00:00.000Z",
+            "first": 50,
+            "after": "cmV2OjM="
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "id": "U_kgDOAAAnEQ",
+              "contributionsCollection": {
+                "pullRequestReviewContributions": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "cmV2OjQ="
+                  },
+                  "nodes": [
+                    {
+                      "occurredAt": "2026-03-03T08:00:00Z",
+                      "pullRequest": {
+                        "id": "PR_kwDOAABOJM4AAAAL",
+                        "number": 11,
+                        "title": "docs: upstream readme",
+                        "state": "MERGED",
+                        "isDraft": false,
+                        "createdAt": "2026-03-02T08:00:00Z",
+                        "updatedAt": "2026-03-04T08:00:00Z",
+                        "mergedAt": "2026-03-04T08:00:00Z",
+                        "closedAt": "2026-03-04T08:00:00Z",
+                        "additions": 3,
+                        "deletions": 1,
+                        "changedFiles": 1,
+                        "commits": {
+                          "totalCount": 1
+                        },
+                        "author": {
+                          "__typename": "User",
+                          "login": "octocat-3",
+                          "id": "U_kgDOAAAnEw"
+                        },
+                        "repository": {
+                          "id": "R_kgDOAABOJA",
+                          "nameWithOwner": "octocat-3/upstream",
+                          "defaultBranchRef": {
+                            "name": "main"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
         "method": "GET",
         "url": "https://api.github.com/repos/octocat-1/hello-world/pulls/7/commits?per_page=100"
       },
@@ -1288,6 +1470,21 @@
         },
         "body": {
           "sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+          "commit": {
+            "author": {
+              "name": "User One",
+              "email": "user1@example.invalid",
+              "date": "2026-05-20T07:00:00Z"
+            },
+            "message": "feat: add greeting\n\nCo-authored-by: Helper <helper@example.com>",
+            "verification": {
+              "verified": true,
+              "reason": "valid",
+              "signature": "-----BEGIN SYNTHETIC SIGNATURE-----",
+              "payload": "synthetic payload",
+              "verified_at": "2026-05-20T07:00:01Z"
+            }
+          },
           "stats": {
             "additions": 10,
             "deletions": 2,
@@ -1305,6 +1502,43 @@
               "filename": "c.ts"
             }
           ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "commitAuthorDate",
+          "variables": {
+            "owner": "octocat-1",
+            "name": "hello-world",
+            "oid": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "repository": {
+              "object": {
+                "authoredDate": "2026-05-20T07:00:00Z",
+                "author": {
+                  "date": "2026-05-20T10:00:00+03:00"
+                }
+              }
+            }
+          }
         }
       }
     },

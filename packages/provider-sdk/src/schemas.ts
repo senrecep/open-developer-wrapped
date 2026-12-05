@@ -4,9 +4,11 @@
 import { isCivilDate, isInstantUtc, isSha } from '@odw/domain';
 import type { Availability, ContributorRef, DiffStats, InstantUtc, Sha } from '@odw/domain';
 import { z } from 'zod';
+import type { ProviderAccount, ViewerEmails } from './contract.js';
 import type {
   BranchDTO,
   CommitDTO,
+  CommitDetailDTO,
   CommitStatsDTO,
   ContributedRepositoryDTO,
   ContributionCalendarDTO,
@@ -79,6 +81,8 @@ const repository = z.strictObject({
 
 const branch = z.strictObject({ name: nonEmpty, tipSha: sha });
 
+const commitVerification = availability(z.strictObject({ verified: z.boolean(), reason: z.string().exactOptional() }));
+
 const commit = z.strictObject({
   sha,
   parentShas: z.array(sha),
@@ -91,10 +95,16 @@ const commit = z.strictObject({
   providerDateKind: z.enum(['author', 'committer', 'unknown']),
   message: z.string().nullable(),
   stats: diffStats.exactOptional(),
-  verification: availability(z.strictObject({ verified: z.boolean(), reason: z.string().exactOptional() })).exactOptional(),
+  verification: commitVerification.exactOptional(),
 });
 
-const commitStats = z.strictObject({ sha, stats: diffStats });
+const commitDetail = z.strictObject({
+  message: z.string().nullable(),
+  verification: commitVerification.exactOptional(),
+  authorDateRaw: z.string().exactOptional(),
+});
+
+const commitStats = z.strictObject({ sha, stats: diffStats, detail: commitDetail.exactOptional() });
 
 const pullRequest = z.strictObject({
   externalPullRequestId: nonEmpty,
@@ -151,6 +161,15 @@ const contributedRepository = z.strictObject({
   source: z.enum(['contributions', 'pr_search']),
 });
 
+/** `getViewer` result: the account plus its emails. Id and login are non-empty; the email list may be empty. */
+const viewer = z.strictObject({
+  externalAccountId: nonEmpty,
+  username: nonEmpty,
+  displayName: z.string().exactOptional(),
+  instanceBaseUrl: nonEmpty,
+  emails: availability(z.array(z.strictObject({ email: z.string(), verified: z.boolean() }))),
+});
+
 /** zod schemas for every DTO, keyed by DTO name (camelCase, without the DTO suffix). */
 export const dtoSchemas = {
   repository,
@@ -164,6 +183,7 @@ export const dtoSchemas = {
   contributionDay,
   contributionCalendar,
   contributedRepository,
+  viewer,
 } as const;
 
 export type DtoSchemaName = keyof typeof dtoSchemas;
@@ -200,6 +220,7 @@ export type DtoSchemaDriftChecks = [
   Assert<Same<z.output<typeof branch>, BranchDTO>>,
   Assert<Same<z.output<typeof commit>, CommitDTO>>,
   Assert<Same<z.output<typeof commitStats>, CommitStatsDTO>>,
+  Assert<Same<z.output<typeof commitDetail>, CommitDetailDTO>>,
   Assert<Same<z.output<typeof pullRequest>, PullRequestDTO>>,
   Assert<Same<z.output<typeof review>, ReviewDTO>>,
   Assert<Same<z.output<typeof reviewComment>, ReviewCommentDTO>>,
@@ -207,4 +228,5 @@ export type DtoSchemaDriftChecks = [
   Assert<Same<z.output<typeof contributionDay>, ContributionDayDTO>>,
   Assert<Same<z.output<typeof contributionCalendar>, ContributionCalendarDTO>>,
   Assert<Same<z.output<typeof contributedRepository>, ContributedRepositoryDTO>>,
+  Assert<Same<z.output<typeof viewer>, ProviderAccount & { emails: ViewerEmails }>>,
 ];

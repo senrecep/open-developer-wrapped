@@ -241,9 +241,21 @@ export interface ProviderAdapter {
   getRepository?(fullName: string, signal: AbortSignal): Promise<RepositoryDTO>;
   listBranches?(repo: RepoRef, q: { cursor?: Cursor }, signal: AbortSignal): AsyncIterable<Page<BranchDTO>>;
   listCommits(repo: RepoRef, q: CommitQuery, signal: AbortSignal): AsyncIterable<Page<CommitDTO>>;
-  /** Sums only. */
+  /**
+   * Line and file sums, never paths or contents. An item may also carry `detail` (message, signature verdict) when the
+   * same read answers it, so a promoted observation can be completed (§12.4 step 4).
+   */
   getCommitStats?(repo: RepoRef, shas: Sha[], signal: AbortSignal): AsyncIterable<Page<CommitStatsDTO>>;
   listPullRequests(q: PullRequestQuery, signal: AbortSignal): AsyncIterable<Page<PullRequestDTO>>;
+  /**
+   * Pull requests opened by someone else that the viewer reviewed in [from, to] (its review contributions, §3.9 and
+   * §12.4), newest first. Metadata only, like `listPullRequests`; sync reads the viewer's own reviews and review
+   * comments on them through `listReviews` / `listReviewComments`.
+   */
+  listReviewedPullRequests?(
+    q: { from: InstantUtc; to: InstantUtc; cursor?: Cursor },
+    signal: AbortSignal,
+  ): AsyncIterable<Page<PullRequestDTO>>;
   listPullRequestCommits?(pr: PullRequestRef, q: { cursor?: Cursor }, signal: AbortSignal): AsyncIterable<Page<Sha>>;
   listReviews?(pr: PullRequestRef, signal: AbortSignal): AsyncIterable<Page<ReviewDTO>>;
   listReviewComments?(pr: PullRequestRef, signal: AbortSignal): AsyncIterable<Page<ReviewCommentDTO>>;

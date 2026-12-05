@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { isProviderFailure } from '../errors.js';
@@ -188,6 +189,27 @@ describe('fixtureHandlers', () => {
       expect(isProviderFailure(err) && err.error.kind === 'Transient').toBe(true);
       expect(hits).toBe(0);
     });
+
+    it("'fallthrough' with no later handler leaves the request unhandled: onUnhandledFrame 'error' rejects it, no real request", async () => {
+      const unhandled: string[] = [];
+      const onUnhandled = ({ request }: { request: Request }) => {
+        unhandled.push(request.url);
+      };
+      server.events.on('request:unhandled', onUnhandled);
+      try {
+        server.use(...fixtureHandlers([{ request: { method: 'GET', url: `${origin}/a` }, response: { status: 200, body: {} } }], { unmatched: 'fallthrough' }));
+        const err = await sendTo(`${origin}/unknown`);
+        expect(isProviderFailure(err)).toBe(true);
+        expect(hits).toBe(0);
+        expect(unhandled.length).toBeGreaterThan(0);
+        expect(new Set(unhandled)).toEqual(new Set([`${origin}/unknown`]));
+        // A matching request in the same layer is still answered.
+        expect(await client().send({ method: 'GET', url: new URL(`${origin}/a`), headers: {} }, signal())).toMatchObject({ status: 200 });
+        expect(hits).toBe(0);
+      } finally {
+        server.events.removeListener('request:unhandled', onUnhandled);
+      }
+    });
   });
 
   it('answers an unmatched request with a network error, which the client reports as Transient without a status', async () => {
@@ -206,6 +228,83 @@ describe('fixtureHandlers', () => {
       expect(isProviderFailure(err) && err.error.kind === 'Transient' && err.error.status === undefined).toBe(true);
     }
   });
+});
+
+describe('unmatched handling, observed through MSW lifecycle events', () => {
+  const UNMATCHED_URL = 'https://unmatched.example.com/x';
+  let started: string[] = [];
+  let unhandled: string[] = [];
+  beforeAll(() => {
+    server.events.on('request:start', ({ request }) => {
+      started.push(`${request.method} ${request.url}`);
+    });
+    server.events.on('request:unhandled', ({ request }) => {
+      unhandled.push(`${request.method} ${request.url}`);
+    });
+  });
+  afterEach(() => {
+    started = [];
+    unhandled = [];
+  });
+  afterAll(() => {
+    server.events.removeAllListeners();
+  });
+
+  const sendUnmatched = (): Promise<unknown> =>
+    client()
+      .send({ method: 'GET', url: new URL(UNMATCHED_URL), headers: {} }, signal())
+      .then(
+        (res) => res,
+        (e: unknown) => e,
+      );
+
+  it("default ('error'): rejects with a network error that the fixture handler itself answers", async () => {
+    server.use(...fixtureHandlers([{ request: { method: 'GET', url: `${BASE}/known` }, response: { status: 200, body: {} } }]));
+    const err = await sendUnmatched();
+    expect(isProviderFailure(err)).toBe(true);
+    if (!isProviderFailure(err)) return;
+    expect(err.error).toEqual({ kind: 'Transient', retryable: true });
+    // The fetch client retries a network error twice; every attempt was seen by MSW and none was unhandled.
+    expect(started).toEqual(Array.from({ length: 3 }, () => `GET ${UNMATCHED_URL}`));
+    expect(unhandled).toHaveLength(0);
+  });
+
+  it("the explicit 'error' option behaves exactly like the default", async () => {
+    server.use(...fixtureHandlers([], { unmatched: 'error' }));
+    const err = await sendUnmatched();
+    expect(isProviderFailure(err) && err.error.kind === 'Transient' && err.error.status === undefined).toBe(true);
+    expect(started.length).toBeGreaterThan(0);
+    expect(unhandled).toHaveLength(0);
+  });
+
+  it("'fallthrough': a later handler answers the request", async () => {
+    server.use(
+      ...fixtureHandlers([{ request: { method: 'GET', url: `${BASE}/known` }, response: { status: 200, body: {} } }], { unmatched: 'fallthrough' }),
+      http.get(UNMATCHED_URL, () => HttpResponse.json({ answeredBy: 'later-handler' })),
+      blockNetworkHandler(),
+    );
+    const res = await sendUnmatched();
+    expect(isProviderFailure(res)).toBe(false);
+    expect(res).toMatchObject({ status: 200, bodyText: '{"answeredBy":"later-handler"}' });
+    expect(started).toEqual([`GET ${UNMATCHED_URL}`]);
+    expect(unhandled).toHaveLength(0);
+  });
+
+  it("'fallthrough' layers in order: the first layer that matches answers", async () => {
+    server.use(
+      ...fixtureHandlers([{ request: { method: 'GET', url: `${BASE}/a` }, response: { status: 200, body: { layer: 1 } } }], { unmatched: 'fallthrough' }),
+      ...fixtureHandlers([
+        { request: { method: 'GET', url: `${BASE}/a` }, response: { status: 200, body: { layer: 2 } } },
+        { request: { method: 'GET', url: UNMATCHED_URL }, response: { status: 200, body: { layer: 2 } } },
+      ]),
+    );
+    const c = client();
+    expect((await c.send(get('/a'), signal())).bodyText).toBe('{"layer":1}');
+    expect((await sendUnmatched()) as { bodyText: string }).toMatchObject({ bodyText: '{"layer":2}' });
+    expect(unhandled).toHaveLength(0);
+  });
+
+
 });
 
 describe('createRecordingHttpClient', () => {

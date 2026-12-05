@@ -106,7 +106,8 @@ function secretsOf(creds: Credentials): string[] {
  *    `listRepositories({})`; `listCommits(repo, queries.commits ?? { ref: repo.defaultBranch ?? { all: true },
  *    fields: 'full' })`; `listPullRequests(queries.pullRequests ?? { scope: 'viewer', states: ['open', 'merged',
  *    'closed'], order: 'updated_desc' })`; and when implemented: `listBranches(repo, {})`,
- *    `listContributedRepositories({ from: now - 365 d, to: now })`, `getLanguages(repo)`,
+ *    `listContributedRepositories({ from: now - 365 d, to: now })`, `listReviewedPullRequests` (same range),
+ *    `getLanguages(repo)`,
  *    `getContributionCalendar({ from: now - 365 d, to: now })`, and with `pr`: `listPullRequestCommits(pr, {})`,
  *    `listReviews(pr)`, `listReviewComments(pr)`. `now` is `deps.clock.now()` when the run starts.
  * 8. idempotence: (7) twice with fresh deps gives deep-equal output.
@@ -185,6 +186,10 @@ export function contractChecks(o: ContractCheckOptions): ContractCheck[] {
     if (adapter.listContributedRepositories !== undefined) {
       const list = adapter.listContributedRepositories.bind(adapter);
       await run('contributedRepositories', async () => parseAll('contributedRepository', itemsOf(await drain(list(range, signal)))));
+    }
+    if (adapter.listReviewedPullRequests !== undefined) {
+      const list = adapter.listReviewedPullRequests.bind(adapter);
+      await run('reviewedPullRequests', async () => parseAll('pullRequest', itemsOf(await drain(list(range, signal)))));
     }
     if (adapter.getLanguages !== undefined) {
       const get = adapter.getLanguages.bind(adapter);

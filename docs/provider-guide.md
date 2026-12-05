@@ -9,7 +9,7 @@ Ground rules, enforced by code and CI rather than by convention:
 - **Read-only.** Adapters only read. The HTTP client refuses every request that is not in the adapter's own route
   allow-list, so a write cannot be sent even by mistake.
 - **No source code.** No route may return file contents, blobs, archives, diffs or compare views. Commit stats keep
-  sums only.
+  sums only; their optional `detail` carries the commit message and signature verdict, never paths or patches.
 - **No network of its own.** Adapters never call `fetch` (rule R10, `scripts/check-no-fetch.mjs`). All traffic goes
   through the `HttpClient` they receive in `ProviderDeps`.
 - **Isolation.** A provider package imports only `@odw/provider-sdk`, `@odw/domain` and npm packages (R3), never
@@ -67,7 +67,9 @@ streams: `listRepositories`, `listContributedRepositories?`, `listBranches?`, `l
 `getContributionCalendar?`.
 
 Streams are `AsyncIterable<Page<T>>`. Every page carries a cursor, so the sync engine can stop and resume. Every DTO
-is parsed with the sdk's zod schemas (`parseDto`) before it leaves the adapter. Optional facets use
+is parsed with the sdk's zod schemas (`parseDto`) before it leaves the adapter, and so is the `getViewer` result
+(`parseDto(dtoSchemas.viewer, account)`). A failed parse is an `InvalidResponse` whose detail names only the paths
+and issue codes, never the values. Optional facets use
 `Availability<T>` (`available`, `unavailable` with a reason, or `not_collected`) instead of `null`. Every method
 takes an `AbortSignal` and must stop promptly when it fires.
 
@@ -125,11 +127,18 @@ A request outside the allow-list fails with `RouteDeniedError` (`route_not_allow
 `@odw/provider-sdk/testkit` is exported only under the `@odw/source` condition and excluded from the build, so it
 (and `msw`) never reach `dist` or the image. It does not import a test runner. It provides:
 
-- `fixtureHandlers(exchanges)`: msw handlers that serve recorded `FixtureExchange`s, matched on method, full URL
-  (query order-insensitive) and GraphQL document id/variables. A request no exchange matches is answered with a
-  network error, so it never reaches the real network. Pass `{ unmatched: 'fallthrough' }` only to layer several
-  handler sets, and end the last layer with `blockNetworkHandler()`. Also start the server with
-  `setupServer(...).listen({ onUnhandledFrame: 'error' })` (msw 3; `onUnhandledRequest` is the msw 2 name).
+- `fixtureHandlers(exchanges, options?)`: msw handlers that serve recorded `FixtureExchange`s, matched on method,
+  full URL (query order-insensitive) and GraphQL document id/variables. `options.unmatched` decides what happens to a
+  request no exchange matches:
+  - `'error'` (the default): the handler answers it with a network error, which the fetch client reports as a
+    `Transient` without a status. It never reaches the real network, and msw does not count it as unhandled.
+  - `'fallthrough'`, as in `fixtureHandlers(exchanges, { unmatched: 'fallthrough' })`: the handler does not match
+    the request, so a later handler answers it. Use it only to layer several handler sets, and end the last layer
+    with `blockNetworkHandler()`. With no later handler the request is unhandled and the server option below
+    rejects it.
+
+  Always start the server with `server.listen({ onUnhandledFrame: 'error' })`. This is the msw 3 name;
+  `onUnhandledRequest` is the msw 2 name.
 - `createTestDeps(...)`: real guarded clients over the fixtures, a fake clock, and captured requests and logs.
 - `contractChecks(...)`: the shared conformance suite. It checks, among other things, that every recorded request
   matches the manifest allow-list and that the standard failure scenarios (`http401`, `http403`, `http404`,
