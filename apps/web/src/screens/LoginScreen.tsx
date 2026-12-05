@@ -1,0 +1,54 @@
+import { useState } from "react";
+import { Navigate, useNavigate } from "react-router";
+import { api, authClient, signInErrorMessage } from "../api-client";
+import { useAsync } from "../components/useAsync";
+import { Card, ErrorText, Field, onSubmit } from "../ui";
+
+export function LoginScreen() {
+  const navigate = useNavigate();
+  const status = useAsync(() => api.setupStatus(), []);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (status.status === "ok" && !status.value.setupComplete) return <Navigate to="/setup" replace />;
+
+  async function signIn() {
+    setBusy(true);
+    setError(null);
+    const res = await authClient.signIn.email({ email, password });
+    setBusy(false);
+    if (res.error) setError(signInErrorMessage(res.error, "Invalid email or password."));
+    else navigate("/", { replace: true });
+  }
+
+  async function passkey() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await authClient.signIn.passkey();
+      if (res?.error) setError(signInErrorMessage(res.error, "Passkey sign-in failed."));
+      else navigate("/", { replace: true });
+    } catch {
+      setError("Passkey sign-in was cancelled or is not supported.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <h1>Log in</h1>
+      <Card>
+        <form className="stack" onSubmit={onSubmit(signIn)}>
+          <Field label="Email" type="email" autoComplete="username webauthn" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Field label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <ErrorText message={error} />
+          <button type="submit" className="btn" disabled={busy}>Sign in</button>
+        </form>
+        <button type="button" className="btn secondary" disabled={busy} onClick={() => void passkey()}>Sign in with a passkey</button>
+      </Card>
+    </div>
+  );
+}

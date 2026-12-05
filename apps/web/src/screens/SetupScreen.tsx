@@ -1,0 +1,193 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, Navigate } from "react-router";
+import { api, authClient, errorMessage, signInErrorMessage, type KeyInfo } from "../api-client";
+import { Card, ErrorText, Field, onSubmit } from "../ui";
+
+type Step = "loading" | "admin" | "signin" | "key" | "timezone" | "done" | "finished";
+
+export function SetupScreen() {
+  const [step, setStep] = useState<Step>("loading");
+  const [error, setError] = useState<string | null>(null);
+
+  const resolve = useCallback(async () => {
+    try {
+      const status = await api.setupStatus();
+      if (status.setupComplete) return setStep("finished");
+      if (!status.adminExists) return setStep("admin");
+      const session = await authClient.getSession();
+      if (!session.data) return setStep("signin");
+      setStep(status.keyBackupConfirmed ? "timezone" : "key");
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+
+  useEffect(() => { void resolve(); }, [resolve]);
+
+  if (step === "finished") return <Navigate to="/" replace />;
+  return (
+    <div className="stack">
+      <h1>Set up Open Developer Wrapped</h1>
+      <ErrorText message={error} />
+      {step === "loading" && !error && <p role="status">Loading...</p>}
+      {step === "admin" && <AdminStep onDone={resolve} onSignInFailed={setError} />}
+      {step === "signin" && <SignInStep onDone={async () => { setError(null); await resolve(); }} />}
+      {step === "key" && <KeyStep onDone={resolve} />}
+      {step === "timezone" && <TimezoneStep onDone={() => setStep("done")} />}
+      {step === "done" && (
+        <Card>
+          <h2>Setup complete</h2>
+          <p>Your instance is ready.</p>
+          <Link to="/">Go to dashboard</Link>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function AdminStep({ onDone, onSignInFailed }: { onDone: () => Promise<void>; onSignInFailed: (message: string) => void }) {
+  const [setupToken, setToken] = useState("");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createAdmin({ setupToken, name, email, password });
+      const res = await authClient.signIn.email({ email, password });
+      // The admin exists now either way; on a failed sign-in the wizard moves on to its sign-in step.
+      if (res.error) onSignInFailed(signInErrorMessage(res.error, "The admin account was created, but signing in failed. Sign in below."));
+      await onDone();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <h2>Create the admin account</h2>
+      <p className="muted">The setup token is in the <code>setup-token</code> file inside the server data directory.</p>
+      <form className="stack" onSubmit={onSubmit(submit)}>
+        <Field label="Setup token" autoComplete="off" required value={setupToken} onChange={(e) => setToken(e.target.value)} />
+        <Field label="Name" autoComplete="name" required value={name} onChange={(e) => setName(e.target.value)} />
+        <Field label="Email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
+        <Field label="Password" type="password" autoComplete="new-password" minLength={12} required value={password} onChange={(e) => setPassword(e.target.value)} />
+        <ErrorText message={error} />
+        <button type="submit" className="btn" disabled={busy}>Create admin</button>
+      </form>
+    </Card>
+  );
+}
+
+function SignInStep({ onDone }: { onDone: () => Promise<void> }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    setError(null);
+    const res = await authClient.signIn.email({ email, password });
+    if (res.error) setError(signInErrorMessage(res.error, "Invalid email or password."));
+    else await onDone();
+  }
+
+  return (
+    <Card>
+      <h2>Sign in to continue setup</h2>
+      <form className="stack" onSubmit={onSubmit(submit)}>
+        <Field label="Email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
+        <Field label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+        <ErrorText message={error} />
+        <button type="submit" className="btn">Sign in</button>
+      </form>
+    </Card>
+  );
+}
+
+function KeyStep({ onDone }: { onDone: () => Promise<void> }) {
+  const [info, setInfo] = useState<KeyInfo | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.keyInfo().then(setInfo, (e: unknown) => setError(errorMessage(e)));
+  }, []);
+
+  async function confirm() {
+    setError(null);
+    try {
+      await api.confirmBackup();
+      await onDone();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <Card>
+      <h2>Back up your encryption key</h2>
+      <p>Stored credentials are encrypted with a master key. Without it a restored database cannot be decrypted. Copy the key to a safe place that is separate from the database backups.</p>
+      {info && (
+        <dl>
+          <dt>Key ID</dt>
+          <dd><code className="block">{info.keyId}</code></dd>
+          <dt>Source</dt>
+          <dd>{info.source === "file" ? "Key file" : "Environment variable"}</dd>
+          {info.path && (<><dt>Path</dt><dd><code className="block">{info.path}</code></dd></>)}
+        </dl>
+      )}
+      <ErrorText message={error} />
+      <form className="stack" onSubmit={onSubmit(confirm)}>
+        <label>
+          <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> I have backed up the encryption key
+        </label>
+        <button type="submit" className="btn" disabled={!checked || !info}>Confirm backup</button>
+      </form>
+    </Card>
+  );
+}
+
+function detectTimezone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+function TimezoneStep({ onDone }: { onDone: () => void }) {
+  const detected = detectTimezone();
+  const zones = Intl.supportedValuesOf("timeZone");
+  const options = zones.includes(detected) ? zones : [detected, ...zones];
+  const [tz, setTz] = useState(detected);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    setError(null);
+    try {
+      await api.completeSetup(tz);
+      onDone();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <Card>
+      <h2>Choose your timezone</h2>
+      <p className="muted">Used to decide which calendar day your activity belongs to.</p>
+      <form className="stack" onSubmit={onSubmit(submit)}>
+        <div className="field">
+          <label htmlFor="tz">Timezone</label>
+          <select id="tz" value={tz} onChange={(e) => setTz(e.target.value)}>
+            {options.map((z) => <option key={z} value={z}>{z}</option>)}
+          </select>
+        </div>
+        <ErrorText message={error} />
+        <button type="submit" className="btn">Finish setup</button>
+      </form>
+    </Card>
+  );
+}

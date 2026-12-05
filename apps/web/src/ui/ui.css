@@ -1,0 +1,19 @@
+.shell { max-width: 640px; margin: 0 auto; padding: var(--space-5) var(--space-3); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-4); }
+.stack > * + * { margin-top: var(--space-3); }
+.field { display: flex; flex-direction: column; gap: var(--space-1); }
+.field label { font-weight: 600; }
+.field input, .field select {
+  font: inherit; color: inherit; background: var(--bg);
+  border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-2) var(--space-3);
+}
+.btn {
+  font: inherit; cursor: pointer; border-radius: var(--radius); padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--accent); background: var(--accent); color: var(--accent-contrast);
+}
+.btn.secondary { background: transparent; color: var(--accent); }
+.btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.error { color: var(--danger); }
+.muted { color: var(--muted); }
+.row { display: flex; gap: var(--space-3); align-items: center; justify-content: space-between; flex-wrap: wrap; }
+code.block { display: block; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-2) var(--space-3); }
