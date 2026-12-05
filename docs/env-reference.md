@@ -1,0 +1,99 @@
+# Environment reference
+
+All configuration is by environment variable. Values are never committed; `.env.example` lists the names.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ODW_PUBLIC_URL` | `http://localhost:$PORT` (compose: `http://localhost:3000`) | External origin. Better Auth `baseURL`, trusted origin and CSRF origin check. Use the real `https://` URL behind a proxy (cookies become `Secure`). |
+| `ODW_ALLOWED_HOSTS` | host of `ODW_PUBLIC_URL` | Comma-separated Host header allow-list. |
+| `ODW_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges (IPv4 and IPv6, e.g. `172.18.0.3, ::1`) of reverse proxies allowed to report the client address in `X-Forwarded-For`. Empty means only the TCP peer address counts. An invalid entry stops startup with a `ConfigError` naming the variable and the entry's position. See "Client address and login lockout" below. |
+| `PORT` | `3000` | Listen port. |
+| `ODW_DATA_DIR` | `./data` (container `/data`) | Holds the SQLite file `odw.db` and the one-time `setup-token`. |
+| `ODW_DATABASE_PATH` | `$ODW_DATA_DIR/odw.db` | Override the database path. |
+| `APP_ENCRYPTION_KEY_FILE` | `./secrets/odw.key` (container `/secrets/odw.key`) | Master key file. Generated (mode 0600, directory 0700) on first start only when no key of any kind is loaded (no key file, no rotation file, no `APP_ENCRYPTION_KEY`) and the database holds no ciphertexts. Keep it on a separate volume from the data and back it up: losing it makes stored credentials unrecoverable. |
+| `APP_ENCRYPTION_KEY` | unset | Base64-encoded 32-byte key through the environment. It encrypts only when there is no key file and no rotation file; otherwise it only decrypts, and a warning is logged if it differs from the encrypting file key. See "Key precedence" below. |
+| `SESSION_SECRET` | unset | Better Auth secret. When unset it is derived from the master key with HKDF using info `odw/v1/session`, so rotating the master key also invalidates sessions. |
+| `ODW_WEB_DIST` | `apps/web/dist` (container `/app/web`) | Directory of the built SPA served by Hono. |
+| `ODW_BIND`, `ODW_HOST_PORT` | `127.0.0.1`, `3000` | Compose only: host address and port the container port is published on. Keep `127.0.0.1` and put a reverse proxy in front (README, "Exposing the instance"). |
+| `ODW_IMAGE` | `odw:local` | Compose only: image tag to run. |
+| `ODW_LOG_LEVEL` | `info` | pino level. Tokens and keys are never logged. |
+| `BETTER_AUTH_TELEMETRY` | `0` | Leave at `0`. |
+| `ODW_PROVIDERS` | `github,bitbucket,gitlab` | Adapters to load (not used in Phase 1). |
+| `ODW_<PROVIDER>_CLIENT_ID`, `ODW_<PROVIDER>_CLIENT_SECRET` | unset | Future OAuth app credentials for `GITHUB`, `BITBUCKET`, `GITLAB`. Not read in Phase 1. CI fails if any is non-empty. |
+
+## Key handling
+
+A fresh instance prints no secrets. The setup wizard asks you to confirm that the key file is backed up before it
+completes. Back up the `odw-secrets` volume separately from `odw-data`.
+
+## Key precedence
+
+Matches `apps/server/src/secrets/key-bootstrap.ts` (report §11.3 step 4, "the newest encrypts, all decrypt"):
+
+1. Loaded keys: the key file (`APP_ENCRYPTION_KEY_FILE`), rotation files next to it named `<stem>.<label>.key`
+   (`odw.key` -> `odw.<label>.key`, for example `odw.2027.key`), and `APP_ENCRYPTION_KEY`. A missing key file is
+   fine; an unreadable, empty or malformed one stops startup.
+2. Every keyId referenced by stored ciphertexts must match a loaded key, otherwise startup fails with
+   `ODW_KEY_MISSING` and nothing is written. A lost key is never silently replaced.
+3. The newest file key (key file or rotation file, by modification time; ties go to the key file) encrypts. The
+   environment key encrypts only when there is no file key at all. Every other loaded key, the environment key
+   included, decrypts.
+4. Only when no key of any kind exists and the database holds no ciphertexts is a new key file generated.
+
+Warnings name key paths and keyIds only, never key material.
+
+## Session cookies
+
+Cookie names depend on the scheme of `ODW_PUBLIC_URL`:
+
+- `https://`: `__Host-odw.<name>` (for example `__Host-odw.session_token`), with `Secure`, `Path=/` and no
+  `Domain`, so a sibling subdomain cannot set or overwrite them.
+- `http://` (local development): `odw.<name>`, without `Secure`. Browsers refuse `__Host-` cookies over plain http.
+
+All of them are `HttpOnly` and `SameSite=Lax`. Changing the scheme of `ODW_PUBLIC_URL` changes the cookie names, so
+existing session cookies are no longer read and users sign in again.
+
+## Client address and login lockout
+
+Sign-in (`/api/auth/sign-in/email` and the passkey `/api/auth/passkey/verify-authentication`) is limited per client
+address: after **5 failed credential checks within 15 minutes** the address gets `429 {"error":"too_many_attempts"}`
+with a `Retry-After` header until the oldest of those failures is 15 minutes old. There is no escalation. A successful
+sign-in clears the count. Only real credential failures count (a wrong password or an unknown or failed passkey).
+Malformed requests (400), non-JSON requests (415) and other errors do not count toward the lockout. Note that
+clients sharing one address share one lockout: with the default (empty `ODW_TRUSTED_PROXIES`) behind a proxy, five
+wrong passwords from anyone lock out everyone, the admin included, for 15 minutes. The state is in memory, normally
+covers about 10,000 addresses (locked and in-flight entries are never evicted, so it can briefly exceed that), and
+resets when the server restarts. IPv6 clients are grouped by `/64`. Better Auth's own request rate limit (10 sign-in
+requests per minute) uses the same client address and counts every request, malformed ones included, so a shared
+address can also be blocked for up to one minute.
+
+The client address is the TCP peer address unless the peer matches `ODW_TRUSTED_PROXIES`. In that case the server
+reads `X-Forwarded-For` from the right, skips entries that are themselves trusted proxies, and uses the first
+untrusted one. A header from an untrusted peer is ignored, and entries left of the client (written by the client)
+are never used. The same address is stored as the session IP.
+
+When to set it:
+
+- Directly published port (`docker/compose.yaml`, no proxy): leave it empty. Depending on the Docker setup,
+  clients of a published port can all arrive from the Docker network gateway and then share one address (observed
+  with Docker on macOS).
+- Behind a reverse proxy (`docker/compose.caddy.yaml` presets this to its pinned Caddy address, so nothing to set there): every request arrives from the proxy, so without this setting
+  all clients share one lockout. Set it to the proxy's exact container address (pin it with a fixed `ipv4_address`
+  in compose; `docker network inspect <network>` shows it). Avoid listing the whole network range: it contains the
+  Docker gateway (`x.x.x.1`), and clients of a published port can arrive from the gateway, which would let them choose
+  their own address via `X-Forwarded-For`. If you do use a range, remove the odw `ports:` mapping so only the proxy
+  can reach odw.
+- Do not use `0.0.0.0/0` or `::/0` (a warning is logged): any client could then pick its own address.
+
+## Non-JSON API writes (415)
+
+State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) to `/api/*`, Better Auth routes included, must use
+`Content-Type: application/json`. A write that names any other content type is refused with
+`415 {"error":"unsupported_media_type"}`, even with an empty body, and so is a body without a JSON content type. A
+write with neither a body nor a `Content-Type` header carries no data and is allowed.
+
+## Host allow-list and `/healthz`
+
+Requests whose `Host` header is not in `ODW_ALLOWED_HOSTS` get `400 {"error":"invalid_host"}` (DNS rebinding
+defence). `/healthz` is exempt so container health checks against `127.0.0.1` work. It returns only `{status}`,
+needs no authentication and exposes nothing else.

@@ -1,0 +1,32 @@
+Third-party notices for Open Developer Wrapped
+==============================================
+
+This file is a hand-maintained placeholder. The complete notices file (every transitive runtime dependency,
+with licence texts and upstream NOTICE files) is generated in Phase 6 as part of release preparation.
+
+Direct runtime dependencies in the current stack
+(declared licence, from docs/RESEARCH_AND_ARCHITECTURE_REPORT.md section 14.2.1)
+
+  hono, @hono/node-server        MIT
+  react, react-dom               MIT
+  react-router                   MIT
+  vite (build time)              MIT
+  better-sqlite3                 MIT (bundles SQLite, public domain)
+  drizzle-orm                    Apache-2.0
+  croner                         MIT
+  better-auth                    MIT
+  @better-auth/passkey           MIT
+  zod                            MIT
+  pino                           MIT
+
+Development-only tools (not shipped in the image): typescript (Apache-2.0), vitest (MIT), fast-check (MIT),
+msw (MIT), dependency-cruiser (MIT), @playwright/test (Apache-2.0), drizzle-kit (MIT), tsx (MIT).
+
+Reused code
+-----------
+
+No code from git-wrapped-api (MIT) has been reused so far. If any is copied in the future, its MIT notice and
+copyright line will be added here before that change merges.
+
+Packages outside the MIT/Apache/BSD/ISC/OFL allow-list (satori, resvg, sharp/libvips) are excluded by default;
+see the report, section 14.2.2.
