@@ -41,8 +41,11 @@ describe('contractRangeSatisfied', () => {
   });
 
   it('defaults to the SDK contract version', () => {
-    expect(PROVIDER_CONTRACT_VERSION).toBe('1.0.0');
+    expect(PROVIDER_CONTRACT_VERSION).toBe('1.1.0');
     expect(contractRangeSatisfied('^1.0.0')).toBe(true);
+    expect(contractRangeSatisfied('^1.1.0')).toBe(true);
+    expect(contractRangeSatisfied('~1.0.0')).toBe(false);
+    expect(contractRangeSatisfied('^1.2.0')).toBe(false);
     expect(contractRangeSatisfied('^2.0.0')).toBe(false);
   });
 });

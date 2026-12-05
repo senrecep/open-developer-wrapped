@@ -1,8 +1,8 @@
-import type { ConnectionId } from '@odw/domain';
+import type { ConnectionId, InstantUtc, Sha } from '@odw/domain';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { ProviderFactory } from '../contract.js';
-import type { PullRequestRef, RepoRef } from '../dto.js';
+import type { ProviderAdapter, ProviderFactory } from '../contract.js';
+import type { Page, PullRequestQuery, PullRequestRef, RepoRef } from '../dto.js';
 import type { Credentials } from '../infra.js';
 import { createFakeProviderFactory, FAKE_DOCS, loadFakeProviderFixture, type Faults } from '../test-support/fake-provider.js';
 import { contractChecks, type ContractCheck, type ContractScenario } from './contract-checks.js';
@@ -148,5 +148,100 @@ describe('fake provider extras outside the contract checks', () => {
     expect(validation.credentialScopeKey).toBe(`api.example.com:${fixture.account.id}`);
     expect(deps.requests.every((r) => r.headers['authorization'] === '[masked]')).toBe(true);
     expect(JSON.stringify(deps.logs)).not.toContain(SECRET);
+  });
+});
+
+describe('contractChecks validate the optional 1.1.0 methods', () => {
+  const DTO_CHECK = 'every DTO validates against dtoSchemas';
+  interface Seen {
+    prQueries: PullRequestQuery[];
+    detailShas: Sha[][];
+  }
+  function withExtras(extras: (seen: Seen) => Partial<ProviderAdapter>): { factory: ProviderFactory; seen: Seen } {
+    const base = createFakeProviderFactory(fixture.manifestId);
+    const seen: Seen = { prQueries: [], detailShas: [] };
+    const factory: ProviderFactory = {
+      ...base,
+      create(deps, conn) {
+        const adapter = base.create(deps, conn);
+        const list = adapter.listPullRequests.bind(adapter);
+        return Object.assign(adapter, {
+          listPullRequests(q: PullRequestQuery, signal: AbortSignal) {
+            seen.prQueries.push(q);
+            return list(q, signal);
+          },
+          ...extras(seen),
+        });
+      },
+    };
+    return { factory, seen };
+  }
+
+  function dtoCheck(factory: ProviderFactory, pullRequestQuery?: PullRequestQuery): ContractCheck {
+    const checks = contractChecks({
+      factory,
+      makeDeps: () => createTestDeps({ manifest: factory.manifest, baseUrl: fixture.baseUrl, credentials, graphqlDocuments: FAKE_DOCS }),
+      conn: { connectionId: 'conn-1' as ConnectionId, instanceBaseUrl: fixture.baseUrl, authMethodId: 'pat' },
+      repo,
+      pr,
+      scenarios: {
+        use(name: ContractScenario) {
+          server.resetHandlers(...fixtureHandlers(fixture.scenarios[name] ?? [], { graphqlDocuments: FAKE_DOCS }));
+        },
+      },
+      ...(pullRequestQuery === undefined ? {} : { pullRequestQuery }),
+    });
+    const found = checks.find((c) => c.name === DTO_CHECK);
+    if (found === undefined) throw new Error('no dto check');
+    return found;
+  }
+
+  async function* pages<T>(items: T[]): AsyncIterable<Page<T>> {
+    yield { items };
+  }
+
+  it('accepts valid commit details and merge info, for requested shas only', async () => {
+    const { factory, seen } = withExtras((s) => ({
+      getCommitDetails(_r: RepoRef, shas: Sha[]) {
+        s.detailShas.push(shas);
+        return pages(shas.map((sha) => ({ sha, detail: { message: 'feat: lorem' } })));
+      },
+      getPullRequestMergeInfo: async () => ({ mergedAt: { status: 'available', value: '2026-05-01T10:00:00.000Z' as InstantUtc }, mergedAtMethod: 'activity_log' }),
+    }));
+    await dtoCheck(factory).run();
+    expect(seen.detailShas.length).toBe(1);
+    expect(seen.detailShas[0]?.length).toBeGreaterThan(0);
+    expect(seen.detailShas[0]?.length).toBeLessThanOrEqual(5);
+  });
+
+  it('rejects an invalid commit detail entry', async () => {
+    const { factory } = withExtras(() => ({
+      getCommitDetails: (_r: RepoRef, shas: Sha[]) => pages(shas.map((sha) => ({ sha, detail: { message: null, body: 'x' } }) as never)),
+    }));
+    await expect(dtoCheck(factory).run()).rejects.toThrow(/^contract check failed \[dto\]: commitDetailEntry item 0: invalid DTO: detail: unrecognized_keys body$/);
+  });
+
+  it('rejects a commit detail entry for a sha that was not requested', async () => {
+    const { factory } = withExtras(() => ({
+      getCommitDetails: () => pages([{ sha: 'f'.repeat(40) as Sha, detail: { message: null } }]),
+    }));
+    await expect(dtoCheck(factory).run()).rejects.toThrow(/^contract check failed \[dto\]: commitDetailEntry item 0 is for a sha that was not requested$/);
+  });
+
+  it('rejects invalid merge info', async () => {
+    const { factory } = withExtras(() => ({
+      getPullRequestMergeInfo: async () => ({ mergedAt: { status: 'available', value: 'yesterday' } }) as never,
+    }));
+    await expect(dtoCheck(factory).run()).rejects.toThrow(/^contract check failed \[dto\]: pullRequestMergeInfo item 0: invalid DTO: mergedAt/);
+  });
+
+  it('uses pullRequestQuery instead of the viewer query when set', async () => {
+    const perRepo: PullRequestQuery = { scope: { repo }, states: ['open', 'merged', 'closed'], order: 'updated_desc' };
+    const a = withExtras(() => ({}));
+    await dtoCheck(a.factory, perRepo).run();
+    expect(a.seen.prQueries).toEqual([perRepo]);
+    const b = withExtras(() => ({}));
+    await dtoCheck(b.factory).run();
+    expect(b.seen.prQueries).toEqual([{ scope: 'viewer', states: ['open', 'merged', 'closed'], order: 'updated_desc' }]);
   });
 });

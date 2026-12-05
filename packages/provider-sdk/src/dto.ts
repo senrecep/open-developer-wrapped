@@ -117,6 +117,14 @@ export interface CommitStatsDTO {
   detail?: CommitDetailDTO;
 }
 
+/** A reviewer or participant of a pull request, as listed with it (providers whose PR payload carries them). */
+export interface PullRequestParticipantDTO {
+  user: ContributorRef;
+  role: 'reviewer' | 'participant';
+  approved: boolean;
+  state: 'approved' | 'changes_requested' | null;
+}
+
 export interface PullRequestDTO {
   externalPullRequestId: string;
   repo: RepoRef;
@@ -133,6 +141,23 @@ export interface PullRequestDTO {
   closedAt: Availability<InstantUtc | null>;
   commitCount: Availability<number>;
   stats: DiffStats;
+  /** Reviewers and participants, when the listing carries them; sync keeps PRs the viewer took part in. */
+  participants?: PullRequestParticipantDTO[];
+}
+
+/**
+ * The merge instant of one pull request, for providers whose listing cannot say it (`mergedAt` 'not_collected'), e.g.
+ * derived from the PR activity log.
+ */
+export interface PullRequestMergeInfoDTO {
+  mergedAt: Availability<InstantUtc | null>;
+  mergedAtMethod?: MergedAtMethod;
+}
+
+/** One `getCommitDetails` item: the per-commit detail fields of `sha`. */
+export interface CommitDetailEntryDTO {
+  sha: Sha;
+  detail: CommitDetailDTO;
 }
 
 /** No `externalId` => derived key (§8.3). */

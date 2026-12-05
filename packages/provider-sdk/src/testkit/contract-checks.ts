@@ -1,7 +1,7 @@
 // Provider contract checks (report §9.2, §16): one list of runner-agnostic checks every adapter must pass against its
 // MSW fixtures. No test-runner or MSW import here: each check is an async function that throws on failure.
 import { isDeepStrictEqual } from 'node:util';
-import type { CapabilityKey, InstantUtc } from '@odw/domain';
+import type { CapabilityKey, InstantUtc, Sha } from '@odw/domain';
 import { toInstantUtc } from '@odw/domain';
 import { isAbortError } from '../abort.js';
 import type { AllowedRouteCategory, ConnectionConfig, ProviderAdapter, ProviderFactory } from '../contract.js';
@@ -34,7 +34,15 @@ export interface ContractCheckOptions {
   scenarios: { use(name: ContractScenario): void | Promise<void> };
   /** Overrides of the default commit and pull-request queries (see below). */
   queries?: { commits?: CommitQuery; pullRequests?: PullRequestQuery };
+  /**
+   * The pull-request query of the DTO checks, used instead of the viewer query when set (providers whose
+   * `semantics.prListing` is 'per_repo' list `{ scope: { repo } }`). `queries.pullRequests` wins when both are set.
+   */
+  pullRequestQuery?: PullRequestQuery;
 }
+
+/** How many listed commit shas the DTO checks hand to `getCommitDetails`. */
+const COMMIT_DETAIL_SAMPLE = 5;
 
 const ALL_CATEGORIES: readonly AllowedRouteCategory[] = ['read', 'graphql_read', 'token', 'revoke'];
 const DAY_MS = 86_400_000;
@@ -108,8 +116,10 @@ function secretsOf(creds: Credentials): string[] {
  *    'closed'], order: 'updated_desc' })`; and when implemented: `listBranches(repo, {})`,
  *    `listContributedRepositories({ from: now - 365 d, to: now })`, `listReviewedPullRequests` (same range),
  *    `getLanguages(repo)`,
- *    `getContributionCalendar({ from: now - 365 d, to: now })`, and with `pr`: `listPullRequestCommits(pr, {})`,
- *    `listReviews(pr)`, `listReviewComments(pr)`. `now` is `deps.clock.now()` when the run starts.
+ *    `getContributionCalendar({ from: now - 365 d, to: now })`, `getCommitDetails(repo, <first 5 listed commit shas>)`
+ *    (items must be for requested shas), and with `pr`: `getPullRequestMergeInfo(pr)`, `listPullRequestCommits(pr, {})`,
+ *    `listReviews(pr)`, `listReviewComments(pr)`. `now` is `deps.clock.now()` when the run starts. The pull-request
+ *    query is `queries.pullRequests ?? pullRequestQuery ?? <viewer query>`.
  * 8. idempotence: (7) twice with fresh deps gives deep-equal output.
  * 9. scenario 'unsupported': `resolveCapabilities()` reports at least one 'unavailable' key, and for each such key among
  *    branches, reviews, reviewComments (with `pr`), languages and contributionCalendar whose method exists, the method
@@ -173,11 +183,13 @@ export function contractChecks(o: ContractCheckOptions): ContractCheck[] {
     await run('repositories', async () => parseAll('repository', itemsOf(await drain(adapter.listRepositories({}, signal)))));
     const commitQuery: CommitQuery = o.queries?.commits ?? { ref: o.repo.defaultBranch ?? { all: true }, fields: 'full' };
     await run('commits', async () => parseAll('commit', itemsOf(await drain(adapter.listCommits(o.repo, commitQuery, signal)))));
-    const prQuery: PullRequestQuery = o.queries?.pullRequests ?? {
-      scope: 'viewer',
-      states: ['open', 'merged', 'closed'],
-      order: 'updated_desc',
-    };
+    const commits = out['commits'] as Array<{ sha: Sha }>;
+    const prQuery: PullRequestQuery = o.queries?.pullRequests ??
+      o.pullRequestQuery ?? {
+        scope: 'viewer',
+        states: ['open', 'merged', 'closed'],
+        order: 'updated_desc',
+      };
     await run('pullRequests', async () => parseAll('pullRequest', itemsOf(await drain(adapter.listPullRequests(prQuery, signal)))));
     if (adapter.listBranches !== undefined) {
       const listBranches = adapter.listBranches.bind(adapter);
@@ -205,8 +217,23 @@ export function contractChecks(o: ContractCheckOptions): ContractCheck[] {
         return r.status === 'available' ? parseAll('contributionCalendar', [r.value]) : r;
       });
     }
+    if (adapter.getCommitDetails !== undefined) {
+      const get = adapter.getCommitDetails.bind(adapter);
+      const shas = commits.slice(0, COMMIT_DETAIL_SAMPLE).map((c) => c.sha);
+      await run('commitDetails', async () => {
+        const entries = parseAll<{ sha: Sha }>('commitDetailEntry', itemsOf(await drain(get(o.repo, shas, signal))));
+        entries.forEach((e, i) => {
+          if (!shas.includes(e.sha)) fail(check, `commitDetailEntry item ${i} is for a sha that was not requested`);
+        });
+        return entries;
+      });
+    }
     const pr = o.pr;
     if (pr !== undefined) {
+      if (adapter.getPullRequestMergeInfo !== undefined) {
+        const get = adapter.getPullRequestMergeInfo.bind(adapter);
+        await run('pullRequestMergeInfo', async () => parseAll('pullRequestMergeInfo', [await get(pr, signal)])[0]);
+      }
       if (adapter.listPullRequestCommits !== undefined) {
         const list = adapter.listPullRequestCommits.bind(adapter);
         await run('pullRequestCommits', async () => {

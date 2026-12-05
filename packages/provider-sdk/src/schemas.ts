@@ -9,12 +9,15 @@ import type {
   BranchDTO,
   CommitDTO,
   CommitDetailDTO,
+  CommitDetailEntryDTO,
   CommitStatsDTO,
   ContributedRepositoryDTO,
   ContributionCalendarDTO,
   ContributionDayDTO,
   LanguageDTO,
   PullRequestDTO,
+  PullRequestMergeInfoDTO,
+  PullRequestParticipantDTO,
   RepoRef,
   RepositoryDTO,
   ReviewCommentDTO,
@@ -106,6 +109,22 @@ const commitDetail = z.strictObject({
 
 const commitStats = z.strictObject({ sha, stats: diffStats, detail: commitDetail.exactOptional() });
 
+const commitDetailEntry = z.strictObject({ sha, detail: commitDetail });
+
+const mergedAtMethod = z.enum(['native', 'activity_log', 'merge_commit_date']);
+
+const pullRequestParticipant = z.strictObject({
+  user: contributorRef,
+  role: z.enum(['reviewer', 'participant']),
+  approved: z.boolean(),
+  state: z.enum(['approved', 'changes_requested']).nullable(),
+});
+
+const pullRequestMergeInfo = z.strictObject({
+  mergedAt: availability(instant.nullable()),
+  mergedAtMethod: mergedAtMethod.exactOptional(),
+});
+
 const pullRequest = z.strictObject({
   externalPullRequestId: nonEmpty,
   repo: repoRef,
@@ -118,10 +137,11 @@ const pullRequest = z.strictObject({
   createdAt: instant,
   updatedAt: instant.exactOptional(),
   mergedAt: availability(instant.nullable()),
-  mergedAtMethod: z.enum(['native', 'activity_log', 'merge_commit_date']).exactOptional(),
+  mergedAtMethod: mergedAtMethod.exactOptional(),
   closedAt: availability(instant.nullable()),
   commitCount: availability(count),
   stats: diffStats,
+  participants: z.array(pullRequestParticipant).exactOptional(),
 });
 
 const review = z.strictObject({
@@ -176,7 +196,11 @@ export const dtoSchemas = {
   branch,
   commit,
   commitStats,
+  commitDetail,
+  commitDetailEntry,
   pullRequest,
+  pullRequestParticipant,
+  pullRequestMergeInfo,
   review,
   reviewComment,
   language,
@@ -222,6 +246,9 @@ export type DtoSchemaDriftChecks = [
   Assert<Same<z.output<typeof commitStats>, CommitStatsDTO>>,
   Assert<Same<z.output<typeof commitDetail>, CommitDetailDTO>>,
   Assert<Same<z.output<typeof pullRequest>, PullRequestDTO>>,
+  Assert<Same<z.output<typeof pullRequestParticipant>, PullRequestParticipantDTO>>,
+  Assert<Same<z.output<typeof pullRequestMergeInfo>, PullRequestMergeInfoDTO>>,
+  Assert<Same<z.output<typeof commitDetailEntry>, CommitDetailEntryDTO>>,
   Assert<Same<z.output<typeof review>, ReviewDTO>>,
   Assert<Same<z.output<typeof reviewComment>, ReviewCommentDTO>>,
   Assert<Same<z.output<typeof language>, LanguageDTO>>,

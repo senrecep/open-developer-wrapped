@@ -58,12 +58,24 @@ export type CapabilityKey =
 export type CapabilitySupport = 'native' | 'computed' | 'partial' | 'unavailable';
 export type CapabilityCostHint = 'cheap' | 'per_item' | 'expensive';
 
+/**
+ * Cost model of a capability that runs only after the user opts in per connection (e.g. per-commit line stats on a
+ * provider that needs one request per commit). Used for the cost preview and by sync to pick what to fetch.
+ */
+export interface CapabilityOptIn {
+  requestsPerItem: number;
+  requestsPerHour: number;
+  skipMergeCommits: boolean;
+}
+
 export interface CapabilityState {
   support: CapabilitySupport;
   reason?: UnavailableReason;
   costHint?: CapabilityCostHint;
   /** Shown by the UI; no provider literal in web code. */
   display: { label: string; caveat?: string };
+  /** Present => the capability runs only when the connection's opt-in for this capability key is enabled. */
+  optIn?: CapabilityOptIn;
 }
 
 /** Named in the §7 module table; the per-key capability map used by manifests and resolved capabilities. */

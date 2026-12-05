@@ -11,6 +11,7 @@ import type {
 } from '@odw/domain';
 import type {
   BranchDTO,
+  CommitDetailEntryDTO,
   CommitDTO,
   CommitQuery,
   CommitStatsDTO,
@@ -20,6 +21,7 @@ import type {
   LanguageDTO,
   Page,
   PullRequestDTO,
+  PullRequestMergeInfoDTO,
   PullRequestQuery,
   PullRequestRef,
   RepoRef,
@@ -29,8 +31,12 @@ import type {
 } from './dto.js';
 import type { Credentials, HttpRequest, ProviderDeps, RateBucketSeed, Secret, TokenSet } from './infra.js';
 
-/** Semver; a major bump = breaking for adapters. */
-export const PROVIDER_CONTRACT_VERSION = '1.0.0';
+/**
+ * Semver; a major bump = breaking for adapters.
+ * 1.1.0 (additive): optional `getPullRequestMergeInfo` and `getCommitDetails`, optional `PullRequestDTO.participants`,
+ * `CapabilityState.optIn`, and the `listRepositories` 'workspace_scope' partial convention.
+ */
+export const PROVIDER_CONTRACT_VERSION = '1.1.0';
 
 // ---------- manifest & registry ----------
 
@@ -40,7 +46,7 @@ export type DataSourceStability = 'stable' | 'experiment';
 export interface ProviderManifest {
   id: ProviderId;
   displayName: string;
-  /** Range the adapter implements, e.g. '^1.0.0'. */
+  /** Range the adapter implements, e.g. '^1.1.0'. */
   contractVersion: string;
   /** Package version, independent semver (goes into SourceRecord). */
   adapterVersion: string;
@@ -228,6 +234,12 @@ export interface ProviderAdapter {
   resolveCapabilities(signal: AbortSignal): Promise<ResolvedCapabilities>;
   getViewer(signal: AbortSignal): Promise<ProviderAccount & { emails: ViewerEmails }>;
 
+  /**
+   * Every repository the credential can see. Partial-listing convention: a page whose `partial` is
+   * `{ reason: 'workspace_scope', affected: [ownerSlug, ...] }` names owners (workspaces or organisations) whose
+   * repositories could not be listed (e.g. a token scoped to other workspaces); sync records one issue per owner and
+   * resolves it once a later listing covers that owner. A `partial` without `affected` is a generic partial listing.
+   */
   listRepositories(q: { cursor?: Cursor }, signal: AbortSignal): AsyncIterable<Page<RepositoryDTO>>;
   /** Repositories the viewer contributed to in [from, to] that `listRepositories` may not return (others' repos). */
   listContributedRepositories?(
@@ -246,7 +258,18 @@ export interface ProviderAdapter {
    * same read answers it, so a promoted observation can be completed (§12.4 step 4).
    */
   getCommitStats?(repo: RepoRef, shas: Sha[], signal: AbortSignal): AsyncIterable<Page<CommitStatsDTO>>;
+  /**
+   * Message, signature verdict and raw author date of the given commits, for observations first written from a graph
+   * row (promotion, §12.4 step 4) on providers whose stats read does not answer them. One item per sha found; a sha
+   * the provider cannot read is left out and reported through `Page.partial`.
+   */
+  getCommitDetails?(repo: RepoRef, shas: Sha[], signal: AbortSignal): AsyncIterable<Page<CommitDetailEntryDTO>>;
   listPullRequests(q: PullRequestQuery, signal: AbortSignal): AsyncIterable<Page<PullRequestDTO>>;
+  /**
+   * The merge instant of one merged pull request whose listing reported `mergedAt` as 'not_collected' (e.g. from the
+   * PR activity log). Read-only; called by sync only for kept merged PRs.
+   */
+  getPullRequestMergeInfo?(pr: PullRequestRef, signal: AbortSignal): Promise<PullRequestMergeInfoDTO>;
   /**
    * Pull requests opened by someone else that the viewer reviewed in [from, to] (its review contributions, §3.9 and
    * §12.4), newest first. Metadata only, like `listPullRequests`; sync reads the viewer's own reviews and review
