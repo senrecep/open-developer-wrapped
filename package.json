@@ -23,12 +23,13 @@
     "audit:prod": "pnpm audit --prod --audit-level high"
   },
   "devDependencies": {
-    "typescript": "6.0.3",
-    "vitest": "5.1.2",
-    "fast-check": "4.11.0",
-    "dependency-cruiser": "18.9.0",
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.2",
+    "@types/node": "^24",
+    "dependency-cruiser": "18.9.0",
+    "fast-check": "4.11.0",
     "msw": "3.0.9",
-    "@types/node": "^24"
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   }
 }

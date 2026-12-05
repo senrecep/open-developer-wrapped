@@ -56,6 +56,13 @@ module.exports = {
       to: { path: ["^packages/(db|sync|provider-[^/]+)/", "^apps/server/"] },
     },
     {
+      name: "R5-web-presentation-only",
+      comment: "apps/web takes view-model and domain types only: of the workspace packages, just reports and domain (§6)",
+      severity: "error",
+      from: { path: "^apps/web/" },
+      to: { path: "^packages/", pathNot: [PKG("reports"), PKG("domain")] },
+    },
+    {
       name: "R6-reports-pure",
       comment: "packages/reports imports analytics and domain only",
       severity: "error",
