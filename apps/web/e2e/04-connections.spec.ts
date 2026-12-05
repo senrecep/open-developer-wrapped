@@ -19,6 +19,11 @@ async function openConnections(page: Page) {
   await expect(connectionCard(page, activeConn!.id)).toBeVisible();
 }
 
+async function openIdentity(page: Page) {
+  await page.goto("/identity");
+  await expect(page.getByRole("heading", { name: "Identity", level: 1 })).toBeVisible();
+}
+
 /** The token must not be anywhere the browser keeps or shows things, and only the one connect request may carry it. */
 async function expectTokenNowhere(page: Page, mock: MockApi, token: string) {
   expect(await page.content()).not.toContain(token);
@@ -340,7 +345,7 @@ test("coverage report lists unreachable repositories with reasons", async ({ pag
 test("suggested aliases can be confirmed, rejected and confirmed all at once", async ({ page, mock }) => {
   const { aliases } = readFixture<{ aliases: { id: string; value: string; status: string }[] }>("aliases");
   const [first, second] = aliases.filter((a) => a.status === "suggested");
-  await openConnections(page);
+  await openIdentity(page);
   const panel = page.getByRole("table", { name: "Suggested aliases" });
   await expect(panel.locator("tbody tr")).toHaveCount(3);
   await expect(panel.locator("tbody tr", { hasText: first!.value })).toContainText("Verified email at the code host");
@@ -360,11 +365,18 @@ test("suggested aliases can be confirmed, rejected and confirmed all at once", a
 });
 
 test("confirm all confirms every waiting suggestion", async ({ page, mock }) => {
-  await openConnections(page);
+  await openIdentity(page);
   await page.getByRole("button", { name: "Confirm all" }).click();
   await expect(page.getByText("4 confirmed, 0 rejected, 0 waiting for review.")).toBeVisible();
   await expect(page.getByText("No suggestions waiting for review.")).toBeVisible();
   expect(mock.callsTo("POST", "/api/identity/aliases/confirm-all")).toHaveLength(1);
+});
+
+test("connections link to the identity review", async ({ page }) => {
+  await openConnections(page);
+  await page.getByRole("link", { name: "Review aliases" }).click();
+  await expect(page).toHaveURL(/\/identity$/);
+  await expect(page.getByRole("table", { name: "Suggested aliases" })).toBeVisible();
 });
 
 test("polls every 2 s while a run is active, slows down when idle, stops on leaving", async ({ page, mock }) => {

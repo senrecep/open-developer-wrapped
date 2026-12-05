@@ -1,0 +1,180 @@
+import { describe, expect, it } from "vitest";
+import {
+  barLayout,
+  dayOf,
+  donutSegments,
+  funnelWidths,
+  heatmapLayout,
+  monthByDay,
+  monthOf,
+  niceMax,
+  punchRadius,
+  ratioFraction,
+  rowWeekdays,
+  shareFractions,
+  ticks,
+  type HeatmapDay,
+} from "./layout";
+
+describe("niceMax", () => {
+  it("rounds up to 1, 2 or 5 times a power of ten", () => {
+    expect(niceMax(1)).toBe(1);
+    expect(niceMax(3)).toBe(5);
+    expect(niceMax(7)).toBe(10);
+    expect(niceMax(12)).toBe(20);
+    expect(niceMax(20)).toBe(20);
+    expect(niceMax(51)).toBe(100);
+    expect(niceMax(1234)).toBe(2000);
+    expect(niceMax(0.3)).toBe(0.5);
+  });
+  it("never returns 0 so scales cannot divide by zero", () => {
+    expect(niceMax(0)).toBe(1);
+    expect(niceMax(-5)).toBe(1);
+    expect(niceMax(Number.NaN)).toBe(1);
+    expect(niceMax(Number.POSITIVE_INFINITY)).toBe(1);
+  });
+});
+
+describe("ticks", () => {
+  it("spaces ticks evenly from 0 to max", () => {
+    expect(ticks(20, 4)).toEqual([0, 5, 10, 15, 20]);
+    expect(ticks(1, 2)).toEqual([0, 0.5, 1]);
+    expect(ticks(10, 0)).toEqual([0, 10]);
+  });
+});
+
+describe("barLayout", () => {
+  it("places bars bottom-aligned in equal slots", () => {
+    const bars = barLayout([10, 0, 5], 300, 100, 10, 0.5);
+    expect(bars).toHaveLength(3);
+    expect(bars[0]).toEqual({ x: 25, y: 0, width: 50, height: 100 });
+    expect(bars[1]).toEqual({ x: 125, y: 100, width: 50, height: 0 });
+    expect(bars[2]).toEqual({ x: 225, y: 50, width: 50, height: 50 });
+  });
+  it("gives a tiny non-zero value a visible height and clamps negatives and overflow", () => {
+    const [tiny, negative, over] = barLayout([0.001, -3, 50], 30, 100, 10);
+    expect(tiny?.height).toBe(1);
+    expect(negative?.height).toBe(0);
+    expect(over?.height).toBe(100);
+  });
+  it("handles an empty series and a zero max", () => {
+    expect(barLayout([], 100, 100, 10)).toEqual([]);
+    expect(barLayout([0, 0], 100, 100, 0).every((b) => b.height === 0)).toBe(true);
+  });
+});
+
+describe("calendar helpers", () => {
+  it("reads month and day of civil dates", () => {
+    expect(monthOf("2026-01-15")).toBe(0);
+    expect(monthOf("2026-12-31")).toBe(11);
+    expect(monthOf("2026-13-01")).toBe(-1);
+    expect(monthOf("not a date")).toBe(-1);
+    expect(dayOf("2026-02-09")).toBe(9);
+    expect(dayOf("bad")).toBe(-1);
+  });
+});
+
+function day(date: string, count: number, level: HeatmapDay["level"] = 1): HeatmapDay {
+  return { date, count, level };
+}
+
+describe("heatmapLayout", () => {
+  const weeks: Array<Array<HeatmapDay | null>> = [
+    [null, null, null, null, day("2026-01-01", 1), day("2026-01-02", 0, 0), day("2026-01-03", 2)],
+    [day("2026-01-04", 3), null, null, null, null, null, null],
+    [null, null, null, null, null, null, null],
+    [null, null, null, null, null, null, null],
+    [day("2026-02-01", 4, 4), null, null, null, null, null, null],
+    [day("2026-02-08", 1), null, null, null, null, null, null],
+    [day("2026-03-01", 1), null, null, null, null, null, null],
+  ];
+  it("puts each day at week x weekday on the cell pitch and skips empty slots", () => {
+    const { cells, width, height } = heatmapLayout(weeks, 10, 2);
+    expect(cells).toHaveLength(7);
+    expect(cells[0]).toMatchObject({ date: "2026-01-01", x: 0, y: 48, week: 0, weekday: 4 });
+    expect(cells[3]).toMatchObject({ date: "2026-01-04", x: 12, y: 0 });
+    expect(width).toBe(7 * 12 - 2);
+    expect(height).toBe(7 * 12 - 2);
+  });
+  it("labels the first week of each month and drops labels that would collide", () => {
+    const { months } = heatmapLayout(weeks, 10, 2);
+    // January at week 0, February at week 4; March at week 6 is too close to February and is dropped.
+    expect(months).toEqual([{ month: 0, x: 0 }, { month: 1, x: 48 }]);
+  });
+  it("lays out an empty calendar as nothing", () => {
+    expect(heatmapLayout([], 10, 2)).toEqual({ cells: [], months: [], width: 0, height: 0 });
+  });
+  it("builds the month x day table fallback", () => {
+    const grid = monthByDay(weeks);
+    expect(grid).toHaveLength(12);
+    expect(grid[0]?.slice(0, 5)).toEqual([1, 0, 2, 3, null]);
+    expect(grid[1]?.[0]).toBe(4);
+    expect(grid[11]?.[30]).toBeNull();
+  });
+});
+
+describe("donutSegments", () => {
+  it("splits the circumference by share with running offsets", () => {
+    const r = 10;
+    const c = 2 * Math.PI * r;
+    const segs = donutSegments([1, 3, 0], r);
+    expect(segs.map((s) => s.fraction)).toEqual([0.25, 0.75, 0]);
+    expect(segs[0]?.length).toBeCloseTo(c / 4);
+    expect(segs[1]?.offset).toBeCloseTo(c / 4);
+    expect(segs[2]?.offset).toBeCloseTo(c);
+  });
+  it("treats negatives and NaN as zero and an all-zero total as empty", () => {
+    const segs = donutSegments([-1, Number.NaN, 0], 5);
+    expect(segs.every((s) => s.length === 0 && s.fraction === 0)).toBe(true);
+  });
+});
+
+describe("punchRadius", () => {
+  it("scales area with the value and keeps small values visible", () => {
+    expect(punchRadius(0, 10, 8)).toBe(0);
+    expect(punchRadius(10, 10, 8)).toBe(8);
+    expect(punchRadius(2.5, 10, 8)).toBe(4);
+    expect(punchRadius(0.0001, 10, 8)).toBe(1.5);
+    expect(punchRadius(20, 10, 8)).toBe(8);
+    expect(punchRadius(3, 0, 8)).toBe(0);
+  });
+});
+
+describe("shares and ratios", () => {
+  it("accepts fractions as they are", () => {
+    expect(shareFractions([0.5, 0.25, 0.25])).toEqual([0.5, 0.25, 0.25]);
+  });
+  it("converts percentages when any share exceeds 1", () => {
+    expect(shareFractions([60, 30, 10])).toEqual([0.6, 0.3, 0.1]);
+  });
+  it("clamps bad shares to 0", () => {
+    expect(shareFractions([-1, Number.NaN, 0.2])).toEqual([0, 0, 0.2]);
+  });
+  it("reads a coverage ratio as a fraction either way", () => {
+    expect(ratioFraction(null)).toBeNull();
+    expect(ratioFraction(0.9)).toBe(0.9);
+    expect(ratioFraction(1)).toBe(1);
+    expect(ratioFraction(87.5)).toBe(0.875);
+    expect(ratioFraction(250)).toBe(1);
+    expect(ratioFraction(-0.2)).toBe(0);
+  });
+  it("sizes funnel rows against the widest", () => {
+    expect(funnelWidths([10, 5, 0])).toEqual([1, 0.5, 0]);
+    expect(funnelWidths([0, 0])).toEqual([0, 0]);
+  });
+});
+
+describe("rowWeekdays", () => {
+  it("derives each row's weekday from its dates", () => {
+    const weeks = [
+      [null, null, null, null, day("2026-01-01", 1), day("2026-01-02", 1), day("2026-01-03", 1)],
+      [day("2026-01-04", 1), day("2026-01-05", 1), day("2026-01-06", 1), day("2026-01-07", 1), null, null, null],
+    ];
+    // 2026-01-04 is a Sunday.
+    expect(rowWeekdays(weeks)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  });
+  it("marks rows without any date", () => {
+    expect(rowWeekdays([[null, day("bad", 1)]])).toEqual([-1, -1]);
+    expect(rowWeekdays([])).toEqual([]);
+  });
+});

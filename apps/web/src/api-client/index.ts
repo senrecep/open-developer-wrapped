@@ -1,5 +1,9 @@
 import { createAuthClient } from "better-auth/react";
 import { passkeyClient } from "@better-auth/passkey/client";
+// Type-only: the dashboard view model is built on the server; no analytics or reports code ships to the browser.
+import type { DashboardViewModel, RepoScope } from "@odw/reports";
+
+export type { DashboardViewModel, RepoScope };
 
 /** Retry-After of the last 429 from `/api/auth/*`, in seconds (null when absent or unparsable). */
 let lastRetryAfterSeconds: number | null = null;
@@ -59,7 +63,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export interface SetupStatus { adminExists: boolean; setupComplete: boolean; keyBackupConfirmed: boolean }
 export interface KeyInfo { keyId: string; source: "file" | "env"; path: string | null; backupConfirmed: boolean }
 export interface Me { user: { id: string; name: string; email: string }; timezone: string | null }
-export interface Dashboard { state: "empty" | "connected"; connections: unknown[] }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Connections and sync (P2). These are the server's JSON shapes; apps/web never imports server packages (R5).
@@ -172,8 +175,57 @@ export interface CoverageReport {
 }
 
 export type AliasStatus = "suggested" | "confirmed" | "rejected";
-export interface AliasView { id: string; kind: string; value: string; status: AliasStatus | (string & {}); source: string; connectionId: string | null }
+export interface AliasView {
+  id: string;
+  kind: string;
+  value: string;
+  status: AliasStatus | (string & {});
+  source: string;
+  connectionId: string | null;
+  /** Number of stored commit observations whose author matches this alias (absent on older servers). */
+  evidenceCount?: number;
+}
 export interface AliasesResponse { aliases: AliasView[] }
+
+/**
+ * Result of the server's immediate recompute after an identity change (report §10.4). Re-declared here because
+ * apps/web must not import @odw/sync (dependency rule R5).
+ */
+export interface ReattributeResult { attributed: number; unattributed: number; promoted: number; statsJobsEnqueued: number }
+/** Every identity mutation answers with its alias(es) plus the recompute result. */
+export interface IdentityMutationResponse { reattribution?: ReattributeResult; alias?: AliasView; aliases?: AliasView[]; confirmed?: number }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dashboard and repositories (P3)
+// ---------------------------------------------------------------------------------------------------------------
+
+export { dashboardQueryString, type DashboardQuery, type DashboardScopeParam } from "./query";
+import { dashboardQueryString, type DashboardQuery } from "./query";
+
+export type RepoAccessState = "accessible" | "lost" | "deleted";
+export type ExclusionMode = "sha_set" | "this_copy_only";
+export type RepoGroupKind = "mirror_set" | "lineage" | "custom";
+
+export interface RepoListItem {
+  id: string;
+  fullName: string;
+  connectionId: string;
+  providerId: string;
+  accessState: RepoAccessState;
+  excluded: boolean;
+  scope: RepoScope;
+  scopeSource: "default" | "override";
+  filtered: boolean;
+  isFork: boolean | null;
+  groupIds: string[];
+  lastSyncedAt: string | null;
+}
+export interface RepoGroup { id: string; name: string; kind: RepoGroupKind; repositoryIds: string[] }
+export interface ReposResponse { defaultScope: RepoScope; exclusionMode: ExclusionMode; repos: RepoListItem[]; groups: RepoGroup[] }
+/** `scope: null` clears the per-repo override (the repo follows the default scope again). */
+export interface RepoPatch { scope?: RepoScope | null; excluded?: boolean }
+export interface RepoSettingsPatch { defaultScope?: RepoScope; exclusionMode?: ExclusionMode }
+export interface CreateGroupRequest { name: string; kind: RepoGroupKind; repositoryIds: string[] }
 
 const enc = encodeURIComponent;
 
@@ -184,7 +236,14 @@ export const api = {
   confirmBackup: () => request<{ ok: true }>("POST", "/api/setup/key/confirm-backup"),
   completeSetup: (timezone: string) => request<{ ok: true }>("POST", "/api/setup/complete", { timezone }),
   me: () => request<Me>("GET", "/api/me"),
-  dashboard: () => request<Dashboard>("GET", "/api/dashboard"),
+  dashboard: (query: DashboardQuery) => request<DashboardViewModel>("GET", `/api/dashboard${dashboardQueryString(query)}`),
+  repos: {
+    list: () => request<ReposResponse>("GET", "/api/repos"),
+    patch: (id: string, patch: RepoPatch) => request<RepoListItem>("PATCH", `/api/repos/${enc(id)}`, patch),
+    settings: (patch: RepoSettingsPatch) => request<ReposResponse>("PUT", "/api/repos/settings", patch),
+    createGroup: (b: CreateGroupRequest) => request<RepoGroup>("POST", "/api/repos/groups", b),
+    deleteGroup: (id: string) => request<unknown>("DELETE", `/api/repos/groups/${enc(id)}`),
+  },
 
   providers: () => request<ProvidersResponse>("GET", "/api/providers"),
   connections: () => request<ConnectionsResponse>("GET", "/api/connections"),
@@ -202,9 +261,13 @@ export const api = {
   sync: (connectionId?: string) => request<SyncOverview>("GET", connectionId ? `/api/sync?connectionId=${enc(connectionId)}` : "/api/sync"),
   coverage: (id: string) => request<CoverageReport>("GET", `/api/connections/${enc(id)}/coverage`),
   aliases: () => request<AliasesResponse>("GET", "/api/identity/aliases"),
-  confirmAlias: (id: string) => request<unknown>("POST", `/api/identity/aliases/${enc(id)}/confirm`),
-  rejectAlias: (id: string) => request<unknown>("POST", `/api/identity/aliases/${enc(id)}/reject`),
-  confirmAllAliases: () => request<unknown>("POST", "/api/identity/aliases/confirm-all"),
+  confirmAlias: (id: string) => request<IdentityMutationResponse>("POST", `/api/identity/aliases/${enc(id)}/confirm`),
+  rejectAlias: (id: string) => request<IdentityMutationResponse>("POST", `/api/identity/aliases/${enc(id)}/reject`),
+  confirmAllAliases: () => request<IdentityMutationResponse>("POST", "/api/identity/aliases/confirm-all"),
+  identity: {
+    /** Adds an email the user owns as a confirmed alias (source 'manual'); the server recomputes attribution at once. */
+    addEmail: (email: string) => request<IdentityMutationResponse>("POST", "/api/identity/aliases", { kind: "email", email }),
+  },
 };
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -242,6 +305,21 @@ const ERROR_MESSAGES: Record<string, string> = {
   run_not_found: "That sync run no longer exists.",
   connection_not_found: "That connection no longer exists.",
   rate_limited: "Too many requests. Wait a moment and try again.",
+  // Dashboard, repositories and identity (P3).
+  invalid_query: "The dashboard filters were not understood. Reset the filters and try again.",
+  forbidden: "Only the administrator can change this.",
+  payload_too_large: "The request was too large.",
+  alias_exists: "This email is already in your list of aliases.",
+  already_exists: "This email is already in your list of aliases.",
+  duplicate_alias: "This email is already in your list of aliases.",
+  conflict: "This change conflicts with the current data. Reload the page and try again.",
+  invalid_email: "Enter a valid email address.",
+  invalid_alias: "Enter a valid email address.",
+  group_too_small: "A group needs at least two repositories.",
+  repo_not_found: "That repository no longer exists. Reload the page.",
+  group_not_found: "That group no longer exists. Reload the page.",
+  repository_not_found: "That repository no longer exists. Reload the page.",
+  group_conflict: "One of these repositories is already in a group of this kind. Remove it from that group first.",
 };
 
 /** Known error code → message. Unknown codes are never rendered raw (an `?error=` query value is user-controlled). */

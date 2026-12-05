@@ -34,6 +34,9 @@ export function AppHeader({ me }: { me: Me }) {
         <NavLink to="/" end>Dashboard</NavLink>
         <NavLink to="/connections">Connections</NavLink>
         <NavLink to="/sync">Sync</NavLink>
+        <NavLink to="/repos">Repositories</NavLink>
+        <NavLink to="/identity">Identity</NavLink>
+        <NavLink to="/about-data">About data</NavLink>
       </nav>
       <div className="row">
         <span className="muted">{me.user.email}</span>

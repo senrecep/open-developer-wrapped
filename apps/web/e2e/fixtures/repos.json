@@ -1,0 +1,79 @@
+{
+  "defaultScope": "default_branch",
+  "exclusionMode": "sha_set",
+  "repos": [
+    {
+      "id": "repo-hello",
+      "fullName": "octo-org/hello-world",
+      "connectionId": "conn-active",
+      "providerId": "github",
+      "accessState": "accessible",
+      "excluded": false,
+      "scope": "default_branch",
+      "scopeSource": "default",
+      "filtered": false,
+      "isFork": false,
+      "groupIds": ["group-mirror"],
+      "lastSyncedAt": "@now-3600s"
+    },
+    {
+      "id": "repo-hello-fork",
+      "fullName": "octocat/hello-world",
+      "connectionId": "conn-idle",
+      "providerId": "github",
+      "accessState": "accessible",
+      "excluded": false,
+      "scope": "all_branches",
+      "scopeSource": "override",
+      "filtered": false,
+      "isFork": true,
+      "groupIds": ["group-mirror"],
+      "lastSyncedAt": "@now-7000s"
+    },
+    {
+      "id": "repo-spoon",
+      "fullName": "octo-org/spoon-knife",
+      "connectionId": "conn-active",
+      "providerId": "github",
+      "accessState": "accessible",
+      "excluded": false,
+      "scope": "default_branch",
+      "scopeSource": "default",
+      "filtered": false,
+      "isFork": false,
+      "groupIds": [],
+      "lastSyncedAt": "@now-3600s"
+    },
+    {
+      "id": "repo-legacy",
+      "fullName": "octo-org/legacy-tools",
+      "connectionId": "conn-active",
+      "providerId": "github",
+      "accessState": "lost",
+      "excluded": false,
+      "scope": "default_branch",
+      "scopeSource": "default",
+      "filtered": false,
+      "isFork": null,
+      "groupIds": [],
+      "lastSyncedAt": "@now-2592000s"
+    },
+    {
+      "id": "repo-vendored",
+      "fullName": "octocat/vendored-deps",
+      "connectionId": "conn-idle",
+      "providerId": "github",
+      "accessState": "accessible",
+      "excluded": true,
+      "scope": "default_branch",
+      "scopeSource": "default",
+      "filtered": true,
+      "isFork": false,
+      "groupIds": [],
+      "lastSyncedAt": null
+    }
+  ],
+  "groups": [
+    { "id": "group-mirror", "name": "Hello world copies", "kind": "mirror_set", "repositoryIds": ["repo-hello", "repo-hello-fork"] }
+  ]
+}

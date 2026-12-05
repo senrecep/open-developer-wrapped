@@ -8,7 +8,7 @@
   --accent: #3b5bdb;
   --accent-contrast: #ffffff;
   --danger: #b42318;
-  --ok: #2b8a3e;
+  --ok: #237a35;
   --warn: #a15c00;
   --warn-bg: #fff4e0;
   --focus: #1c7ed6;
@@ -18,6 +18,20 @@
   --space-3: 16px;
   --space-4: 24px;
   --space-5: 40px;
+  /* P3 dashboard. Heat levels 1-4 keep >= 3:1 against --surface and --heat-0 (checked by tokens.test.ts). */
+  --heat-0: #ebedf0;
+  --heat-1: #657dd0;
+  --heat-2: #4a64c8;
+  --heat-3: #2f449a;
+  --heat-4: #1b2a66;
+  --hatch-a: #ffffff;
+  --hatch-b: #e3e5e8;
+  --chart-bar: #3b5bdb;
+  --chart-grid: #d4d6da;
+  --cat-1: #3b5bdb;
+  --cat-2: #b35c00;
+  --cat-3: #5b5f66;
+  --cat-4: #b42318;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -34,6 +48,19 @@
     --warn: #ffc078;
     --warn-bg: #2b2112;
     --focus: #74c0fc;
+    --heat-0: #2a2d34;
+    --heat-1: #5872c9;
+    --heat-2: #7d95e6;
+    --heat-3: #a9baf2;
+    --heat-4: #dbe3ff;
+    --hatch-a: #1c1e23;
+    --hatch-b: #2b2e35;
+    --chart-bar: #748ffc;
+    --chart-grid: #35383f;
+    --cat-1: #748ffc;
+    --cat-2: #ffc078;
+    --cat-3: #a0a4ab;
+    --cat-4: #ff8a80;
   }
 }
 * { box-sizing: border-box; }

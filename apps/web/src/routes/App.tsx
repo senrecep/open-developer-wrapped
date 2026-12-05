@@ -1,7 +1,10 @@
 import { Navigate, Route, Routes } from "react-router";
+import { AboutDataScreen } from "../screens/AboutDataScreen";
 import { ConnectionsScreen } from "../screens/ConnectionsScreen";
 import { DashboardScreen } from "../screens/DashboardScreen";
+import { IdentityScreen } from "../screens/IdentityScreen";
 import { LoginScreen } from "../screens/LoginScreen";
+import { ReposScreen } from "../screens/ReposScreen";
 import { SetupScreen } from "../screens/SetupScreen";
 import { SyncScreen } from "../screens/SyncScreen";
 
@@ -14,6 +17,9 @@ export function App() {
         <Route path="/login" element={<LoginScreen />} />
         <Route path="/connections" element={<ConnectionsScreen />} />
         <Route path="/sync" element={<SyncScreen />} />
+        <Route path="/repos" element={<ReposScreen />} />
+        <Route path="/identity" element={<IdentityScreen />} />
+        <Route path="/about-data" element={<AboutDataScreen />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </main>

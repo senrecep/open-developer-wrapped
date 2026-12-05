@@ -9,6 +9,10 @@ import type {
   DeviceStartResponse,
   ProviderView,
   ProvidersResponse,
+  ReattributeResult,
+  RepoGroup,
+  RepoListItem,
+  ReposResponse,
   RunView,
   SyncOverview,
 } from "../src/api-client";
@@ -86,8 +90,12 @@ export type MockHandler = (req: MockRequest) => MockReply | undefined;
 
 export interface SeenRequest { method: string; url: string; body: string | null }
 
-/** Paths owned by the P2 screens. Everything under them is answered here; nothing reaches the real server. */
-const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity)(\/|$)/;
+/** Paths owned by the P2/P3 screens. Everything under them is answered here; nothing reaches the real server. */
+const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos)(\/|$)/;
+
+const SCOPES = new Set(["all_branches", "default_branch"]);
+const GROUP_KINDS = new Set(["mirror_set", "lineage", "custom"]);
+const EMAIL_SHAPE = /^[^\s@<>]+@[^\s@<>]+$/;
 
 const err = (status: number, code: string): MockReply => ({ status, json: { error: code } });
 
@@ -104,9 +112,16 @@ export class MockApi {
   aliases: AliasView[] = readFixture<{ aliases: AliasView[] }>("aliases").aliases;
   sync: SyncOverview = stamp(readFixture<SyncOverview>("sync"));
   coverage: Record<string, CoverageReport> = stamp(readFixture<Record<string, CoverageReport>>("coverage"));
+  /** GET /api/dashboard answer; the empty instance by default, specs swap in dashboard-mixed. */
+  dashboard: unknown = stamp(readFixture<unknown>("dashboard-empty"));
+  repos: ReposResponse = stamp(readFixture<ReposResponse>("repos"));
+  /** What every identity mutation reports as its attribution recompute. */
+  reattribution: ReattributeResult = { attributed: 42, unattributed: 0, promoted: 3, statsJobsEnqueued: 2 };
 
   private readonly overrides: { method: string; path: string | RegExp; handler: MockHandler }[] = [];
   private runSeq = 0;
+  private groupSeq = 0;
+  private aliasSeq = 0;
 
   constructor(private readonly origin: string) {}
 
@@ -176,7 +191,9 @@ export class MockApi {
       this.unhandled.push(`${req.method} ${req.path}${url.search}`);
       reply = err(501, "unhandled_in_mock");
     }
-    await route.fulfill({ status: reply.status ?? 200, contentType: "application/json", body: JSON.stringify(reply.json) });
+    const status = reply.status ?? 200;
+    if (status === 204) await route.fulfill({ status });
+    else await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(reply.json) });
   }
 
   private defaultReply(req: MockRequest): MockReply | undefined {
@@ -216,10 +233,11 @@ export class MockApi {
       };
     }
     if (method === "GET" && path === "/api/identity/aliases") return { json: { aliases: this.aliases } };
+    if (method === "POST" && path === "/api/identity/aliases") return this.addAlias(req.body);
     if (method === "POST" && path === "/api/identity/aliases/confirm-all") {
       let confirmed = 0;
       this.aliases = this.aliases.map((a) => (a.status === "suggested" ? (confirmed++, { ...a, status: "confirmed" }) : a));
-      return { json: { confirmed } };
+      return { json: { confirmed, aliases: this.aliases, reattribution: this.reattribution } };
     }
     if (method === "POST" && (m = /^\/api\/identity\/aliases\/([^/]+)\/(confirm|reject)$/.exec(path))) {
       const id = decodeURIComponent(m[1] ?? "");
@@ -227,9 +245,91 @@ export class MockApi {
       const alias = this.aliases.find((a) => a.id === id);
       if (!alias) return err(404, "not_found");
       this.aliases = this.aliases.map((a) => (a.id === id ? { ...a, status } : a));
-      return { json: { alias: { ...alias, status } } };
+      return { json: { alias: { ...alias, status }, reattribution: this.reattribution } };
     }
+    if (method === "GET" && path === "/api/dashboard") return { json: this.dashboard };
+    if (method === "GET" && path === "/api/repos") return { json: this.repos };
+    if (method === "PUT" && path === "/api/repos/settings") return this.repoSettings(req.body);
+    if (method === "POST" && path === "/api/repos/groups") return this.createGroup(req.body);
+    if (method === "DELETE" && (m = /^\/api\/repos\/groups\/([^/]+)$/.exec(path))) {
+      const id = decodeURIComponent(m[1] ?? "");
+      if (!this.repos.groups.some((g) => g.id === id)) return err(404, "not_found");
+      this.repos = {
+        ...this.repos,
+        groups: this.repos.groups.filter((g) => g.id !== id),
+        repos: this.repos.repos.map((r) => ({ ...r, groupIds: r.groupIds.filter((g) => g !== id) })),
+      };
+      return { status: 204, json: null };
+    }
+    if (method === "PATCH" && (m = /^\/api\/repos\/([^/]+)$/.exec(path))) return this.patchRepo(decodeURIComponent(m[1] ?? ""), req.body);
     return undefined;
+  }
+
+  private addAlias(body: unknown): MockReply {
+    const b = (body ?? {}) as Record<string, unknown>;
+    const email = typeof b["email"] === "string" ? b["email"].trim() : "";
+    if (b["kind"] !== "email" || !EMAIL_SHAPE.test(email)) return err(400, "invalid_alias");
+    if (this.aliases.some((a) => a.kind === "email" && a.value.toLowerCase() === email.toLowerCase())) return err(409, "alias_exists");
+    const alias: AliasView = { id: `alias-new-${++this.aliasSeq}`, kind: "email", value: email, status: "confirmed", source: "manual", connectionId: null, evidenceCount: 0 };
+    this.aliases = [...this.aliases, alias];
+    return { status: 201, json: { alias, reattribution: this.reattribution } };
+  }
+
+  private patchRepo(id: string, body: unknown): MockReply {
+    const repo = this.repos.repos.find((r) => r.id === id);
+    if (!repo) return err(404, "not_found");
+    const b = (body ?? {}) as Record<string, unknown>;
+    const keys = Object.keys(b);
+    if (keys.length === 0 || keys.some((k) => k !== "scope" && k !== "excluded")) return err(400, "invalid_body");
+    let next: RepoListItem = { ...repo };
+    if ("scope" in b) {
+      if (b["scope"] === null) next = { ...next, scope: this.repos.defaultScope, scopeSource: "default" };
+      else if (typeof b["scope"] === "string" && SCOPES.has(b["scope"])) next = { ...next, scope: b["scope"] as RepoListItem["scope"], scopeSource: "override" };
+      else return err(400, "invalid_body");
+    }
+    if ("excluded" in b) {
+      if (typeof b["excluded"] !== "boolean") return err(400, "invalid_body");
+      next = { ...next, excluded: b["excluded"] };
+    }
+    this.repos = { ...this.repos, repos: this.repos.repos.map((r) => (r.id === id ? next : r)) };
+    return { json: next };
+  }
+
+  private repoSettings(body: unknown): MockReply {
+    const b = (body ?? {}) as Record<string, unknown>;
+    let next = { ...this.repos };
+    if ("defaultScope" in b) {
+      if (typeof b["defaultScope"] !== "string" || !SCOPES.has(b["defaultScope"])) return err(400, "invalid_body");
+      const scope = b["defaultScope"] as ReposResponse["defaultScope"];
+      next = { ...next, defaultScope: scope, repos: next.repos.map((r) => (r.scopeSource === "default" ? { ...r, scope } : r)) };
+    }
+    if ("exclusionMode" in b) {
+      if (b["exclusionMode"] !== "sha_set" && b["exclusionMode"] !== "this_copy_only") return err(400, "invalid_body");
+      next = { ...next, exclusionMode: b["exclusionMode"] };
+    }
+    this.repos = next;
+    return { json: next };
+  }
+
+  private createGroup(body: unknown): MockReply {
+    const b = (body ?? {}) as Record<string, unknown>;
+    const ids = Array.isArray(b["repositoryIds"]) ? (b["repositoryIds"] as unknown[]).filter((x): x is string => typeof x === "string") : [];
+    if (typeof b["name"] !== "string" || b["name"].trim() === "" || typeof b["kind"] !== "string" || !GROUP_KINDS.has(b["kind"])) return err(400, "invalid_body");
+    // Like the server: ids are deduplicated, fewer than two distinct ones is a malformed body, and a repository can
+    // be in only one group of each non-custom kind.
+    if (ids.length < 2) return err(400, "invalid_body");
+    if (ids.some((id) => !this.repos.repos.some((r) => r.id === id))) return err(404, "repository_not_found");
+    if (new Set(ids).size < 2) return err(400, "invalid_body");
+    if (b["kind"] !== "custom" && this.repos.groups.some((g) => g.kind === b["kind"] && g.repositoryIds.some((id) => ids.includes(id)))) {
+      return err(409, "group_conflict");
+    }
+    const group: RepoGroup = { id: `group-new-${++this.groupSeq}`, name: b["name"].trim(), kind: b["kind"] as RepoGroup["kind"], repositoryIds: [...new Set(ids)] };
+    this.repos = {
+      ...this.repos,
+      groups: [...this.repos.groups, group],
+      repos: this.repos.repos.map((r) => (group.repositoryIds.includes(r.id) ? { ...r, groupIds: [...r.groupIds, group.id] } : r)),
+    };
+    return { status: 201, json: group };
   }
 
   private connectToken(body: unknown): MockReply {

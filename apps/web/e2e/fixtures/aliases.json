@@ -6,7 +6,8 @@
       "value": "octocat@example.com",
       "status": "suggested",
       "source": "provider_email_api",
-      "connectionId": "conn-active"
+      "connectionId": "conn-active",
+      "evidenceCount": 318
     },
     {
       "id": "alias-2",
@@ -14,7 +15,8 @@
       "value": "octocat@users.noreply.example.com",
       "status": "suggested",
       "source": "observed_in_commits",
-      "connectionId": "conn-active"
+      "connectionId": "conn-active",
+      "evidenceCount": 42
     },
     {
       "id": "alias-3",
@@ -22,7 +24,8 @@
       "value": "Octo Cat",
       "status": "suggested",
       "source": "observed_in_commits",
-      "connectionId": "conn-active"
+      "connectionId": "conn-active",
+      "evidenceCount": 0
     },
     {
       "id": "alias-4",
@@ -30,7 +33,8 @@
       "value": "hubot-example",
       "status": "confirmed",
       "source": "connected_account",
-      "connectionId": "conn-idle"
+      "connectionId": "conn-idle",
+      "evidenceCount": 0
     }
   ]
 }

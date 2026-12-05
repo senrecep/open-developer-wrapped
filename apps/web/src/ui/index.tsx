@@ -2,6 +2,7 @@ import type { FormEvent, InputHTMLAttributes, ReactNode } from "react";
 import { useId } from "react";
 import "./tokens.css";
 import "./ui.css";
+import "./dashboard.css";
 
 export function Card({ children }: { children: ReactNode }) {
   return <section className="card stack">{children}</section>;

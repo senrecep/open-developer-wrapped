@@ -253,6 +253,8 @@ const ISSUE_LABELS: Record<string, string> = {
   access_lost: "Repository no longer accessible; data kept",
   contributed_repository_unavailable: "A repository you contributed to could not be read (no access or deleted)",
   contributed_listing_failed: "Repositories you contributed to outside your memberships could not be listed",
+  reviewed_listing_failed: "Pull requests you reviewed could not be listed; reviews given may be incomplete",
+  reviewed_pr_repository_not_tracked: "Some pull requests you reviewed are in repositories this connection does not track",
   auth_expired: "Connection expired; reconnect",
   needs_reauth: "Connection expired; reconnect",
   rate_limited: "Paused by the code host's rate limit",
@@ -346,4 +348,57 @@ const ALIAS_SOURCES: Record<string, string> = {
 
 export function aliasSourceLabel(source: string): string {
   return lookup(ALIAS_SOURCES, source) ?? humanize(source);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dashboard availability (P3): why a number is missing. Unknown codes are humanized, never shown raw.
+// ---------------------------------------------------------------------------------------------------------------
+
+const UNAVAILABLE_REASONS: Record<string, string> = {
+  provider_does_not_support: "The code host does not provide this data.",
+  instance_version_too_old: "The self-managed instance is too old to provide this data.",
+  insufficient_permission: "The connection lacks the permission needed to read this data.",
+  auth_type_limitation: "This sign-in method cannot read this data.",
+  access_lost: "Access to some repositories was lost after they were collected.",
+  retention_expired: "The code host no longer keeps this data.",
+  identity_unresolved: "No confirmed email links this data to you yet.",
+  provider_error: "The code host kept failing to return this data.",
+};
+
+export function unavailableReasonLabel(reason: string): string {
+  return lookup(UNAVAILABLE_REASONS, reason) ?? `${humanize(reason)}.`;
+}
+
+const NOT_COLLECTED_REASONS: Record<string, string> = {
+  disabled_by_user: "Collection is turned off for this connection.",
+  not_synced_yet: "Not synced yet.",
+  expensive_opt_in: "Needs an opt-in because collecting it takes many requests.",
+  out_of_range: "Outside the synced period.",
+};
+
+export function notCollectedReasonLabel(reason: string): string {
+  return lookup(NOT_COLLECTED_REASONS, reason) ?? `${humanize(reason)}.`;
+}
+
+/** "GitHub", "GitHub and GitLab", "GitHub, GitLab and Bitbucket"; "this code host" when the list is empty. */
+export function providerListLabel(ids: readonly string[], displayNames?: ReadonlyMap<string, string>): string {
+  const names = [...new Set(ids.map((id) => providerLabel(id, displayNames?.get(id))))];
+  if (names.length === 0) return "this code host";
+  if (names.length === 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`;
+}
+
+const REVIEW_STATES: Record<string, string> = {
+  approved: "Approved",
+  APPROVED: "Approved",
+  changes_requested: "Changes requested",
+  CHANGES_REQUESTED: "Changes requested",
+  commented: "Commented",
+  COMMENTED: "Commented",
+  dismissed: "Dismissed",
+  DISMISSED: "Dismissed",
+};
+
+export function reviewStateLabel(state: string): string {
+  return lookup(REVIEW_STATES, state) ?? humanize(state.toLowerCase());
 }

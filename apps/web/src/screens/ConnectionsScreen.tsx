@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useSearchParams } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 import { api, errorCodeMessage, errorMessage, type ConnectionView, type DisconnectResponse, type Me } from "../api-client";
 import { manualRevokeHelp, providerLabel } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
@@ -7,7 +7,6 @@ import { NoticeList, useNotices, type PushNotice } from "../components/Notices";
 import { useAsync } from "../components/useAsync";
 import { ACTIVE_POLL_MS, IDLE_POLL_MS, usePolled } from "../components/usePolled";
 import { AddConnectionPanel } from "../connections/AddConnectionPanel";
-import { AliasesPanel } from "../connections/AliasesPanel";
 import { ConnectionCard } from "../connections/ConnectionCard";
 import { DisconnectDialog } from "../connections/DisconnectDialog";
 import { ErrorText } from "../ui";
@@ -120,7 +119,13 @@ function Connections({ me }: { me: Me }) {
       </section>
 
       <AddConnectionPanel providers={providers} onConnected={connected} />
-      <AliasesPanel connections={list} providerNames={providerNames} />
+      <section className="card stack" aria-labelledby="identity-link">
+        <h2 id="identity-link">Your identity</h2>
+        <p className="muted">
+          Commits count as yours only when their author matches a confirmed alias. Review the emails and names suggested from these connections.
+        </p>
+        <p><Link className="btn secondary" to="/identity">Review aliases</Link></p>
+      </section>
 
       {disconnecting && (
         <DisconnectDialog
