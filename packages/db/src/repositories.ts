@@ -147,6 +147,14 @@ export const SETTING_KEYS = {
   timezone: 'app.timezone',
   /** `SensitiveFieldSettings` JSON (§11.4); absent keys fall back to the domain defaults. */
   sensitiveFields: 'privacy.sensitive_fields',
+  /** Analytics commit scope applied to repositories without an override: 'all_branches' | 'default_branch'. */
+  defaultScope: 'analytics.default_scope',
+  /** JSON `Record<repositoryId, RepoScope>`: per-repository scope overrides. */
+  repoScopeOverrides: 'analytics.repo_scope_overrides',
+  /** 'sha_set' | 'this_copy_only' (§10.1 rule 4). */
+  exclusionMode: 'analytics.exclusion_mode',
+  /** 'upstream' | 'both' (§10.1 rule 5). */
+  forkCredit: 'analytics.fork_credit',
 } as const;
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };

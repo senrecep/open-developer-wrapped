@@ -1,20 +1,25 @@
 // prs and pr.details: the viewer's pull requests, then per pull request its commits, reviews and review comments
-// (§12.4 "PRs and reviews"). Titles follow the prTitle setting (§11.4); bodies are never requested.
+// (§12.4 "PRs and reviews"). The prs job also walks pull requests opened by others that the viewer reviewed (review
+// contributions, §3.9), when the adapter lists them; for those only the viewer's own reviews and review comments are
+// kept, and no commit list is read. Titles follow the prTitle setting (§11.4); bodies are never requested.
 import { createHash } from 'node:crypto';
 import { normalizeEmail, toSensitiveText, type Availability, type InstantUtc } from '@odw/domain';
-import type {
-  Cursor,
-  PullRequestDTO,
-  PullRequestQuery,
-  PullRequestRef,
-  ReviewCommentDTO,
-  ReviewDTO,
+import {
+  isProviderFailure,
+  isRetryableProviderError,
+  type Cursor,
+  type PullRequestDTO,
+  type PullRequestQuery,
+  type PullRequestRef,
+  type ReviewCommentDTO,
+  type ReviewDTO,
 } from '@odw/provider-sdk';
 import {
   developerTimeZone,
   getCheckpoint,
   id,
   recordIssue,
+  resolveIssues,
   sensitiveSettings,
   upsertCheckpoint,
 } from '../store.js';
@@ -25,6 +30,8 @@ import type { HandlerContext, HandlerResult } from './context.js';
 export const PR_OVERLAP_MS = 7 * MS_PER_DAY;
 
 const STREAM = 'prs';
+/** Checkpoint and source stream of pull requests found through the viewer's review contributions. */
+const REVIEWED_STREAM = 'reviewed_prs';
 
 function statusOf(a: Availability<unknown>): [string, string | null] {
   if (a.status === 'unavailable') return ['unavailable', a.reason];
@@ -40,7 +47,11 @@ function hashKey(parts: readonly unknown[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRequestDTO): string {
+/**
+ * Upserts a pull request row. `stream` is the walk that found it; a row the viewer's own walk ('prs') stored keeps that
+ * source when the reviewed walk sees it again, so pr.details keeps reading it in full.
+ */
+function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRequestDTO, stream: string = STREAM): string {
   const { store, conn } = ctx;
   const [mergedS, mergedR] = statusOf(pr.mergedAt);
   const merged = value(pr.mergedAt);
@@ -95,7 +106,9 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
        merged_at = excluded.merged_at, merged_at_method = excluded.merged_at_method, title_mode = excluded.title_mode,
        title_text = excluded.title_text, lines_status = excluded.lines_status, lines_reason = excluded.lines_reason,
        additions = excluded.additions, deletions = excluded.deletions, files_status = excluded.files_status,
-       files_reason = excluded.files_reason, changed_files = excluded.changed_files, source_json = excluded.source_json,
+       files_reason = excluded.files_reason, changed_files = excluded.changed_files,
+       source_json = CASE WHEN json_extract(pull_request.source_json, '$.stream') = '${STREAM}' THEN pull_request.source_json
+         ELSE excluded.source_json END,
        fetched_at = excluded.fetched_at`,
     id(ctx.nowMs()),
     conn.id,
@@ -131,7 +144,7 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
     filesS,
     filesR,
     value(pr.stats.changedFiles),
-    JSON.stringify({ stream: STREAM }),
+    JSON.stringify({ stream }),
     ctx.now(),
   );
   return (
@@ -224,12 +237,122 @@ export async function pullRequests(ctx: HandlerContext): Promise<HandlerResult> 
     },
     ctx.now(),
   );
+  const reviewed = await reviewedPullRequests(ctx);
+  return result === 'partial' || reviewed === 'partial' ? 'partial' : 'succeeded';
+}
+
+/** Resume state of the reviewed walk: the range end it started with and the provider cursor. */
+interface ReviewedResume {
+  to: InstantUtc;
+  next: string;
+}
+
+function parseResume(raw: string | null): ReviewedResume | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw) as Partial<ReviewedResume>;
+    return typeof v.to === 'string' && typeof v.next === 'string' ? { to: v.to, next: v.next } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pull requests opened by others that the viewer reviewed (§3.9 reviews given, §12.4): the first walk covers
+ * [rangeStart, now], later walks [high watermark − overlap, now]. They are stored like the viewer's pull requests
+ * (metadata only) and get a pr.details job, which keeps only the viewer's own reviews and comments on them. Pull
+ * requests in repositories this connection does not track are counted, not stored. No-op when the adapter cannot
+ * list review contributions.
+ */
+async function reviewedPullRequests(ctx: HandlerContext): Promise<HandlerResult> {
+  const { store, conn, adapter } = ctx;
+  if (adapter.listReviewedPullRequests === undefined) return 'succeeded';
+  const list = adapter.listReviewedPullRequests.bind(adapter);
+  const key = { connectionId: conn.id, repositoryId: null, stream: REVIEWED_STREAM };
+  const cp = getCheckpoint(store, conn.id, null, REVIEWED_STREAM);
+  const rangeStart: InstantUtc =
+    (cp?.rangeStart as InstantUtc | undefined) ?? initialRangeStart(ctx.clockNow(), developerTimeZone(store, conn.developerId));
+  const watermark = cp?.highWatermark ?? null;
+  const from: InstantUtc = watermark !== null ? addMs(watermark, -PR_OVERLAP_MS) : rangeStart;
+  const queryHash = hashKey([REVIEWED_STREAM, from]);
+  const resume = cp !== undefined && cp.status === 'in_progress' && cp.queryHash === queryHash ? parseResume(cp.cursor) : null;
+  const to: InstantUtc = resume?.to ?? (ctx.now() as InstantUtc);
+  upsertCheckpoint(store, key, { queryHash, rangeStart, status: 'in_progress', ...(resume === null ? { cursor: null } : {}) }, ctx.now());
+  let untracked = 0;
+  let result: HandlerResult = 'succeeded';
+  const details: string[] = [];
+  const q = { from, to, ...(resume !== null ? { cursor: resume.next as Cursor } : {}) };
+  let failed = false;
+  try {
+    for await (const page of list(q, ctx.signal)) {
+      store.tx(() => {
+        for (const pr of page.items) {
+          // The viewer's own pull requests belong to the prs walk above.
+          if (pr.author.externalUserId !== undefined && pr.author.externalUserId === conn.externalAccountId) continue;
+          const repo = store.get<{ id: string; excluded: number }>(
+            `SELECT id, excluded_by_user AS excluded FROM repository WHERE connection_id = ? AND external_repository_id = ?
+               AND access_state = 'accessible'`,
+            conn.id,
+            pr.repo.externalRepositoryId,
+          );
+          if (repo === undefined) {
+            untracked += 1;
+            continue;
+          }
+          if (repo.excluded === 1) continue;
+          details.push(upsertPullRequest(ctx, repo.id, pr, REVIEWED_STREAM));
+        }
+        upsertCheckpoint(
+          store,
+          key,
+          { cursor: page.next === undefined ? null : JSON.stringify({ to, next: page.next } satisfies ReviewedResume) },
+          ctx.now(),
+        );
+      });
+      if (page.partial !== undefined) {
+        result = 'partial';
+        recordIssue(store, { ...key, runId: ctx.runId, code: 'partial_listing', detail: { reason: page.partial.reason } }, ctx.now());
+      }
+      for (const prId of details.splice(0)) ctx.enqueue({ type: 'pr.details', payload: { pullRequestId: prId } });
+    }
+  } catch (e) {
+    // The listing failing for a lasting reason (a refused query, a malformed answer) costs only the reviews given;
+    // abort, auth and retryable failures still end the job so the engine handles them. The watermark stays put.
+    if (!isProviderFailure(e) || e.error.kind === 'AuthExpired' || isRetryableProviderError(e.error)) throw e;
+    failed = true;
+    result = 'partial';
+    recordIssue(store, { ...key, runId: ctx.runId, code: 'reviewed_listing_failed', detail: { kind: e.error.kind } }, ctx.now());
+  }
+  if (untracked > 0) {
+    recordIssue(
+      store,
+      { ...key, runId: ctx.runId, code: 'reviewed_pr_repository_not_tracked', detail: { count: untracked } },
+      ctx.now(),
+    );
+  } else {
+    resolveIssues(store, { ...key, codes: ['reviewed_pr_repository_not_tracked'] }, ctx.now());
+  }
+  if (result === 'succeeded') resolveIssues(store, { ...key, codes: ['partial_listing', 'reviewed_listing_failed'] }, ctx.now());
+  upsertCheckpoint(
+    store,
+    key,
+    {
+      cursor: null,
+      status: result === 'partial' ? 'partial' : 'idle',
+      lastCompletedAt: ctx.now(),
+      // A failed listing keeps the previous watermark (or none), so the next run reads the same range again.
+      ...(failed ? {} : { highWatermark: to }),
+    },
+    ctx.now(),
+  );
   return result;
 }
 
 interface PrRow {
   id: string;
   number: number;
+  /** Source walk of the row: 'prs' (the viewer's own pull request) or 'reviewed_prs'. */
+  stream: string | null;
   external_id: string;
   canonical_pull_request_id: string;
   repo_ext: string;
@@ -348,8 +471,8 @@ async function collect<T>(
 export async function pullRequestDetails(ctx: HandlerContext, payload: { pullRequestId: string }): Promise<HandlerResult> {
   const { store, conn, adapter, signal } = ctx;
   const pr = store.get<PrRow>(
-    `SELECT p.id, p.number, p.external_id, p.canonical_pull_request_id, r.external_repository_id AS repo_ext, r.full_name,
-       r.default_branch FROM pull_request p JOIN repository r ON r.id = p.repository_id
+    `SELECT p.id, p.number, json_extract(p.source_json, '$.stream') AS stream, p.external_id, p.canonical_pull_request_id,
+       r.external_repository_id AS repo_ext, r.full_name, r.default_branch FROM pull_request p JOIN repository r ON r.id = p.repository_id
      WHERE p.id = ? AND p.connection_id = ? AND r.access_state = 'accessible' AND r.excluded_by_user = 0`,
     payload.pullRequestId,
     conn.id,
@@ -365,9 +488,19 @@ export async function pullRequestDetails(ctx: HandlerContext, payload: { pullReq
     externalPullRequestId: pr.external_id,
   };
   const partials: string[] = [];
-  const shas = adapter.listPullRequestCommits ? await collect(adapter.listPullRequestCommits(ref, {}, signal)) : null;
+  // A pull request someone else opened, found through the viewer's review contributions: no commit list, and only the
+  // viewer's own reviews and review comments are kept (third parties' activity is not collected).
+  const reviewedOnly = pr.stream === REVIEWED_STREAM;
+  const mine = (who: { externalUserId?: string | undefined }): boolean =>
+    who.externalUserId !== undefined && who.externalUserId === conn.externalAccountId;
+  const shas =
+    adapter.listPullRequestCommits && !reviewedOnly ? await collect(adapter.listPullRequestCommits(ref, {}, signal)) : null;
   const reviews = adapter.listReviews ? await collect(adapter.listReviews(ref, signal)) : null;
   const comments = adapter.listReviewComments ? await collect(adapter.listReviewComments(ref, signal)) : null;
+  if (reviewedOnly) {
+    if (reviews !== null) reviews.items = reviews.items.filter((r) => mine(r.reviewer));
+    if (comments !== null) comments.items = comments.items.filter((c) => mine(c.author));
+  }
   store.tx(() => {
     if (shas !== null) {
       if (shas.partial !== null) partials.push(`commits:${shas.partial}`);

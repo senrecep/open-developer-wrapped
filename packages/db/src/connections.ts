@@ -8,6 +8,7 @@ import {
   type ProviderId,
 } from '@odw/domain';
 import { and, asc, eq, inArray, isNull, notExists, notInArray, sql } from 'drizzle-orm';
+import { analyticsSettings } from './analytics-settings.js';
 import type { DbExecutor, OdwDatabase } from './database.js';
 import { newId } from './ids.js';
 import { SETTING_KEYS, settings } from './repositories.js';
@@ -33,6 +34,7 @@ import {
   rateBucketState,
   repoSeenSha,
   repository,
+  repositoryGroup,
   repositoryGroupMember,
   review,
   reviewComment,
@@ -326,6 +328,25 @@ export class AliasNotFoundError extends Error {
   }
 }
 
+/** Thrown by `aliasesRepo.addManualEmail` when an email alias with the same normalized address exists (any status). */
+export class DuplicateAliasError extends Error {
+  override readonly name = 'DuplicateAliasError';
+  constructor() {
+    super('an identity alias with this email already exists');
+  }
+}
+
+function toAliasRow(r: typeof identityAlias.$inferSelect): AliasRow {
+  return {
+    id: r.id,
+    kind: r.kind,
+    value: (r.kind === 'email' ? r.emailNorm : r.kind === 'git_name' ? r.gitName : (r.username ?? r.externalUserId)) ?? '',
+    status: r.status as AliasStatus,
+    source: r.source,
+    connectionId: r.connectionId === null ? null : asConnectionId(r.connectionId),
+  };
+}
+
 export const aliasesRepo = {
   list(db: DbExecutor): AliasRow[] {
     return db
@@ -333,14 +354,87 @@ export const aliasesRepo = {
       .from(identityAlias)
       .orderBy(asc(identityAlias.createdAt), asc(identityAlias.id))
       .all()
-      .map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        value: (r.kind === 'email' ? r.emailNorm : r.kind === 'git_name' ? r.gitName : (r.username ?? r.externalUserId)) ?? '',
-        status: r.status as AliasStatus,
-        source: r.source,
-        connectionId: r.connectionId === null ? null : asConnectionId(r.connectionId),
-      }));
+      .map(toAliasRow);
+  },
+
+  get(db: DbExecutor, id: string): AliasRow | undefined {
+    const row = db.select().from(identityAlias).where(eq(identityAlias.id, id)).get();
+    return row === undefined ? undefined : toAliasRow(row);
+  },
+
+  /**
+   * Adds a confirmed, manually entered email alias for the primary developer (§10.4 "never suggested" path).
+   * `emailNorm` must already be normalized by the caller. Throws `DuplicateAliasError` when an email alias with the
+   * same address exists in any status: a suggested or rejected one is confirmed through `setStatus` instead.
+   */
+  addManualEmail(db: DbExecutor, emailNorm: string, now: InstantUtc = new Date().toISOString() as InstantUtc): AliasRow {
+    if (emailNorm.length === 0) throw new TypeError('emailNorm must not be empty');
+    return db.transaction((tx) => {
+      const developerId = developersRepo.ensurePrimary(tx);
+      const existing = tx
+        .select({ id: identityAlias.id })
+        .from(identityAlias)
+        .where(
+          and(eq(identityAlias.developerId, developerId), eq(identityAlias.kind, 'email'), eq(identityAlias.emailNorm, emailNorm)),
+        )
+        .get();
+      if (existing) throw new DuplicateAliasError();
+      const row = tx
+        .insert(identityAlias)
+        .values({
+          id: newId(),
+          developerId,
+          kind: 'email',
+          emailNorm,
+          status: 'confirmed',
+          source: 'manual',
+          confirmedAt: now,
+          createdAt: now,
+          updatedAt: now,
+          connectionId: null,
+        })
+        .returning()
+        .get();
+      return toAliasRow(row);
+    });
+  },
+
+  /**
+   * Evidence per alias id: the number of distinct SHAs among stored commit observations and walked `repo_seen_sha`
+   * rows whose git author matches the alias. Email aliases match `author_email_norm`; provider accounts match the
+   * author user id on a connection of the same provider and instance; git names match the observed author name
+   * (shown for review only, never used for attribution).
+   */
+  evidenceCounts(db: DbExecutor): Map<string, number> {
+    const rows = db.all<{ id: string; n: number }>(sql`
+      SELECT a.id AS id,
+        CASE a.kind
+          WHEN 'email' THEN (
+            SELECT COUNT(*) FROM (
+              SELECT co.sha FROM commit_observation co WHERE co.author_email_norm = a.email_norm
+              UNION
+              SELECT rs.sha FROM repo_seen_sha rs WHERE rs.author_email_norm = a.email_norm
+            )
+          )
+          WHEN 'provider_account' THEN (
+            SELECT COUNT(*) FROM (
+              SELECT co.sha FROM commit_observation co
+                JOIN provider_connection pc ON pc.id = co.connection_id
+                WHERE co.author_user_id = a.external_user_id
+                  AND pc.provider = a.provider AND pc.instance_base_url = a.instance_base_url
+              UNION
+              SELECT rs.sha FROM repo_seen_sha rs
+                JOIN repository r ON r.id = rs.repository_id
+                JOIN provider_connection pc ON pc.id = r.connection_id
+                WHERE rs.author_user_id = a.external_user_id
+                  AND pc.provider = a.provider AND pc.instance_base_url = a.instance_base_url
+            )
+          )
+          ELSE (SELECT COUNT(DISTINCT co.sha) FROM commit_observation co WHERE co.author_name = a.git_name)
+        END AS n
+      FROM identity_alias a
+    `);
+    return new Map(rows.map((r) => [r.id, Number(r.n)]));
   },
 
   setStatus(db: DbExecutor, id: string, s: 'confirmed' | 'rejected'): void {
@@ -477,6 +571,12 @@ export function disconnectConnection(db: OdwDatabase, id: ConnectionId, mode: Di
   return { deletedRows };
 }
 
+/**
+ * `pull_request.source_json.stream` of a pull request someone else opened, found through the connection's review
+ * contributions; the sync stores only that connection's own reviews and comments on it.
+ */
+const REVIEWED_PR_STREAM = 'reviewed_prs';
+
 function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$inferSelect, now: string): number {
   const id = conn.id;
   let n = 0;
@@ -494,12 +594,22 @@ function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$i
     .map((r) => r.id);
 
   // Pull requests and their children. Reviews and review comments hang off the canonical pull request; the ones this
-  // connection produced are deleted unless another connection still lists the same pull request, in which case the
-  // surviving connection becomes their provenance.
+  // connection produced are deleted, except the rows another connection that still lists the same pull request would
+  // collect itself, which that connection takes over as provenance:
+  // - a survivor that found the pull request through its own walk (any stream but 'reviewed_prs') stores every
+  //   reviewer's activity, so it takes all of them;
+  // - a survivor that found it only through its review contributions ('reviewed_prs') stores just its own account's
+  //   reviews and comments (third parties' activity is not collected), so it takes only those, and the rest go.
   if (prIds.length > 0) n += tx.delete(prCommit).where(inArray(prCommit.pullRequestId, prIds)).run().changes;
-  const sharedCanonicalPrs = tx
-    .select({ canonicalId: pullRequest.canonicalPullRequestId, connectionId: sql<string>`min(${pullRequest.connectionId})` })
+  const survivors = tx
+    .select({
+      canonicalId: pullRequest.canonicalPullRequestId,
+      connectionId: pullRequest.connectionId,
+      stream: sql<string | null>`json_extract(${pullRequest.sourceJson}, '$.stream')`,
+      accountId: providerConnection.externalAccountId,
+    })
     .from(pullRequest)
+    .innerJoin(providerConnection, eq(providerConnection.id, pullRequest.connectionId))
     .where(
       and(
         sql`${pullRequest.connectionId} <> ${id}`,
@@ -509,17 +619,49 @@ function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$i
         ),
       ),
     )
-    .groupBy(pullRequest.canonicalPullRequestId)
+    .orderBy(asc(pullRequest.canonicalPullRequestId), asc(pullRequest.connectionId))
     .all();
-  for (const s of sharedCanonicalPrs) {
-    tx.update(review)
-      .set({ connectionId: s.connectionId })
-      .where(and(eq(review.canonicalPullRequestId, s.canonicalId), eq(review.connectionId, id)))
-      .run();
-    tx.update(reviewComment)
-      .set({ connectionId: s.connectionId })
-      .where(and(eq(reviewComment.canonicalPullRequestId, s.canonicalId), eq(reviewComment.connectionId, id)))
-      .run();
+  const byCanonical = new Map<string, typeof survivors>();
+  for (const s of survivors) {
+    const list = byCanonical.get(s.canonicalId) ?? [];
+    list.push(s);
+    byCanonical.set(s.canonicalId, list);
+  }
+  for (const [canonicalId, list] of byCanonical) {
+    const full = list.find((s) => s.stream !== REVIEWED_PR_STREAM);
+    if (full !== undefined) {
+      tx.update(review)
+        .set({ connectionId: full.connectionId })
+        .where(and(eq(review.canonicalPullRequestId, canonicalId), eq(review.connectionId, id)))
+        .run();
+      tx.update(reviewComment)
+        .set({ connectionId: full.connectionId })
+        .where(and(eq(reviewComment.canonicalPullRequestId, canonicalId), eq(reviewComment.connectionId, id)))
+        .run();
+      continue;
+    }
+    for (const s of list) {
+      tx.update(review)
+        .set({ connectionId: s.connectionId })
+        .where(
+          and(
+            eq(review.canonicalPullRequestId, canonicalId),
+            eq(review.connectionId, id),
+            eq(review.reviewerUserId, s.accountId),
+          ),
+        )
+        .run();
+      tx.update(reviewComment)
+        .set({ connectionId: s.connectionId })
+        .where(
+          and(
+            eq(reviewComment.canonicalPullRequestId, canonicalId),
+            eq(reviewComment.connectionId, id),
+            eq(reviewComment.authorUserId, s.accountId),
+          ),
+        )
+        .run();
+    }
   }
   n += tx.delete(review).where(eq(review.connectionId, id)).run().changes;
   n += tx.delete(reviewComment).where(eq(reviewComment.connectionId, id)).run().changes;
@@ -555,6 +697,25 @@ function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$i
     n += tx.delete(identityAlias).where(eq(identityAlias.connectionId, id)).run().changes;
   }
 
+  // Groups that list one of this connection's repositories. After the canonical sweep below, the ones left without a
+  // member are this deletion's doing and go too; groups that were already empty, or keep a member, stay.
+  const touchedGroupIds =
+    repoIds.length === 0
+      ? []
+      : tx
+          .selectDistinct({ id: repositoryGroupMember.groupId })
+          .from(repositoryGroupMember)
+          .where(
+            inArray(
+              repositoryGroupMember.canonicalRepositoryId,
+              tx.select({ c: repository.canonicalRepositoryId }).from(repository).where(eq(repository.connectionId, id)),
+            ),
+          )
+          .all()
+          .map((g) => g.id);
+  // Scope overrides are keyed by this connection's repository ids, which never come back.
+  analyticsSettings.dropRepoScopeOverrides(tx, repoIds);
+
   n += tx.delete(repository).where(eq(repository.connectionId, id)).run().changes;
   n += tx.delete(owner).where(eq(owner.connectionId, id)).run().changes;
   n += tx.delete(providerConnection).where(eq(providerConnection.id, id)).run().changes;
@@ -569,6 +730,17 @@ function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$i
     .run().changes;
 
   n += garbageCollectCanonical(tx);
+  if (touchedGroupIds.length > 0) {
+    n += tx
+      .delete(repositoryGroup)
+      .where(
+        and(
+          inArray(repositoryGroup.id, touchedGroupIds),
+          notExists(tx.select({ x: repositoryGroupMember.groupId }).from(repositoryGroupMember).where(eq(repositoryGroupMember.groupId, repositoryGroup.id))),
+        ),
+      )
+      .run().changes;
+  }
   return n;
 }
 

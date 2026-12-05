@@ -77,6 +77,8 @@ export interface CapabilitySemantics {
   calendarLabel?: string;
   calendarCaveat?: string;
   dateCaveat?: string;
+  /** The adapter honours `CommitQuery.exclude` (per-branch walks exclude the default branch, §12.4 step 3). */
+  branchExclude?: boolean;
 }
 
 export interface ResolvedCapabilities {

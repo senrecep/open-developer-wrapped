@@ -8,194 +8,32 @@
 // exactly against the default branch's own window computed from the world model (§12.4 step 5): rows below a boundary
 // that one database happens to store (an earlier, deeper walk, K12, or a page fetched past a boundary) do not change
 // it. The two examples at the end pin both shapes.
-import type { BranchDTO, CommitDTO } from '@odw/provider-sdk';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { BASE_URL, createHarness, PROVIDER, repo, sha, type Harness } from '../test-support/harness.js';
-import { addMs, initialRangeStart, MS_PER_DAY } from '../time.js';
-
-const K = 3;
-const TZ = 'Pacific/Kiritimati'; // UTC+14: local and UTC calendar days differ for half of each day
-const MAIN = 'main';
-/** Author kinds: the provider account, a confirmed email, a suggested (viewer API) email, someone else. */
-const AUTHORS = [
-  { externalUserId: 'ext-k1', username: 'octocat' },
-  { email: 'Dev@Example.test' },
-  { email: 'octo@example.test' },
-  { externalUserId: 'stranger-1', username: 'hubot', email: 'someone@example.test' },
-] as const;
-
-interface Node {
-  parents: number[];
-  old: boolean;
-  author: number;
-}
-
-interface World {
-  nodes: Map<number, Node>;
-  branches: Map<string, number>;
-  next: number;
-  branchSeq: number;
-}
-
-type Op =
-  | { t: 'add'; b: number; olds: boolean[]; authors: number[] }
-  | { t: 'create'; from: number; depth: number }
-  | { t: 'delete'; b: number }
-  | { t: 'force'; b: number; depth: number; olds: boolean[]; authors: number[] }
-  | { t: 'merge'; b: number; old: boolean }
-  | { t: 'sync'; kill: { page: number; cursorLoss: boolean } | null; order: number; partial: boolean };
-
-const commitsArb = fc.array(fc.tuple(fc.boolean(), fc.nat(AUTHORS.length - 1)), { minLength: 1, maxLength: 6 });
-const opArb: fc.Arbitrary<Op> = fc.oneof(
-  { weight: 4, arbitrary: fc.record({ b: fc.nat(), c: commitsArb }).map(({ b, c }) => ({ t: 'add' as const, b, olds: c.map((x) => x[0]), authors: c.map((x) => x[1]) })) },
-  { weight: 2, arbitrary: fc.record({ from: fc.nat(), depth: fc.nat(8) }).map((r) => ({ t: 'create' as const, ...r })) },
-  { weight: 1, arbitrary: fc.record({ b: fc.nat() }).map((r) => ({ t: 'delete' as const, ...r })) },
-  {
-    weight: 2,
-    arbitrary: fc
-      .record({ b: fc.nat(), depth: fc.integer({ min: 1, max: 6 }), c: commitsArb })
-      .map(({ b, depth, c }) => ({ t: 'force' as const, b, depth, olds: c.map((x) => x[0]), authors: c.map((x) => x[1]) })),
-  },
-  { weight: 2, arbitrary: fc.record({ b: fc.nat(), old: fc.boolean() }).map((r) => ({ t: 'merge' as const, ...r })) },
-  {
-    weight: 3,
-    arbitrary: fc
-      .record({
-        kill: fc.option(fc.record({ page: fc.nat(12), cursorLoss: fc.boolean() }), { nil: null }),
-        order: fc.nat(),
-        // The branch listing breaks off after its first branch: the run stays incomplete (§12.4 step 5).
-        partial: fc.boolean(),
-      })
-      .map((r) => ({ t: 'sync' as const, ...r })),
-  },
-);
-
-function names(w: World): string[] {
-  return [...w.branches.keys()].sort();
-}
-
-function firstParentAncestor(w: World, tip: number, depth: number): number {
-  let cur = tip;
-  for (let i = 0; i < depth; i++) {
-    const p = w.nodes.get(cur)?.parents[0];
-    if (p === undefined) break;
-    cur = p;
-  }
-  return cur;
-}
-
-function append(w: World, base: number | null, olds: boolean[], authors: number[]): number {
-  let tip = base;
-  olds.forEach((old, i) => {
-    const n = w.next++;
-    w.nodes.set(n, { parents: tip === null ? [] : [tip], old, author: authors[i] ?? 0 });
-    tip = n;
-  });
-  return tip as number;
-}
-
-function apply(w: World, op: Exclude<Op, { t: 'sync' }>): void {
-  const all = names(w);
-  const pick = (i: number) => all[i % all.length] as string;
-  switch (op.t) {
-    case 'add': {
-      const b = pick(op.b);
-      w.branches.set(b, append(w, w.branches.get(b) as number, op.olds, op.authors));
-      return;
-    }
-    case 'create': {
-      if (w.branches.size >= 5) return;
-      w.branches.set(`b${w.branchSeq++}`, firstParentAncestor(w, w.branches.get(pick(op.from)) as number, op.depth));
-      return;
-    }
-    case 'delete': {
-      const b = pick(op.b);
-      if (b !== MAIN) w.branches.delete(b);
-      return;
-    }
-    case 'force': {
-      // A rebase or force-push: the branch restarts below its tip, the old commits become unreachable from it.
-      const b = pick(op.b);
-      const base = firstParentAncestor(w, w.branches.get(b) as number, op.depth);
-      w.branches.set(b, append(w, base, op.olds, op.authors));
-      return;
-    }
-    case 'merge': {
-      const b = pick(op.b);
-      if (b === MAIN) return;
-      const n = w.next++;
-      w.nodes.set(n, { parents: [w.branches.get(MAIN) as number, w.branches.get(b) as number], old: op.old, author: 0 });
-      w.branches.set(MAIN, n);
-      return;
-    }
-  }
-}
-
-/** The SHAs reachable from `tips` in the world itself, the ground truth for reachability. */
-function ancestors(w: World, tips: number[]): Set<string> {
-  const seen = new Set<number>();
-  const stack = [...tips];
-  while (stack.length > 0) {
-    const n = stack.pop() as number;
-    if (seen.has(n)) continue;
-    seen.add(n);
-    stack.push(...(w.nodes.get(n)?.parents ?? []));
-  }
-  return new Set([...seen].map((n) => sha(n + 1)));
-}
-
-function toCommit(n: number, node: Node, dates: { old: string; fresh: string }): CommitDTO {
-  const at = addMs(node.old ? dates.old : dates.fresh, n * 60_000);
-  const a = AUTHORS[node.author] as (typeof AUTHORS)[number];
-  return {
-    sha: sha(n + 1),
-    parentShas: node.parents.map((p) => sha(p + 1)),
-    author: { provider: PROVIDER, instanceBaseUrl: BASE_URL, ...a },
-    authorDate: { status: 'available', value: at },
-    committerDate: { status: 'available', value: at },
-    providerDate: at,
-    providerDateKind: 'committer',
-    message: `feat: change ${n}`,
-  } as CommitDTO;
-}
-
-/** Publishes the world as the provider's state; `order` rotates the branch listing order. */
-function publish(h: Harness, w: World, order: number): void {
-  const now = h.clock.now();
-  const oldBefore = addMs(initialRangeStart(now, TZ), -30 * MS_PER_DAY);
-  const dates = { old: addMs(oldBefore, -200 * MS_PER_DAY), fresh: addMs(oldBefore, 60 * MS_PER_DAY) };
-  const list = names(w).map((name): BranchDTO => ({ name, tipSha: sha((w.branches.get(name) as number) + 1) }));
-  const r = order % list.length;
-  h.script.graphs = new Map([
-    [
-      'r1',
-      {
-        branches: [...list.slice(r), ...list.slice(0, r)],
-        commits: [...w.nodes].map(([n, node]) => toCommit(n, node, dates)),
-      },
-    ],
-  ]);
-}
-
-function setup(): Harness {
-  const h = createHarness({ repos: [repo(1)] });
-  h.addConnection('k1');
-  const s = h.handle.sqlite;
-  s.prepare('UPDATE developer SET timezone = ? WHERE id = ?').run(TZ, 'dev-1');
-  s.prepare(
-    `INSERT INTO identity_alias (id, developer_id, kind, email_norm, status, source, confirmed_at)
-     VALUES ('alias-mail', 'dev-1', 'email', 'dev@example.test', 'confirmed', 'manual', '2026-01-01T00:00:00.000Z')`,
-  ).run();
-  return h;
-}
+import {
+  aboveBoundaryShas,
+  appendCommits as append,
+  applyWorldOp as apply,
+  createFrontierHarness as setup,
+  FRONTIER_K as K,
+  FRONTIER_MAIN as MAIN,
+  newWorld,
+  publishWorld as publish,
+  sha,
+  worldAncestors as ancestors,
+  worldCommitsArb as commitsArb,
+  worldOpArb as opArb,
+  type FrontierWorld as World,
+  type Harness,
+  type WorldNode as Node,
+} from '../test-support/index.js';
 
 async function runSync(
   h: Harness,
   kill: { page: number; cursorLoss: boolean } | null,
   partial = false,
 ): Promise<void> {
-  const e = h.engine(undefined, { boundaryK: K });
+  const e = h.newEngine(undefined, { boundaryK: K });
   let calls = 0;
   let hit!: () => void;
   const reached = new Promise<void>((r) => (hit = r));
@@ -222,7 +60,7 @@ async function runSync(
 }
 
 async function finish(h: Harness): Promise<void> {
-  const e = h.engine(undefined, { boundaryK: K });
+  const e = h.newEngine(undefined, { boundaryK: K });
   e.start();
   await e.settled();
   e.requestSync('k1', 'manual');
@@ -324,6 +162,10 @@ function rev4Cases(w: World): { a: number; b: number } {
   return { a, b };
 }
 
+function repositoryId(h: Harness): string {
+  return (h.handle.sqlite.prepare('SELECT id FROM repository').get() as { id: string }).id;
+}
+
 function rows(h: Harness, aboveBoundaryOnly: boolean): Map<string, Row> {
   const list = h.handle.sqlite
     .prepare(
@@ -348,8 +190,7 @@ describe('frontier walk through the sync engine (EC11)', () => {
         fc.array(opArb, { minLength: 1, maxLength: 12 }),
         fc.nat(),
         async (initial, ops, finalOrder) => {
-          const w: World = { nodes: new Map(), branches: new Map(), next: 0, branchSeq: 0 };
-          w.branches.set(MAIN, append(w, null, initial.map((x) => x[0]), initial.map((x) => x[1])));
+          const w = newWorld(initial);
           const inc = setup();
           const fresh = setup();
           try {
@@ -372,6 +213,7 @@ describe('frontier walk through the sync engine (EC11)', () => {
             await finish(fresh);
             const want = rows(fresh, true);
             const got = rows(inc, false);
+            expect(new Set(want.keys())).toEqual(aboveBoundaryShas(fresh, repositoryId(fresh)));
             boundaries += [...rows(fresh, false).keys()].filter((s) => !want.has(s)).length;
             const window = defaultWindow(w);
             for (const [s, r] of want) {
@@ -404,9 +246,8 @@ describe('frontier walk through the sync engine (EC11)', () => {
 
   /** Default branch c0..c10 (c0..c7 old, so with K = 3 its walk's boundary is c5); `x` forks at c2 (case B). */
   function belowBoundaryWorld(): World {
-    const w: World = { nodes: new Map(), branches: new Map(), next: 0, branchSeq: 0 };
     const olds = [true, true, true, true, true, true, true, true, false, false, false];
-    w.branches.set(MAIN, append(w, null, olds, olds.map(() => 0)));
+    const w = newWorld(olds.map((o) => [o, 0] as const));
     w.branches.set('x', append(w, 2, [false], [0]));
     return w;
   }
@@ -473,8 +314,7 @@ describe('frontier walk through the sync engine (EC11)', () => {
   it('a page fetched past the boundary does not widen on_default_branch (K12)', async () => {
     // A shrunk counterexample of the property while the default pass followed every stored row. Default branch c0 (new), c1 (new),
     // c2..c4 (old), c5..c7 (new); `b0` forks at c0. Pages hold two commits.
-    const w: World = { nodes: new Map(), branches: new Map(), next: 0, branchSeq: 0 };
-    w.branches.set(MAIN, append(w, null, [false, false, true, true, true, false, false, false], Array(8).fill(0)));
+    const w = newWorld([false, false, true, true, true, false, false, false].map((o) => [o, 0] as const));
     w.branches.set('b0', append(w, 0, [false], [0])); // c8
     const inc = setup();
     const fresh = setup();

@@ -1,7 +1,8 @@
 // commit.stats: line and file sums for the developer's attributed commits, fetched after the observation pass in
 // batches (§12.2, §12.4 step "stats are fetched afterwards only for SHAs attributed to the user").
 import type { Availability, Sha } from '@odw/domain';
-import type { CommitStatsDTO, RepoRef } from '@odw/provider-sdk';
+import type { CommitDetailDTO, CommitStatsDTO, RepoRef } from '@odw/provider-sdk';
+import { messageColumns, verificationColumns } from '../commit-detail.js';
 import { recordIssue, type Store } from '../store.js';
 import type { HandlerContext, HandlerResult } from './context.js';
 
@@ -38,6 +39,57 @@ function cols(a: Availability<number>): [string, string | null, number | null] {
   return ['not_collected', a.reason ?? null, null];
 }
 
+/**
+ * Fills the message, verification and raw author date columns a promoted observation was written without (§12.4 step 4: a promoted row
+ * ends equal to the row a full listing writes). A column the observation already holds is never overwritten, so a row
+ * fetched in full keeps the values of its own listing.
+ */
+function applyDetail(ctx: HandlerContext, repositoryId: string, sha: string, d: CommitDetailDTO): void {
+  const { store, conn } = ctx;
+  if (d.message !== null) {
+    const { message, coAuthors } = messageColumns(store, d.message);
+    store.run(
+      `UPDATE commit_observation SET message_mode = ?, message_text = ?, message_len = ?, conventional_type = ?,
+         co_authors_status = ?, co_authors_reason = ?, co_authors_json = ?
+       WHERE connection_id = ? AND repository_id = ? AND sha = ? AND co_authors_status <> 'available'`,
+      message.mode,
+      message.text,
+      message.len,
+      message.conventionalType,
+      coAuthors.status,
+      coAuthors.reason,
+      coAuthors.json,
+      conn.id,
+      repositoryId,
+      sha,
+    );
+  }
+  if (d.verification !== undefined) {
+    const v = verificationColumns(d.verification);
+    store.run(
+      `UPDATE commit_observation SET verification_status = ?, verification_reason = ?, verified = ?, verified_reason = ?
+       WHERE connection_id = ? AND repository_id = ? AND sha = ? AND verification_status <> 'available'`,
+      v.status,
+      v.reason,
+      v.verified,
+      v.verifiedReason,
+      conn.id,
+      repositoryId,
+      sha,
+    );
+  }
+  if (d.authorDateRaw !== undefined) {
+    store.run(
+      `UPDATE commit_observation SET author_date_raw = ?
+       WHERE connection_id = ? AND repository_id = ? AND sha = ? AND author_date_raw IS NULL`,
+      d.authorDateRaw,
+      conn.id,
+      repositoryId,
+      sha,
+    );
+  }
+}
+
 function applyStats(ctx: HandlerContext, repositoryId: string, s: CommitStatsDTO): void {
   const { store, conn } = ctx;
   const [linesS, linesR, additions] = cols(s.stats.additions);
@@ -57,6 +109,7 @@ function applyStats(ctx: HandlerContext, repositoryId: string, s: CommitStatsDTO
     repositoryId,
     s.sha,
   );
+  if (s.detail !== undefined) applyDetail(ctx, repositoryId, s.sha, s.detail);
   const prev = store.get<{ ls: string; a: number | null; d: number | null }>(
     'SELECT stats_lines_status AS ls, stats_additions AS a, stats_deletions AS d FROM canonical_commit WHERE sha = ?',
     s.sha,

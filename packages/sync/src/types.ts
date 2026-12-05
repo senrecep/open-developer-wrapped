@@ -116,6 +116,19 @@ export interface SyncEngine {
   cancelConnection(connectionId: string): Promise<void>;
   view(q: { connectionId?: string; limitRuns?: number }): SyncView;
   coverage(connectionId: string): CoverageReport;
+  /**
+   * Retroactive attribution after alias changes (§10.4), without a re-walk: promotes stored repo_seen_sha rows of
+   * non-rejected aliases to observations, recomputes attribution store-wide and enqueues stats for attributed SHAs
+   * that lack them. Synchronous, one DB transaction, zero provider calls.
+   */
+  reattribute(): ReattributeResult;
+}
+
+export interface ReattributeResult {
+  attributed: number; // SHAs with a commit_attribution row after the call
+  unattributed: number; // rows deleted by the call
+  promoted: number; // repo_seen_sha rows promoted to commit_observation
+  statsJobsEnqueued: number; // commit.stats jobs enqueued (run_id NULL)
 }
 
 /** Returned by `createSyncEngine`; `settled()` lets tests wait until no job is running or claimable. */

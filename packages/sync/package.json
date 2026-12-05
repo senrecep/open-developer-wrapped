@@ -12,6 +12,9 @@
       "@odw/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./test-support": {
+      "@odw/source": "./src/test-support/index.ts"
     }
   },
   "scripts": {

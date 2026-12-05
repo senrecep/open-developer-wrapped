@@ -1,5 +1,5 @@
 // Job queue, state machine and run lifecycle (§12.1-§12.3). Single process; event-driven pump.
-import { enqueueJob } from '@odw/db';
+import { enqueueJob, type EnqueueJobResult } from '@odw/db';
 import { isProviderFailure, type ProviderAdapter, type ProviderError, type ProviderRegistry } from '@odw/provider-sdk';
 import { DEFAULT_BOUNDARY_K, repoCommits } from './handlers/commits.js';
 import { coverageCheck } from './handlers/coverage.js';
@@ -10,11 +10,13 @@ import { repoLanguages } from './handlers/languages.js';
 import { pullRequestDetails, pullRequests } from './handlers/prs.js';
 import { commitStats } from './handlers/stats.js';
 import { JOB_PRIORITY, dedupeKey, isJobType, parsePayload, type JobSpec, type JobType } from './jobs.js';
+import { reattribute } from './reattribute.js';
 import { id, recordIssue, Store } from './store.js';
 import { addMs, iso } from './time.js';
 import {
   SyncRequestError,
   type CoverageReport,
+  type ReattributeResult,
   type RunOutcome,
   type SyncEngineDeps,
   type SyncTrigger,
@@ -233,10 +235,16 @@ class Engine implements TestableSyncEngine {
     return buildCoverage(this.store, this.deps.registry, connectionId);
   }
 
+  reattribute(): ReattributeResult {
+    const result = reattribute(this.store, this.nowMs(), (connectionId, spec) => !this.enqueue(connectionId, null, spec).reused);
+    this.pump();
+    return result;
+  }
+
   // ---------- queue ----------
 
-  private enqueue(connectionId: string, runId: string | null, spec: JobSpec): void {
-    enqueueJob(this.deps.db, {
+  private enqueue(connectionId: string, runId: string | null, spec: JobSpec): EnqueueJobResult {
+    return enqueueJob(this.deps.db, {
       type: spec.type,
       dedupeKey: dedupeKey(connectionId, spec),
       connectionId,

@@ -9,6 +9,7 @@ import {
   DuplicateConnectionError,
   MIGRATIONS_FOLDER,
   aliasesRepo,
+  analyticsSettings,
   canonicalCommit,
   canonicalPullRequest,
   canonicalRepository,
@@ -35,6 +36,8 @@ import {
   pullRequest,
   repoSeenSha,
   repository,
+  repositoryGroup,
+  repositoryGroupMember,
   review,
   reviewComment,
   runMigrations,
@@ -623,6 +626,126 @@ describe('disconnectConnection', () => {
     expect(handle.db.select().from(identityAlias).where(eq(identityAlias.id, 'al-cA')).get()?.connectionId).toBe('cB');
     expect(handle.db.select().from(providerAccount).all()).toHaveLength(1);
     expect(handle.sqlite.pragma('foreign_key_check')).toEqual([]);
+  });
+
+  describe('a survivor that lists the pull request only through its review contributions', () => {
+    /** cA (account 101) lists cpr-shared through its own walk; cB (account 202) only as a reviewed pull request. */
+    function seedReviewedOnlySurvivor(): void {
+      connectionsRepo.create(handle.db, newConn('cB', '202', 'hubot'));
+      seedConnectionData(handle.db, 'cB', { repoExt: 'b-ext', repoName: 'b-only', ownSha: 1, sharedSha: 2, prCanonical: 'cpr-b-only', sharedPrCanonical: 'cpr-shared' });
+      handle.sqlite
+        .prepare("UPDATE pull_request SET source_json = json_object('stream', 'reviewed_prs') WHERE connection_id = 'cB' AND canonical_pull_request_id = 'cpr-shared'")
+        .run();
+      connectionsRepo.create(handle.db, newConn('cA', '101', 'octocat'));
+      seedConnectionData(handle.db, 'cA', { repoExt: 'a-only-ext', repoName: 'a-only', ownSha: 3, sharedSha: 2, prCanonical: 'cpr-a-only', sharedPrCanonical: 'cpr-shared' });
+      // cA's full walk stored every reviewer on cpr-shared: a third party (999), cA's own account and cB's account
+      // (cA detailed the pull request last, so it holds the provenance of cB's review too).
+      for (const [key, who] of [['third', '999'], ['acct-a', '101'], ['acct-b', '202']] as const) {
+        handle.db
+          .insert(review)
+          .values({ id: newId(), canonicalPullRequestId: 'cpr-shared', reviewKey: `rv-${key}`, idKind: 'native', state: 'commented', eventDateStatus: 'available', eventDate: T0, reviewerUserId: who, connectionId: 'cA', sourceJson: SRC })
+          .run();
+        handle.db
+          .insert(reviewComment)
+          .values({ id: newId(), canonicalPullRequestId: 'cpr-shared', commentKey: `cm-${key}`, idKind: 'native', kind: 'inline', authorUserId: who, createdAt: T0, connectionId: 'cA', sourceJson: SRC })
+          .run();
+      }
+    }
+    const reviewsOn = (canonicalId: string) =>
+      handle.db
+        .select({ key: review.reviewKey, conn: review.connectionId })
+        .from(review)
+        .where(eq(review.canonicalPullRequestId, canonicalId))
+        .all()
+        .sort((a, b) => a.key.localeCompare(b.key));
+    const commentsOn = (canonicalId: string) =>
+      handle.db
+        .select({ key: reviewComment.commentKey, conn: reviewComment.connectionId })
+        .from(reviewComment)
+        .where(eq(reviewComment.canonicalPullRequestId, canonicalId))
+        .all()
+        .sort((a, b) => a.key.localeCompare(b.key));
+
+    it('takes over only its own account\'s reviews and comments; third-party and deleted-account rows go', () => {
+      seedReviewedOnlySurvivor();
+      disconnectConnection(handle.db, asConnectionId('cA'), 'delete_data');
+      expect(reviewsOn('cpr-shared')).toEqual([
+        { key: 'rv-acct-b', conn: 'cB' },
+        { key: 'rv-cB-cpr-shared', conn: 'cB' },
+      ]);
+      expect(commentsOn('cpr-shared')).toEqual([
+        { key: 'cm-acct-b', conn: 'cB' },
+        { key: 'cm-cB-cpr-shared', conn: 'cB' },
+      ]);
+      expect(handle.sqlite.pragma('foreign_key_check')).toEqual([]);
+    });
+
+    it('a survivor that lists the pull request through its own walk takes every row, even beside a reviewed-only one', () => {
+      seedReviewedOnlySurvivor();
+      connectionsRepo.create(handle.db, newConn('cC', '303', 'monalisa'));
+      seedConnectionData(handle.db, 'cC', { repoExt: 'c-ext', repoName: 'c-only', ownSha: 4, sharedSha: 2, prCanonical: 'cpr-c-only', sharedPrCanonical: 'cpr-shared' });
+      disconnectConnection(handle.db, asConnectionId('cA'), 'delete_data');
+      expect(reviewsOn('cpr-shared')).toEqual([
+        { key: 'rv-acct-a', conn: 'cC' },
+        { key: 'rv-acct-b', conn: 'cC' },
+        { key: 'rv-cA-cpr-shared', conn: 'cC' },
+        { key: 'rv-cB-cpr-shared', conn: 'cB' },
+        { key: 'rv-cC-cpr-shared', conn: 'cC' },
+        { key: 'rv-third', conn: 'cC' },
+      ]);
+      expect(commentsOn('cpr-shared').map((c) => c.conn)).toEqual(['cC', 'cC', 'cC', 'cB', 'cC', 'cC']);
+    });
+  });
+
+  it('delete_data drops the groups it emptied and the scope overrides of its repositories, nothing else', () => {
+    seedSurvivor();
+    seedVictim();
+    const group = (id: string, members: string[]) => {
+      handle.db.insert(repositoryGroup).values({ id, kind: 'custom', name: id }).run();
+      for (const canonicalRepositoryId of members) handle.db.insert(repositoryGroupMember).values({ groupId: id, canonicalRepositoryId, groupKind: 'custom' }).run();
+    };
+    group('g-victim-only', ['crepo-a-only-ext']);
+    group('g-mixed', ['crepo-shared-ext', 'crepo-a-only-ext']);
+    group('g-survivor-only', ['crepo-shared-ext']);
+    // An empty group the user made on purpose is not this connection's to remove.
+    group('g-empty-before', []);
+    analyticsSettings.setRepoScopeOverride(handle.db, 'repo-cA', 'default_branch');
+    analyticsSettings.setRepoScopeOverride(handle.db, 'repo-cB', 'default_branch');
+
+    disconnectConnection(handle.db, asConnectionId('cA'), 'delete_data');
+
+    expect(handle.db.select({ id: repositoryGroup.id }).from(repositoryGroup).all().map((g) => g.id).sort()).toEqual(['g-empty-before', 'g-mixed', 'g-survivor-only']);
+    expect(
+      handle.db
+        .select({ g: repositoryGroupMember.groupId, r: repositoryGroupMember.canonicalRepositoryId })
+        .from(repositoryGroupMember)
+        .all()
+        .sort((a, b) => a.g.localeCompare(b.g)),
+    ).toEqual([
+      { g: 'g-mixed', r: 'crepo-shared-ext' },
+      { g: 'g-survivor-only', r: 'crepo-shared-ext' },
+    ]);
+    expect(analyticsSettings.get(handle.db).repoScopeOverrides).toEqual({ 'repo-cB': 'default_branch' });
+    expect(handle.sqlite.pragma('foreign_key_check')).toEqual([]);
+  });
+
+  it('delete_data removes the scope-override setting when its last key goes', () => {
+    seedSurvivor();
+    seedVictim();
+    analyticsSettings.setRepoScopeOverride(handle.db, 'repo-cA', 'default_branch');
+    disconnectConnection(handle.db, asConnectionId('cA'), 'delete_data');
+    expect(settings.get(handle.db, SETTING_KEYS.repoScopeOverrides)).toBeUndefined();
+  });
+
+  it('keep_data leaves groups and scope overrides alone', () => {
+    seedSurvivor();
+    seedVictim();
+    handle.db.insert(repositoryGroup).values({ id: 'g-a', kind: 'custom', name: 'g-a' }).run();
+    handle.db.insert(repositoryGroupMember).values({ groupId: 'g-a', canonicalRepositoryId: 'crepo-a-only-ext', groupKind: 'custom' }).run();
+    analyticsSettings.setRepoScopeOverride(handle.db, 'repo-cA', 'default_branch');
+    disconnectConnection(handle.db, asConnectionId('cA'), 'keep_data');
+    expect(handle.db.select().from(repositoryGroupMember).all()).toHaveLength(1);
+    expect(analyticsSettings.get(handle.db).repoScopeOverrides).toEqual({ 'repo-cA': 'default_branch' });
   });
 
   it('keep_data disables the connection, drops credentials and cancels live work but keeps synced rows', () => {

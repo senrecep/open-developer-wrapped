@@ -3,7 +3,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
+import { openDatabase, runMigrations, type DatabaseHandle, type OdwDatabase } from '@odw/db';
 import {
   ProviderFailure,
   type BranchDTO,
@@ -77,12 +77,27 @@ export interface Script {
   stats?: Map<string, [number, number, number]>;
   /** Records every listPullRequests query, for asserting initial vs incremental walks. */
   prQueries?: PullRequestQuery[];
+  /**
+   * Pull requests the viewer reviewed (any author), served by listReviewedPullRequests, which exists only when set.
+   * Like a provider, it serves those with `reviewedAt` inside the queried range, two per page.
+   */
+  reviewedPrs?: Array<{ pr: PullRequestDTO; reviewedAt: string }>;
+  /** Records every listReviewedPullRequests range. */
+  reviewedQueries?: Array<{ from: string; to: string }>;
+  /** listReviewedPullRequests fails with this error (before its first page) while set. */
+  reviewedFails?: ProviderError;
+  /** Records every pull request detail call as `<method> #<number>`. */
+  detailCalls?: string[];
   /** Called before each getViewer; throw to inject a provider error. */
   beforeViewer?: (connectionId: string, signal: AbortSignal) => Promise<void> | void;
   /** Called before each listCommits page is yielded; block or throw to interrupt a walk mid-stream. */
   beforeCommitsPage?: (info: { repo: string; ref: string; fields: string; page: number }, signal: AbortSignal) => Promise<void> | void;
   /** Called before each getCommitStats batch; block or throw to delay or fail that batch. */
   beforeStats?: (shas: readonly string[], signal: AbortSignal) => Promise<void> | void;
+  /** Resolved capabilities answered by resolveCapabilities (discovery stores them on the connection); `{}` when unset. */
+  capabilities?: unknown;
+  /** Records every listCommits query (ref, fields, exclude, cursor). */
+  commitQueries?: Array<{ ref: string; fields: string; exclude?: string[]; cursor?: string }>;
   /** When true, every resume cursor passed to listCommits is rejected as stale (cursor loss). */
   staleCursors?: boolean;
   /** External repository ids whose branch listing is cut short: only the first branch, flagged partial. */
@@ -101,11 +116,13 @@ export interface Script {
   };
   /** Records every listContributedRepositories range and every getRepository full name. */
   contributedCalls?: string[];
+  /** When set, records the name of every adapter method called, on any connection. */
+  adapterCalls?: string[];
 }
 
 export function adapterFor(script: Script, connectionId: string): ProviderAdapter {
   const adapter = {
-    resolveCapabilities: () => Promise.resolve({}),
+    resolveCapabilities: () => Promise.resolve(script.capabilities ?? {}),
     getViewer: async (signal: AbortSignal) => {
       await script.beforeViewer?.(connectionId, signal);
       return {
@@ -135,7 +152,18 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
       yield { items: branches };
     },
     // Like GitHub: `ref` is a branch name (CommitQuery contract); an unknown name answers NotFound 'other'.
-    listCommits: async function* (repoRef: RepoRef, q: { ref: unknown; fields: string; cursor?: Cursor }, signal: AbortSignal) {
+    // `exclude` names other branches: their history is left out of the stream (Bitbucket's include/exclude).
+    listCommits: async function* (
+      repoRef: RepoRef,
+      q: { ref: unknown; fields: string; cursor?: Cursor; exclude?: string[] },
+      signal: AbortSignal,
+    ) {
+      script.commitQueries?.push({
+        ref: String(q.ref),
+        fields: q.fields,
+        ...(q.exclude !== undefined ? { exclude: [...q.exclude] } : {}),
+        ...(q.cursor !== undefined ? { cursor: q.cursor } : {}),
+      });
       if (script.notFound?.has(repoRef.externalRepositoryId))
         throw new ProviderFailure({ kind: 'NotFound', resource: 'repository' });
       const g = script.graphs?.get(repoRef.externalRepositoryId);
@@ -144,8 +172,19 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
       if (q.cursor !== undefined && script.staleCursors === true)
         throw new ProviderFailure({ kind: 'InvalidResponse', detail: 'cursor' });
       const bySha = new Map((g?.commits ?? []).map((c) => [c.sha, c]));
-      const order: CommitDTO[] = [];
       const seen = new Set<string>();
+      const excludeQueue = (q.exclude ?? []).flatMap((name) => {
+        const tip = g?.branches.find((b) => b.name === name)?.tipSha;
+        return tip === undefined ? [] : [tip];
+      });
+      while (excludeQueue.length > 0) {
+        const s = excludeQueue.shift() as string;
+        const c = bySha.get(s as CommitDTO['sha']);
+        if (seen.has(s) || c === undefined) continue;
+        seen.add(s);
+        excludeQueue.push(...c.parentShas);
+      }
+      const order: CommitDTO[] = [];
       const queue = [branch.tipSha as CommitDTO['sha']];
       while (queue.length > 0) {
         const sha = queue.shift() as CommitDTO['sha'];
@@ -189,13 +228,33 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
   if (details !== undefined) {
     Object.assign(adapter, {
       listPullRequestCommits: async function* (pr: PullRequestRef) {
+        script.detailCalls?.push(`commits #${pr.number}`);
         yield { items: details.get(pr.number)?.shas ?? [] };
       },
       listReviews: async function* (pr: PullRequestRef) {
+        script.detailCalls?.push(`reviews #${pr.number}`);
         yield { items: details.get(pr.number)?.reviews ?? [] };
       },
       listReviewComments: async function* (pr: PullRequestRef) {
+        script.detailCalls?.push(`comments #${pr.number}`);
         yield { items: details.get(pr.number)?.comments ?? [] };
+      },
+    });
+  }
+  const reviewed = script.reviewedPrs;
+  if (reviewed !== undefined) {
+    Object.assign(adapter, {
+      listReviewedPullRequests: async function* (q: { from: string; to: string; cursor?: Cursor }): AsyncIterable<Page<PullRequestDTO>> {
+        script.reviewedQueries?.push({ from: q.from, to: q.to });
+        if (script.reviewedFails !== undefined) throw new ProviderFailure(script.reviewedFails);
+        const all = reviewed
+          .filter((x) => x.reviewedAt >= q.from && x.reviewedAt <= q.to)
+          .sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))
+          .map((x) => x.pr);
+        for (let i = q.cursor === undefined ? 0 : Number(q.cursor); i < all.length; i += 2) {
+          yield { items: all.slice(i, i + 2), ...(i + 2 < all.length ? { next: String(i + 2) as Cursor } : {}) };
+        }
+        if (all.length === 0) yield { items: [] };
       },
     });
   }
@@ -224,12 +283,14 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
   const stats = script.stats;
   if (stats !== undefined) {
     Object.assign(adapter, {
-      getCommitStats: async function* (_r: RepoRef, shas: string[], signal: AbortSignal): AsyncIterable<Page<CommitStatsDTO>> {
+      getCommitStats: async function* (r: RepoRef, shas: string[], signal: AbortSignal): AsyncIterable<Page<CommitStatsDTO>> {
         await script.beforeStats?.(shas, signal);
         const items: CommitStatsDTO[] = [];
         for (const s of shas) {
           const v = stats.get(s);
           if (v === undefined) continue;
+          // Like the GitHub per-commit read, the answer also carries the commit's message, signature verdict and raw author date.
+          const c = script.graphs?.get(r.externalRepositoryId)?.commits.find((x) => x.sha === s);
           items.push({
             sha: s as CommitStatsDTO['sha'],
             stats: {
@@ -237,6 +298,15 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
               deletions: { status: 'available', value: v[1] },
               changedFiles: { status: 'available', value: v[2] },
             },
+            ...(c === undefined
+              ? {}
+              : {
+                  detail: {
+                    message: c.message,
+                    ...(c.verification === undefined ? {} : { verification: c.verification }),
+                    ...(c.authorDateRaw === undefined ? {} : { authorDateRaw: c.authorDateRaw }),
+                  },
+                }),
           });
         }
         yield { items };
@@ -261,23 +331,50 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
       },
     });
   }
+  // Every adapter method call is recorded when `script.adapterCalls` is set (asserting that no provider call happens).
+  for (const [name, fn] of Object.entries(adapter)) {
+    if (typeof fn !== 'function') continue;
+    Object.assign(adapter, {
+      [name]: (...args: unknown[]): unknown => {
+        script.adapterCalls?.push(name);
+        return (fn as (...a: unknown[]) => unknown).apply(adapter, args);
+      },
+    });
+  }
   return adapter as unknown as ProviderAdapter;
+}
+
+export interface EngineOptions {
+  limits?: { maxParallel?: number; maxPerConnection?: number };
+  commitWalk?: { boundaryK?: number };
+}
+
+export interface ConnectionOptions {
+  /** Auth method id of the connection (default 'pat'). */
+  authMethodId?: string;
+  /** Stored resolved capabilities (provider_connection.capabilities_json); discovery overwrites them. */
+  capabilities?: unknown;
 }
 
 export interface Harness {
   dir: string;
   handle: DatabaseHandle;
+  /** The current database (follows `reopen()`). */
+  readonly db: OdwDatabase;
   clock: FakeClock;
   script: Script;
-  engine(limits?: { maxParallel?: number; maxPerConnection?: number }, commitWalk?: { boundaryK?: number }): TestableSyncEngine;
-  addConnection(id: string): void;
+  /** The current engine: created on first use with the harness options, replaced by `newEngine()`. */
+  readonly engine: TestableSyncEngine;
+  /** Creates a new engine over the current database and makes it the current one (a process restart). */
+  newEngine(limits?: EngineOptions['limits'], commitWalk?: EngineOptions['commitWalk']): TestableSyncEngine;
+  addConnection(id: string, opts?: ConnectionOptions): void;
   count(table: string): number;
   /** Closes and reopens the database file (simulates a process restart). */
   reopen(): void;
   close(): void;
 }
 
-export function createHarness(script: Script = { repos: [repo(1), repo(2)] }): Harness {
+export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, options: EngineOptions = {}): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'odw-sync-'));
   const path = join(dir, 'odw.db');
   const handle = openDatabase(path);
@@ -288,18 +385,29 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }): H
     list: () => [],
     get: () => ({
       manifest: {
-        authMethods: [{ id: 'pat', access: 'read_only' }],
+        authMethods: [
+          { id: 'pat', access: 'read_only' },
+          { id: 'fine_grained_pat', access: 'read_only' },
+        ],
       } as unknown as ProviderManifest,
       create: (_deps: ProviderDeps, conn: { connectionId: string }) => adapterFor(h.script, conn.connectionId),
     }),
   };
+  let current: TestableSyncEngine | undefined;
   const h: Harness = {
     dir,
     handle,
+    get db() {
+      return h.handle.db;
+    },
     clock,
     script,
-    engine: (limits, commitWalk) =>
-      createSyncEngine({
+    get engine() {
+      current ??= h.newEngine(options.limits, options.commitWalk);
+      return current;
+    },
+    newEngine(limits, commitWalk) {
+      current = createSyncEngine({
         ...(commitWalk ? { commitWalk } : {}),
         db: h.handle.db,
         registry,
@@ -307,8 +415,10 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }): H
         clock,
         logger: silentLogger,
         ...(limits ? { limits } : {}),
-      }),
-    addConnection(id) {
+      });
+      return current;
+    },
+    addConnection(id, opts = {}) {
       const s = h.handle.sqlite;
       s.prepare("INSERT OR IGNORE INTO developer (id, display_name) VALUES ('dev-1', 'Dev')").run();
       s.prepare(
@@ -316,8 +426,16 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }): H
       ).run(`acc-${id}`, PROVIDER, BASE_URL, `ext-${id}`);
       s.prepare(
         `INSERT INTO provider_connection (id, developer_id, provider_account_id, provider, instance_base_url, external_account_id,
-           credential_scope_key, auth_kind, auth_method_id) VALUES (?, 'dev-1', ?, ?, ?, ?, 'default', 'pat', 'pat')`,
-      ).run(id, `acc-${id}`, PROVIDER, BASE_URL, `ext-${id}`);
+           credential_scope_key, auth_kind, auth_method_id, capabilities_json) VALUES (?, 'dev-1', ?, ?, ?, ?, 'default', 'pat', ?, ?)`,
+      ).run(
+        id,
+        `acc-${id}`,
+        PROVIDER,
+        BASE_URL,
+        `ext-${id}`,
+        opts.authMethodId ?? 'pat',
+        opts.capabilities === undefined ? null : JSON.stringify(opts.capabilities),
+      );
       s.prepare(
         `INSERT INTO identity_alias (id, developer_id, kind, provider, instance_base_url, external_user_id, username, status, source, confirmed_at, connection_id)
          VALUES (?, 'dev-1', 'provider_account', ?, ?, ?, 'octocat', 'confirmed', 'connected_account', '2026-01-01T00:00:00.000Z', ?)`,
@@ -332,6 +450,7 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }): H
     reopen() {
       h.handle.close();
       h.handle = openDatabase(path);
+      current = undefined;
     },
     close() {
       h.handle.close();

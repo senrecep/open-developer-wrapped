@@ -62,7 +62,7 @@ function fullScript(): Script {
 }
 
 async function sync(x: Harness): Promise<void> {
-  const e = x.engine();
+  const e = x.newEngine();
   e.start();
   e.requestSync('k1', 'manual');
   await e.settled();
@@ -119,6 +119,33 @@ describe('pull requests', () => {
     await sync(h);
     expect(h.script.prQueries?.[1]).toMatchObject({ order: 'updated_desc', updatedSince: '2026-01-13T00:00:00.000Z' });
   });
+
+  it("a pull request the viewer's own walk stored keeps that source when the reviewed walk lists it too", async () => {
+    // An author without a provider id (a deleted account) passes both walks' author filters.
+    const ghost = pullRequest(6, 1, ME, 12, {
+      author: { provider: 'synthetic-provider', instanceBaseUrl: 'https://api.example.test', username: 'ghost' },
+    });
+    h = harness({ ...fullScript(), prs: [ghost], reviewedPrs: [{ pr: ghost, reviewedAt: '2026-01-13T00:00:00.000Z' }], detailCalls: [] });
+    await sync(h);
+    expect(rows(h, "SELECT number, json_extract(source_json, '$.stream') AS stream FROM pull_request")).toEqual([{ number: 6, stream: 'prs' }]);
+    expect(h.script.detailCalls).toContain('commits #6');
+  });
+
+  it('a lasting failure of the reviewed listing costs only the reviews given and keeps its range for the next run', async () => {
+    h = harness({ ...fullScript(), reviewedPrs: [], reviewedQueries: [], reviewedFails: { kind: 'Forbidden', cause: 'unknown' } });
+    await sync(h);
+    expect(rows(h, 'SELECT number FROM pull_request ORDER BY number')).toEqual([{ number: 1 }, { number: 2 }]);
+    expect(rows(h, "SELECT code, detail_json, resolved_at FROM sync_issue WHERE stream = 'reviewed_prs'")).toEqual([
+      { code: 'reviewed_listing_failed', detail_json: JSON.stringify({ kind: 'Forbidden' }), resolved_at: null },
+    ]);
+    expect(rows(h, "SELECT state FROM sync_job WHERE type = 'prs'")).toEqual([{ state: 'partial' }]);
+    delete h.script.reviewedFails;
+    h.clock.advance(86_400_000);
+    await sync(h);
+    // No watermark was set: the second run reads the same range from its start, and the issue resolves.
+    expect(h.script.reviewedQueries?.map((q) => q.from)).toEqual(['2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z']);
+    expect(n(h, "SELECT COUNT(*) AS n FROM sync_issue WHERE stream = 'reviewed_prs' AND resolved_at IS NULL")).toBe(0);
+  });
 });
 
 describe('languages, calendar and commit stats', () => {
@@ -151,7 +178,7 @@ describe('languages, calendar and commit stats', () => {
     ]);
     h.close();
     h = harness({ ...fullScript(), calendar: 'unavailable' });
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     e.requestSync('k1', 'manual');
     await e.settled();

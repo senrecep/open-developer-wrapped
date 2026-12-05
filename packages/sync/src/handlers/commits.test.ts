@@ -43,7 +43,7 @@ function graphHarness(): Harness {
 }
 
 async function sync(x: Harness): Promise<void> {
-  const e = x.engine();
+  const e = x.newEngine();
   e.start();
   e.requestSync('k1', 'manual');
   await e.settled();
@@ -96,7 +96,10 @@ describe('repo.commits', () => {
     await sync(h);
     expect(h.handle.sqlite.prepare('SELECT access_state FROM repository').get()).toEqual({ access_state: 'lost' });
     expect(n(h, "SELECT COUNT(*) AS n FROM sync_issue WHERE code = 'access_lost' AND resolved_at IS NULL")).toBe(1);
-    const e = h.engine();
+    // §12.7: a lost repository is repository state plus an issue, not a failed item; the job and the run stay clean.
+    expect(n(h, "SELECT COUNT(*) AS n FROM sync_job WHERE type = 'repo.commits' AND state <> 'succeeded'")).toBe(0);
+    expect(h.handle.sqlite.prepare('SELECT outcome FROM sync_run').all()).toEqual([{ outcome: 'ok' }]);
+    const e = h.newEngine();
     expect(e.coverage('k1').unreachable).toEqual([
       {
         fullName: 'octocat/repo-1',
@@ -153,7 +156,7 @@ describe('repo.commits', () => {
     expect(h.handle.sqlite.prepare('SELECT access_state FROM repository').get()).toEqual({ access_state: 'lost' });
     expect(n(h, "SELECT COUNT(*) AS n FROM sync_issue WHERE code = 'access_lost' AND resolved_at IS NULL")).toBe(1);
     expect(n(h, 'SELECT COUNT(*) AS n FROM commit_attribution')).toBe(stored);
-    expect(h.engine().coverage('k1').unreachable).toEqual([
+    expect(h.newEngine().coverage('k1').unreachable).toEqual([
       { fullName: 'octocat/repo-1', reason: 'not_found_or_no_access', source: 'membership' },
     ]);
     // Access comes back: the same repository is accessible again and the issue resolves.
@@ -208,7 +211,7 @@ describe('contributed repositories outside memberships (P2-C3, report Decision 1
     ]);
     // The contributed repository is walked like any other: two of its three commits are the developer's.
     expect(n(h, 'SELECT COUNT(*) AS n FROM commit_attribution')).toBe(5);
-    const report = h.engine().coverage('k1');
+    const report = h.newEngine().coverage('k1');
     expect(report.reachableCount).toBe(2);
     expect([...report.unreachable].sort((a, b) => a.fullName.localeCompare(b.fullName))).toEqual([
       { fullName: 'octo-org/gone', reason: 'not_found_or_no_access', source: 'pr_search' },
@@ -224,7 +227,7 @@ describe('contributed repositories outside memberships (P2-C3, report Decision 1
     h.script.notFound = new Set(['r9']);
     await sync(h);
     expect(h.script.contributedCalls.slice(1)).toEqual(['get octo-org/gone', 'get octo-org/sso-locked']);
-    expect(h.engine().coverage('k1').unreachable).toContainEqual({
+    expect(h.newEngine().coverage('k1').unreachable).toContainEqual({
       fullName: 'octo-org/upstream',
       reason: 'not_found_or_no_access',
       source: 'contributions',

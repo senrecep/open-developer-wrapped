@@ -15,7 +15,7 @@ describe('sync engine', () => {
   it('runs an initial sync: repositories, coverage, suggested email alias, run ok', async () => {
     h = createHarness();
     h.addConnection('k1');
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     const { runId, deduped } = e.requestSync('k1', 'initial');
     expect(deduped).toBe(false);
@@ -46,7 +46,7 @@ describe('sync engine', () => {
   it('keeps repository descriptions only when the privacy setting stores them', async () => {
     h = createHarness();
     h.addConnection('k1');
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     e.requestSync('k1', 'manual');
     await e.settled();
@@ -73,7 +73,7 @@ describe('sync engine', () => {
     h.addConnection('k1');
     h.addConnection('k2');
     h.handle.sqlite.prepare("UPDATE provider_connection SET status = 'disabled' WHERE id = 'k2'").run();
-    const e = h.engine();
+    const e = h.newEngine();
     const a = e.requestSync('k1', 'manual');
     const b = e.requestSync('k1', 'scheduled');
     expect(b).toEqual({ runId: a.runId, deduped: true });
@@ -94,7 +94,7 @@ describe('sync engine', () => {
           scope: 'primary',
         });
     };
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     e.requestSync('k1', 'manual');
     await e.settled();
@@ -126,7 +126,7 @@ describe('sync engine', () => {
         retryable: true,
       });
     };
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     e.requestSync('k1', 'manual');
     for (let attempt = 1; attempt < MAX_ATTEMPTS; attempt++) {
@@ -157,7 +157,7 @@ describe('sync engine', () => {
     h.script.beforeViewer = () => {
       if (calls++ === 0) throw new ProviderFailure({ kind: 'Transient', status: 503, retryable: true });
     };
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     e.requestSync('k1', 'manual');
     await e.settled();
@@ -192,7 +192,7 @@ describe('sync engine', () => {
     h.script.beforeCommitsPage = (info) => {
       if (failing && info.repo === 'r1') throw new ProviderFailure({ kind: 'Transient', status: 502, retryable: true });
     };
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     e.requestSync('k1', 'manual');
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -230,7 +230,7 @@ describe('sync engine', () => {
       if (shas.length > 1) throw new ProviderFailure({ kind: 'Transient', status: 503, retryable: true });
       await gate; // the small batch succeeds only after the large one has failed for good
     };
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     e.requestSync('k1', 'manual');
     const statsJobs = () => e.view({}).jobs.filter((j) => j.type === 'commit.stats');
@@ -256,7 +256,7 @@ describe('sync engine', () => {
     h.script.beforeViewer = () => {
       if (expired) throw new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
     };
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     const first = e.requestSync('k1', 'manual');
     await e.settled();
@@ -284,7 +284,7 @@ describe('sync engine', () => {
           once: true,
         }),
       );
-    const e = h.engine();
+    const e = h.newEngine();
     e.start();
     const { runId } = e.requestSync('k1', 'manual');
     await new Promise((r) => setImmediate(r));
@@ -311,7 +311,7 @@ describe('sync engine', () => {
         }),
       );
     };
-    const e = h.engine({ maxParallel: 2, maxPerConnection: 1 });
+    const e = h.newEngine({ maxParallel: 2, maxPerConnection: 1 });
     e.start();
     for (const id of ['k1', 'k2', 'k3']) e.requestSync(id, 'manual');
     await new Promise((r) => setImmediate(r));
@@ -338,7 +338,7 @@ describe('sync engine', () => {
             }),
           )
         : undefined;
-    const e1 = h.engine();
+    const e1 = h.newEngine();
     e1.start();
     e1.requestSync('k1', 'initial');
     await new Promise((r) => setImmediate(r));
@@ -347,7 +347,7 @@ describe('sync engine', () => {
     h.handle.sqlite.prepare("UPDATE sync_job SET state = 'running'").run();
     h.reopen();
     block = false;
-    const e2 = h.engine();
+    const e2 = h.newEngine();
     e2.start();
     await e2.settled();
     expect(e2.view({}).runs[0]?.outcome).toBe('ok');
@@ -405,7 +405,7 @@ describe('sync engine', () => {
 
     const ref = createHarness(script());
     ref.addConnection('k1');
-    const e0 = ref.engine();
+    const e0 = ref.newEngine();
     e0.start();
     e0.requestSync('k1', 'initial');
     await e0.settled();
@@ -434,7 +434,7 @@ describe('sync engine', () => {
       reached();
       return new Promise((_r, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     };
-    const e1 = h.engine();
+    const e1 = h.newEngine();
     e1.start();
     e1.requestSync('k1', 'initial');
     await atPage;
@@ -446,7 +446,7 @@ describe('sync engine', () => {
     h.handle.sqlite.prepare("UPDATE sync_job SET state = 'running' WHERE state = 'queued'").run();
     h.reopen();
     block = false;
-    const e2 = h.engine();
+    const e2 = h.newEngine();
     e2.start();
     await e2.settled();
     expect(e2.view({}).runs[0]?.outcome).toBe('ok');
@@ -468,7 +468,7 @@ describe('coverage report across repository renames (§12.6)', () => {
 
   async function syncTwice(x: Harness, between: () => void): Promise<void> {
     x.addConnection('k1');
-    const e = x.engine();
+    const e = x.newEngine();
     e.start();
     e.requestSync('k1', 'initial');
     await e.settled();
@@ -489,7 +489,7 @@ describe('coverage report across repository renames (§12.6)', () => {
       { full_name: 'octocat/renamed', external_repository_id: 'r1', status: 'reachable' },
       { full_name: 'octocat/repo-2', external_repository_id: 'r2', status: 'reachable' },
     ]);
-    expect(h.engine().coverage('k1')).toMatchObject({ reachableCount: 2, excludedCount: 0, unreachable: [] });
+    expect(h.newEngine().coverage('k1')).toMatchObject({ reachableCount: 2, excludedCount: 0, unreachable: [] });
   });
 
   it('a renamed repository that is then lost reports only its new name as unreachable', async () => {
@@ -502,7 +502,7 @@ describe('coverage report across repository renames (§12.6)', () => {
       { full_name: 'octocat/renamed', external_repository_id: 'r1', status: 'unreachable' },
       { full_name: 'octocat/repo-2', external_repository_id: 'r2', status: 'reachable' },
     ]);
-    expect(h.engine().coverage('k1')).toMatchObject({
+    expect(h.newEngine().coverage('k1')).toMatchObject({
       reachableCount: 1,
       unreachable: [{ fullName: 'octocat/renamed', reason: 'not_found_or_no_access' }],
     });
@@ -519,6 +519,6 @@ describe('coverage report across repository renames (§12.6)', () => {
       { full_name: 'octocat/repo-1', external_repository_id: 'r3', status: 'reachable' },
       { full_name: 'octocat/repo-2', external_repository_id: 'r2', status: 'reachable' },
     ]);
-    expect(h.engine().coverage('k1').reachableCount).toBe(3);
+    expect(h.newEngine().coverage('k1').reachableCount).toBe(3);
   });
 });

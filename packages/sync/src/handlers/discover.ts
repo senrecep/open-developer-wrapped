@@ -1,9 +1,9 @@
 // connection.discover: viewer emails, capabilities, repository listing (§12.2).
-import type { Availability } from '@odw/domain';
+import type { Availability, InstantUtc } from '@odw/domain';
 import { normalizeEmail, toInstantUtc, toLocalDate } from '@odw/domain';
 import { isProviderFailure, isRetryableProviderError, type ProviderError, type RepositoryDTO } from '@odw/provider-sdk';
 import { developerTimeZone, id, recordIssue, resolveIssues, sensitiveSettings, upsertCoverageItem, type Store } from '../store.js';
-import { initialRangeStart } from '../time.js';
+import { initialRangeStart, localYear, localYearWindow } from '../time.js';
 import { calendarYearsDue } from './calendar.js';
 import { languagesDue } from './languages.js';
 import type { HandlerContext, HandlerResult } from './context.js';
@@ -166,16 +166,60 @@ function insertEmailAliases(
 const STREAM_CONTRIBUTED = 'contributed_repositories';
 const COVERAGE_FORBIDDEN = new Set(['pending_approval', 'sso_required', 'org_policy', 'ip_allowlist']);
 
-function coverageReason(e: ProviderError): string {
+/** Auth method whose token reads only its owner's repositories (and public ones). */
+const OWNER_SCOPED_AUTH = 'fine_grained_pat';
+
+function coverageReason(e: ProviderError, outsideTokenOwner: boolean): string {
+  if (outsideTokenOwner) return 'outside_token_owner';
   return e.kind === 'Forbidden' && COVERAGE_FORBIDDEN.has(e.cause) ? e.cause : 'not_found_or_no_access';
 }
 
 /**
- * Repositories the developer contributed to outside its memberships (report Decision 1): read each unknown one by
- * name and track it like a membership repository. One that cannot be read becomes an unreachable coverage row and an
- * issue; it never fails discovery.
+ * The contributions window: from 1 January (developer local time) of the earliest year any wanted range covers,
+ * the initial range or an earlier `rangeStart` of the connection's repositories, to now.
  */
-async function discoverContributed(ctx: HandlerContext): Promise<HandlerResult> {
+export function contributedWindow(store: Store, ctx: HandlerContext): { from: InstantUtc; to: InstantUtc } {
+  const now = ctx.clockNow();
+  const tz = developerTimeZone(store, ctx.conn.developerId);
+  let earliest = Date.parse(initialRangeStart(now, tz));
+  for (const r of store.all<{ range_start: string }>(
+    "SELECT range_start FROM sync_checkpoint WHERE connection_id = ? AND stream = 'commits'",
+    ctx.conn.id,
+  )) {
+    const ms = Date.parse(r.range_start);
+    if (!Number.isNaN(ms) && ms < earliest) earliest = ms;
+  }
+  return { from: localYearWindow(localYear(earliest, tz), tz).from, to: toInstantUtc(now) };
+}
+
+/**
+ * The token owner's login when the connection's token reads only its owner's repositories (fine-grained PAT), else
+ * null.
+ */
+function ownerScopedLogin(store: Store, ctx: HandlerContext): string | null {
+  if (ctx.conn.authMethodId !== OWNER_SCOPED_AUTH) return null;
+  const row = store.get<{ username: string | null }>(
+    `SELECT a.username FROM provider_connection c JOIN provider_account a ON a.id = c.provider_account_id
+      WHERE c.id = ?`,
+    ctx.conn.id,
+  );
+  return row?.username ?? null;
+}
+
+function ownerOf(fullName: string): string {
+  const slash = fullName.indexOf('/');
+  return (slash < 0 ? fullName : fullName.slice(0, slash)).toLowerCase();
+}
+
+/**
+ * The contributed-repositories pass (report Decision 1): lists the repositories the developer contributed to outside
+ * its memberships over the contributions window, reads each unknown one by name and tracks it like a membership
+ * repository (discovery then enqueues its `repo.commits` unless the user excluded it). One that cannot be read
+ * becomes an unreachable coverage row (reason `outside_token_owner` for an owner-scoped token and another owner)
+ * and an issue; it never fails discovery. Restricted (private) contribution counts are stored per year by
+ * `connection.calendar` in `coverage_restricted`.
+ */
+export async function discoverContributed(ctx: HandlerContext): Promise<HandlerResult> {
   const { store, conn, adapter, signal } = ctx;
   const list = adapter.listContributedRepositories?.bind(adapter);
   const get = adapter.getRepository?.bind(adapter);
@@ -189,8 +233,8 @@ async function discoverContributed(ctx: HandlerContext): Promise<HandlerResult> 
       ctx.now(),
     );
   };
-  const now = ctx.clockNow();
-  const range = { from: initialRangeStart(now, developerTimeZone(store, conn.developerId)), to: toInstantUtc(now) };
+  const range = contributedWindow(store, ctx);
+  const tokenOwner = ownerScopedLogin(store, ctx)?.toLowerCase() ?? null;
   try {
     for await (const page of list(range, signal)) {
       if (page.partial !== undefined) issue('partial_listing', { reason: page.partial.reason });
@@ -216,7 +260,8 @@ async function discoverContributed(ctx: HandlerContext): Promise<HandlerResult> 
           r = await get(c.fullName, signal);
         } catch (e) {
           if (!isProviderFailure(e) || (e.error.kind !== 'NotFound' && e.error.kind !== 'Forbidden')) throw e;
-          const reason = coverageReason(e.error);
+          // A token scoped to its owner cannot read another owner's private repository: not an access problem.
+          const reason = coverageReason(e.error, tokenOwner !== null && ownerOf(c.fullName) !== tokenOwner);
           store.tx(() => {
             upsertCoverageItem(
               store,
