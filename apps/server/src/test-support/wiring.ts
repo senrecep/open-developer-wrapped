@@ -13,7 +13,7 @@ import { createFakeProvider } from './fake-provider.js';
 import { TEST_DEPS_SDK } from './p2-harness.js';
 
 /** P2 dependencies with no providers and no connections: every connection operation is refused. */
-export function emptyP2(db: OdwDatabase): P2Deps & { engine: FakeEngine } {
+export function emptyP2(db: OdwDatabase, read?: P2Deps['read']): P2Deps & { engine: FakeEngine } {
   const refuse = (): never => {
     throw new ConnectionError(422, 'method_unavailable');
   };
@@ -34,7 +34,7 @@ export function emptyP2(db: OdwDatabase): P2Deps & { engine: FakeEngine } {
     coverage: missing,
     clearFlows: () => undefined,
   };
-  return { connections, engine: createFakeEngine(), identity: dbIdentityStore(db) };
+  return { connections, engine: createFakeEngine(), identity: dbIdentityStore(db), ...(read !== undefined ? { read } : {}) };
 }
 
 export interface TestWiring extends ServerWiring {

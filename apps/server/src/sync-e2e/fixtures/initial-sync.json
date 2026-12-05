@@ -1,0 +1,1069 @@
+{
+  "description": "Initial sync of a synthetic fine-grained-token account: validation, viewer, a two-repository membership listing in which one repository no longer resolves when read (GraphQL NOT_FOUND, the not-found answer for a repository outside the token's selection), commits, pull requests, a pull request opened by someone else that the viewer reviewed (with a third party's review too), languages and the contribution calendar.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "github-authentication-token-expiration": "2026-12-31 00:00:00 UTC"
+        },
+        "body": {
+          "login": "octocat-example",
+          "id": 80576,
+          "node_id": "U_kgDOAAE2wA",
+          "type": "User",
+          "name": "Example User"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewer"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "id": "U_kgDOAAE2wA",
+              "databaseId": 80576,
+              "login": "octocat-example",
+              "name": "Example User"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/emails?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": [
+          {
+            "email": "user@example.com",
+            "verified": true,
+            "primary": true,
+            "visibility": "private"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/user/repos?affiliation=owner%2Ccollaborator%2Corganization_member&visibility=all&sort=pushed&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": [
+          {
+            "id": 70001,
+            "node_id": "R_kgDOAAERcQ",
+            "name": "hello-example",
+            "full_name": "octocat-example/hello-example",
+            "private": false,
+            "visibility": "public",
+            "owner": {
+              "login": "octocat-example",
+              "id": 80576,
+              "node_id": "U_kgDOAAE2wA",
+              "type": "User",
+              "avatar_url": "https://avatars.example.com/u/80576"
+            },
+            "html_url": "https://github.com/octocat-example/hello-example",
+            "description": "Synthetic e2e repository",
+            "fork": false,
+            "archived": false,
+            "created_at": "2025-09-01T08:00:00Z",
+            "updated_at": "2026-05-20T08:00:00Z",
+            "pushed_at": "2026-05-21T08:00:00Z",
+            "default_branch": "main"
+          },
+          {
+            "id": 70002,
+            "node_id": "R_kgDOAAERcg",
+            "name": "vanished-tools",
+            "full_name": "octocat-example/vanished-tools",
+            "private": false,
+            "visibility": "public",
+            "owner": {
+              "login": "octocat-example",
+              "id": 80576,
+              "node_id": "U_kgDOAAE2wA",
+              "type": "User",
+              "avatar_url": "https://avatars.example.com/u/80576"
+            },
+            "html_url": "https://github.com/octocat-example/vanished-tools",
+            "description": null,
+            "fork": false,
+            "archived": false,
+            "created_at": "2025-09-01T08:00:00Z",
+            "updated_at": "2026-05-20T08:00:00Z",
+            "pushed_at": "2026-05-21T08:00:00Z",
+            "default_branch": "main"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "commitContributionRepos",
+          "variables": {
+            "from": "2025-01-01T00:00:00.000Z",
+            "to": "2025-12-31T23:59:59.999Z"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "contributionsCollection": {
+                "commitContributionsByRepository": [
+                  {
+                    "repository": {
+                      "id": "R_kgDOAAERcQ",
+                      "nameWithOwner": "octocat-example/hello-example",
+                      "isPrivate": false
+                    }
+                  }
+                ],
+                "pullRequestContributionsByRepository": []
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "commitContributionRepos",
+          "variables": {
+            "from": "2026-01-01T00:00:00.000Z",
+            "to": "2026-06-01T00:00:00.000Z"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "contributionsCollection": {
+                "commitContributionsByRepository": [
+                  {
+                    "repository": {
+                      "id": "R_kgDOAAERcQ",
+                      "nameWithOwner": "octocat-example/hello-example",
+                      "isPrivate": false
+                    }
+                  }
+                ],
+                "pullRequestContributionsByRepository": []
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/search/issues?q=is%3Apr+author%3Aoctocat-example+created%3A2025-01-01T00%3A00%3A00Z..2026-06-01T00%3A00%3A00Z&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "total_count": 1,
+          "incomplete_results": false,
+          "items": [
+            {
+              "repository_url": "https://api.github.com/repos/octocat-example/hello-example",
+              "title": "feat: greet the example"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "contributionsYear",
+          "variables": {
+            "from": "2025-01-01T00:00:00.000Z",
+            "to": "2025-12-31T23:59:59.999Z"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "contributionsCollection": {
+                "restrictedContributionsCount": 0,
+                "contributionCalendar": {
+                  "totalContributions": 3,
+                  "weeks": [
+                    {
+                      "contributionDays": [
+                        {
+                          "date": "2025-11-03",
+                          "contributionCount": 2
+                        },
+                        {
+                          "date": "2025-11-04",
+                          "contributionCount": 1
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "contributionsYear",
+          "variables": {
+            "from": "2026-01-01T00:00:00.000Z",
+            "to": "2026-06-01T00:00:00.000Z"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "contributionsCollection": {
+                "restrictedContributionsCount": 0,
+                "contributionCalendar": {
+                  "totalContributions": 4,
+                  "weeks": [
+                    {
+                      "contributionDays": [
+                        {
+                          "date": "2026-05-19",
+                          "contributionCount": 3
+                        },
+                        {
+                          "date": "2026-05-20",
+                          "contributionCount": 1
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "repoRefs",
+          "variables": {
+            "owner": "octocat-example",
+            "name": "hello-example",
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "repository": {
+              "refs": {
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "YnJhbmNoOjE="
+                },
+                "nodes": [
+                  {
+                    "name": "main",
+                    "target": {
+                      "oid": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "repoRefs",
+          "variables": {
+            "owner": "octocat-example",
+            "name": "vanished-tools",
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "repository": null
+          },
+          "errors": [
+            {
+              "type": "NOT_FOUND",
+              "path": [
+                "repository"
+              ],
+              "message": "Could not resolve to a Repository with the name 'octocat-example/vanished-tools'."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewerPullRequests",
+          "variables": {
+            "first": 50,
+            "states": [
+              "CLOSED",
+              "MERGED",
+              "OPEN"
+            ],
+            "orderField": "CREATED_AT"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "id": "U_kgDOAAE2wA",
+              "pullRequests": {
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "cHI6MQ=="
+                },
+                "nodes": [
+                  {
+                    "id": "PR_kwDOAAERcc4AAAAB",
+                    "number": 1,
+                    "title": "feat: greet the example",
+                    "state": "MERGED",
+                    "isDraft": false,
+                    "createdAt": "2026-05-18T08:00:00Z",
+                    "updatedAt": "2026-05-20T08:00:00Z",
+                    "mergedAt": "2026-05-20T08:00:00Z",
+                    "closedAt": "2026-05-20T08:00:00Z",
+                    "additions": 12,
+                    "deletions": 3,
+                    "changedFiles": 2,
+                    "commits": {
+                      "totalCount": 1
+                    },
+                    "author": {
+                      "__typename": "User",
+                      "login": "octocat-example",
+                      "id": "U_kgDOAAE2wA"
+                    },
+                    "repository": {
+                      "id": "R_kgDOAAERcQ",
+                      "nameWithOwner": "octocat-example/hello-example",
+                      "defaultBranchRef": {
+                        "name": "main"
+                      }
+                    },
+                    "body": "Synthetic pull request body"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewerReviewedPullRequests",
+          "variables": {
+            "from": "2025-01-01T00:00:00.000Z",
+            "to": "2025-12-31T23:59:59.999Z",
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "id": "U_kgDOAAE2wA",
+              "contributionsCollection": {
+                "pullRequestReviewContributions": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": []
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewerReviewedPullRequests",
+          "variables": {
+            "from": "2026-01-01T00:00:00.000Z",
+            "to": "2026-06-01T00:00:00.000Z",
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "id": "U_kgDOAAE2wA",
+              "contributionsCollection": {
+                "pullRequestReviewContributions": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": [
+                    {
+                      "occurredAt": "2026-05-22T08:00:00Z",
+                      "pullRequest": {
+                        "id": "PR_kwDOAAERcc4AAAAC",
+                        "number": 2,
+                        "title": "fix: tidy the example",
+                        "state": "OPEN",
+                        "isDraft": false,
+                        "createdAt": "2026-05-21T08:00:00Z",
+                        "updatedAt": "2026-05-22T08:00:00Z",
+                        "mergedAt": null,
+                        "closedAt": null,
+                        "additions": 4,
+                        "deletions": 1,
+                        "changedFiles": 1,
+                        "commits": {
+                          "totalCount": 1
+                        },
+                        "author": {
+                          "__typename": "User",
+                          "login": "octocat-2",
+                          "id": "U_kgDOAAAnEg"
+                        },
+                        "repository": {
+                          "id": "R_kgDOAAERcQ",
+                          "nameWithOwner": "octocat-example/hello-example",
+                          "defaultBranchRef": {
+                            "name": "main"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "occurredAt": "2026-05-19T09:00:00Z",
+                      "pullRequest": {
+                        "id": "PR_kwDOAAERcc4AAAAB",
+                        "number": 1,
+                        "title": "feat: greet the example",
+                        "state": "MERGED",
+                        "isDraft": false,
+                        "createdAt": "2026-05-18T08:00:00Z",
+                        "updatedAt": "2026-05-20T08:00:00Z",
+                        "mergedAt": "2026-05-20T08:00:00Z",
+                        "closedAt": "2026-05-20T08:00:00Z",
+                        "additions": 12,
+                        "deletions": 3,
+                        "changedFiles": 2,
+                        "commits": {
+                          "totalCount": 1
+                        },
+                        "author": {
+                          "__typename": "User",
+                          "login": "octocat-example",
+                          "id": "U_kgDOAAE2wA"
+                        },
+                        "repository": {
+                          "id": "R_kgDOAAERcQ",
+                          "nameWithOwner": "octocat-example/hello-example",
+                          "defaultBranchRef": {
+                            "name": "main"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "viewerRepositories",
+          "variables": {
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "repositories": {
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "cmVwbzox"
+                },
+                "nodes": [
+                  {
+                    "id": "R_kgDOAAERcQ",
+                    "nameWithOwner": "octocat-example/hello-example",
+                    "description": "Synthetic e2e repository",
+                    "pushedAt": "2026-05-21T08:00:00Z",
+                    "updatedAt": "2026-05-20T08:00:00Z",
+                    "defaultBranchRef": {
+                      "name": "main"
+                    },
+                    "languages": {
+                      "totalCount": 2,
+                      "edges": [
+                        {
+                          "size": 9000,
+                          "node": {
+                            "name": "TypeScript"
+                          }
+                        },
+                        {
+                          "size": 400,
+                          "node": {
+                            "name": "Shell"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "refHistory",
+          "variables": {
+            "owner": "octocat-example",
+            "name": "hello-example",
+            "qualifiedName": "refs/heads/main",
+            "first": 50,
+            "full": false
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "repository": {
+              "ref": {
+                "target": {
+                  "history": {
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": "Y3Vyc29yOjI="
+                    },
+                    "nodes": [
+                      {
+                        "oid": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                        "committedDate": "2026-05-20T07:05:00Z",
+                        "authoredDate": "2026-05-20T07:00:00Z",
+                        "parents": {
+                          "totalCount": 1,
+                          "nodes": [
+                            {
+                              "oid": "b2c3d4e5f60718293a4b5c6d7e8f901234567890"
+                            }
+                          ]
+                        },
+                        "author": {
+                          "email": "user@example.com",
+                          "name": "Example User",
+                          "date": "2026-05-20T10:00:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAE2wA",
+                            "login": "octocat-example"
+                          }
+                        }
+                      },
+                      {
+                        "oid": "b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+                        "committedDate": "2026-05-19T07:05:00Z",
+                        "authoredDate": "2026-05-19T07:00:00Z",
+                        "parents": {
+                          "totalCount": 0,
+                          "nodes": []
+                        },
+                        "author": {
+                          "email": "user@example.com",
+                          "name": "Example User",
+                          "date": "2026-05-19T10:00:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAE2wA",
+                            "login": "octocat-example"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/octocat-example/hello-example/pulls/1/commits?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": [
+          {
+            "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "commit": {
+              "message": "feat: greet the example"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "graphql": {
+          "documentId": "refHistory",
+          "variables": {
+            "owner": "octocat-example",
+            "name": "hello-example",
+            "qualifiedName": "refs/heads/main",
+            "first": 50,
+            "full": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "data": {
+            "repository": {
+              "ref": {
+                "target": {
+                  "history": {
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": "Y3Vyc29yOjI="
+                    },
+                    "nodes": [
+                      {
+                        "oid": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                        "committedDate": "2026-05-20T07:05:00Z",
+                        "authoredDate": "2026-05-20T07:00:00Z",
+                        "parents": {
+                          "totalCount": 1,
+                          "nodes": [
+                            {
+                              "oid": "b2c3d4e5f60718293a4b5c6d7e8f901234567890"
+                            }
+                          ]
+                        },
+                        "author": {
+                          "email": "user@example.com",
+                          "name": "Example User",
+                          "date": "2026-05-20T10:00:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAE2wA",
+                            "login": "octocat-example"
+                          }
+                        },
+                        "committer": {
+                          "email": "user@example.com",
+                          "name": "Example User",
+                          "date": "2026-05-20T10:00:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAE2wA",
+                            "login": "octocat-example"
+                          }
+                        },
+                        "message": "feat: greet the example",
+                        "additions": 12,
+                        "deletions": 3,
+                        "changedFilesIfAvailable": 2,
+                        "signature": null
+                      },
+                      {
+                        "oid": "b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+                        "committedDate": "2026-05-19T07:05:00Z",
+                        "authoredDate": "2026-05-19T07:00:00Z",
+                        "parents": {
+                          "totalCount": 0,
+                          "nodes": []
+                        },
+                        "author": {
+                          "email": "user@example.com",
+                          "name": "Example User",
+                          "date": "2026-05-19T10:00:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAE2wA",
+                            "login": "octocat-example"
+                          }
+                        },
+                        "committer": {
+                          "email": "user@example.com",
+                          "name": "Example User",
+                          "date": "2026-05-19T10:00:00+03:00",
+                          "user": {
+                            "id": "U_kgDOAAE2wA",
+                            "login": "octocat-example"
+                          }
+                        },
+                        "message": "chore: initial commit",
+                        "additions": 40,
+                        "deletions": 0,
+                        "changedFilesIfAvailable": 3,
+                        "signature": null
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/octocat-example/hello-example/pulls/1/reviews?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": [
+          {
+            "id": 90001,
+            "node_id": "PRR_kwDOAAERcc4AAV-B",
+            "user": {
+              "login": "octocat-2",
+              "id": 10002,
+              "node_id": "U_kgDOAAAnEg",
+              "type": "User"
+            },
+            "body": "Looks good",
+            "state": "APPROVED",
+            "submitted_at": "2026-05-19T08:00:00Z",
+            "commit_id": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/octocat-example/hello-example/pulls/1/comments?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/octocat-example/hello-example/pulls/2/reviews?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": [
+          {
+            "id": 90002,
+            "node_id": "PRR_kwDOAAERcc4AAV-C",
+            "user": {
+              "login": "octocat-example",
+              "id": 80576,
+              "node_id": "U_kgDOAAE2wA",
+              "type": "User"
+            },
+            "body": "Synthetic review body",
+            "state": "APPROVED",
+            "submitted_at": "2026-05-22T08:00:00Z",
+            "commit_id": "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+          },
+          {
+            "id": 90003,
+            "node_id": "PRR_kwDOAAERcc4AAV-D",
+            "user": {
+              "login": "octocat-2",
+              "id": 10002,
+              "node_id": "U_kgDOAAAnEg",
+              "type": "User"
+            },
+            "body": "Looks good",
+            "state": "COMMENTED",
+            "submitted_at": "2026-05-22T09:00:00Z",
+            "commit_id": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/octocat-example/hello-example/pulls/2/comments?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": []
+      }
+    }
+  ]
+}

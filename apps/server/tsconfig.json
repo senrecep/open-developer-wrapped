@@ -9,7 +9,9 @@
   ],
   "exclude": [
     "src/**/*.test.ts",
-    "src/test-support/**"
+    "src/test-support/**",
+    "src/sync-e2e/**",
+    "src/read-e2e/**"
   ],
   "references": [
     {
@@ -26,6 +28,12 @@
     },
     {
       "path": "../../packages/sync"
+    },
+    {
+      "path": "../../packages/analytics"
+    },
+    {
+      "path": "../../packages/reports"
     }
   ]
 }

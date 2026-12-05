@@ -13,9 +13,12 @@ import type { SetupToken } from '../setup-token.js';
 import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
+import type { DashboardBuilder } from '../read-model/dashboard.js';
 import { connectionRoutes } from './routes/connections.js';
+import { dashboardRoutes } from './routes/dashboard.js';
 import { identityRoutes } from './routes/identity.js';
 import { providerRoutes } from './routes/providers.js';
+import { repoRoutes } from './routes/repos.js';
 import { syncRoutes } from './routes/sync.js';
 
 /** What the HTTP layer knows about the active master key: never the key itself (dependency rule R11). */
@@ -43,6 +46,14 @@ export interface P2Deps {
   connections: ConnectionsService;
   engine: SyncEnginePort;
   identity: IdentityStore;
+  /** Dashboard read path (P3). Optional: defaults to the system clock and `buildDashboard` from @odw/reports. */
+  read?: ReadDeps;
+}
+
+export interface ReadDeps {
+  /** Clock for the dashboard's "today" and coverage months. */
+  now?: () => Date;
+  buildDashboard?: DashboardBuilder;
 }
 
 type Env = ApiEnv;
@@ -292,10 +303,20 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     return c.json({ user: { id: user.id, name: user.name, email: user.email }, timezone: setupState.get(db).timezone });
   });
 
-  api.get('/dashboard', requireSession, (c) => {
-    const list = deps.p2.connections.list();
-    return c.json({ state: list.length > 0 ? 'connected' : 'empty', connections: list });
-  });
+  // Dashboard and repository settings read the database only (no engine, no provider call). They expose connection
+  // and repository data, so like /connections they are admin-only (the instance has one admin; sign-up is disabled).
+  const read = deps.p2.read ?? {};
+  api.use('/dashboard/*', requireSession, requireAdmin);
+  api.route(
+    '/dashboard',
+    dashboardRoutes({
+      db,
+      now: read.now ?? (() => new Date()),
+      ...(read.buildDashboard !== undefined ? { build: read.buildDashboard } : {}),
+    }),
+  );
+  api.use('/repos/*', requireSession, requireAdmin);
+  api.route('/repos', repoRoutes(db, requireAdmin));
 
   // --- Provider connections, sync, identity (admin only) ------------------------------------------------------
   // `/x/*` also matches `/x` itself, so each prefix is guarded with one registration.
@@ -303,7 +324,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   api.route('/providers', providerRoutes(deps.p2.connections));
   api.route('/connections', connectionRoutes(deps.p2.connections, logger));
   api.route('/sync', syncRoutes(deps.p2.engine, deps.p2.connections));
-  api.route('/identity', identityRoutes(deps.p2.identity));
+  api.route('/identity', identityRoutes(deps.p2.identity, deps.p2.engine));
 
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
   return api;

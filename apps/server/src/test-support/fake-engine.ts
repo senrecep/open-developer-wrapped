@@ -1,6 +1,6 @@
 // In-memory SyncEngine for the server tests: records every call and keeps a small run list for the views.
 import type { ConnectionId } from '@odw/domain';
-import type { CoverageReport, RunView, SyncView } from '@odw/sync';
+import type { CoverageReport, ReattributeResult, RunView, SyncView } from '@odw/sync';
 import type { SyncEnginePort } from '../connections/ports.js';
 
 export interface FakeEngine extends SyncEnginePort {
@@ -8,13 +8,19 @@ export interface FakeEngine extends SyncEnginePort {
     requestSync: Array<{ connectionId: string; trigger: string }>;
     cancelConnection: string[];
     cancelRun: string[];
+    /** One entry per reattribute() call. */
+    reattribute: ReattributeResult[];
   };
   readonly runs: RunView[];
   started: boolean;
   stopped: boolean;
   /** requestSync throws this when set (failure paths). */
   failRequestSync: Error | undefined;
+  /** What the next reattribute() calls return. Default: all zeros. */
+  reattributeResult: ReattributeResult;
 }
+
+export const ZERO_REATTRIBUTION: Readonly<ReattributeResult> = Object.freeze({ attributed: 0, unattributed: 0, promoted: 0, statsJobsEnqueued: 0 });
 
 const EMPTY_COUNTS: RunView['jobCounts'] = {
   queued: 0,
@@ -31,11 +37,12 @@ const EMPTY_COUNTS: RunView['jobCounts'] = {
 export function createFakeEngine(now: () => Date = () => new Date()): FakeEngine {
   let seq = 0;
   const engine: FakeEngine = {
-    calls: { requestSync: [], cancelConnection: [], cancelRun: [] },
+    calls: { requestSync: [], cancelConnection: [], cancelRun: [], reattribute: [] },
     runs: [],
     started: false,
     stopped: false,
     failRequestSync: undefined,
+    reattributeResult: { ...ZERO_REATTRIBUTION },
 
     start() {
       engine.started = true;
@@ -83,6 +90,12 @@ export function createFakeEngine(now: () => Date = () => new Date()): FakeEngine
           r.outcome = 'cancelled';
         }
       }
+    },
+
+    reattribute(): ReattributeResult {
+      const result = { ...engine.reattributeResult };
+      engine.calls.reattribute.push(result);
+      return { ...result };
     },
 
     view(q): SyncView {

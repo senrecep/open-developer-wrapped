@@ -18,10 +18,12 @@
   "dependencies": {
     "@better-auth/passkey": "1.7.29",
     "@hono/node-server": "2.1.11",
+    "@odw/analytics": "workspace:*",
     "@odw/db": "workspace:*",
     "@odw/domain": "workspace:*",
     "@odw/provider-github": "workspace:*",
     "@odw/provider-sdk": "workspace:*",
+    "@odw/reports": "workspace:*",
     "@odw/sync": "workspace:*",
     "better-auth": "1.7.29",
     "better-sqlite3": "13.2.0",

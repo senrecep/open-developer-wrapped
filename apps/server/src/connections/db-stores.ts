@@ -5,10 +5,11 @@ import {
   connectionsRepo,
   credentials,
   disconnectConnection,
+  DuplicateAliasError,
   DuplicateConnectionError,
   type OdwDatabase,
 } from '@odw/db';
-import { DuplicateConnection, type ConnectionStore, type CredentialRowStore, type IdentityStore } from './ports.js';
+import { DuplicateAlias, DuplicateConnection, type ConnectionStore, type CredentialRowStore, type IdentityStore } from './ports.js';
 
 export function dbConnectionStore(db: OdwDatabase): ConnectionStore {
   return {
@@ -42,6 +43,7 @@ export function dbCredentialRowStore(db: OdwDatabase): CredentialRowStore {
 export function dbIdentityStore(db: OdwDatabase): IdentityStore {
   return {
     list: () => aliasesRepo.list(db),
+    get: (id) => aliasesRepo.get(db, id),
     setStatus(id, s) {
       try {
         aliasesRepo.setStatus(db, id, s);
@@ -52,5 +54,14 @@ export function dbIdentityStore(db: OdwDatabase): IdentityStore {
       }
     },
     confirmAllSuggested: () => aliasesRepo.confirmAllSuggested(db),
+    add(emailNorm) {
+      try {
+        return aliasesRepo.addManualEmail(db, emailNorm);
+      } catch (err) {
+        if (err instanceof DuplicateAliasError) throw new DuplicateAlias();
+        throw err;
+      }
+    },
+    evidenceCounts: () => aliasesRepo.evidenceCounts(db),
   };
 }

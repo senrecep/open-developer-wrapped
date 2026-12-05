@@ -1,0 +1,145 @@
+import type { CheckpointRecord, RepoCommitsJobState } from '@odw/db';
+import type { InstantUtc } from '@odw/domain';
+import { describe, expect, it } from 'vitest';
+import { deriveCoverageCells, MAX_COVERAGE_MONTHS, type CoverageRepository } from './coverage.js';
+
+const NOW = '2026-12-05T12:00:00.000Z' as InstantUtc;
+
+function repo(o: Partial<CoverageRepository> = {}): CoverageRepository {
+  return { id: 'r1', connectionId: 'conn-a', fullName: 'octocat/app', accessState: 'accessible', pushedAt: null, ...o };
+}
+
+function checkpoint(o: Partial<CheckpointRecord> = {}): CheckpointRecord {
+  return {
+    id: 'cp-r1',
+    connectionId: 'conn-a',
+    repositoryId: 'r1',
+    stream: 'commits',
+    cursor: null,
+    queryHash: 'q',
+    authorFilterHash: null,
+    highWatermark: null,
+    maxObservedDate: null,
+    lastTipSha: null,
+    rangeStart: '2026-06-01T00:00:00.000Z',
+    lastCompletedAt: '2026-12-01T00:00:00.000Z',
+    lastReconciledAt: null,
+    status: 'idle',
+    walkMode: null,
+    restartCount: 0,
+    incompleteRuns: 0,
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...o,
+  };
+}
+
+function job(o: Partial<RepoCommitsJobState> = {}): RepoCommitsJobState {
+  return { repositoryId: 'r1', state: 'succeeded', lastErrorCode: null, ...o };
+}
+
+function cells(o: { repositories?: CoverageRepository[]; checkpoints?: CheckpointRecord[]; latestJobs?: RepoCommitsJobState[]; timezone?: string; now?: InstantUtc }) {
+  return deriveCoverageCells({
+    repositories: o.repositories ?? [repo()],
+    checkpoints: o.checkpoints ?? [],
+    latestJobs: o.latestJobs ?? [],
+    timezone: o.timezone ?? 'UTC',
+    now: o.now ?? NOW,
+  });
+}
+
+const months = (list: ReturnType<typeof cells>) => list.map((c) => c.month);
+const statuses = (list: ReturnType<typeof cells>) => [...new Set(list.map((c) => c.status))];
+
+describe('deriveCoverageCells', () => {
+  it('covers the default window (January of the previous year) as not_synced before the first walk', () => {
+    const list = cells({});
+    expect(list).toHaveLength(24);
+    expect(list[0]?.month).toBe('2025-01');
+    expect(list.at(-1)?.month).toBe('2026-12');
+    expect(statuses(list)).toEqual(['not_synced']);
+    expect(list.every((c) => c.reason === undefined && c.pushedInMonth === false)).toBe(true);
+  });
+
+  type Row = { name: string; cp?: Partial<CheckpointRecord> | null; job?: Partial<RepoCommitsJobState>; access?: string; status: string; reason?: string };
+  const table: Row[] = [
+    { name: 'idle checkpoint with a completed walk', cp: {}, status: 'synced' },
+    { name: 'idle checkpoint that never completed', cp: { lastCompletedAt: null }, status: 'not_synced' },
+    { name: 'walk in progress', cp: { status: 'in_progress' }, status: 'not_synced' },
+    { name: 'partial checkpoint', cp: { status: 'partial' }, status: 'failed', reason: 'partial' },
+    { name: 'failed checkpoint, error code from the job', cp: { status: 'failed' }, job: { state: 'retry_wait', lastErrorCode: 'rate_limited' }, status: 'failed', reason: 'rate_limited' },
+    { name: 'failed job without a code', cp: {}, job: { state: 'failed' }, status: 'failed', reason: 'failed' },
+    { name: 'job blocked on auth', cp: {}, job: { state: 'blocked_auth', lastErrorCode: 'auth_revoked' }, status: 'failed', reason: 'auth_revoked' },
+    { name: 'a running job does not fail a synced repository', cp: {}, job: { state: 'running' }, status: 'synced' },
+    { name: 'lost access wins over everything', cp: {}, access: 'lost', status: 'failed', reason: 'access_lost' },
+  ];
+
+  it.each(table)('$name → $status', (row) => {
+    const list = cells({
+      repositories: [repo({ accessState: row.access ?? 'accessible' })],
+      checkpoints: row.cp === undefined || row.cp === null ? [] : [checkpoint(row.cp)],
+      latestJobs: row.job === undefined ? [] : [job(row.job)],
+    });
+    const inRange = list.filter((c) => c.month >= '2026-06');
+    expect(statuses(inRange)).toEqual([row.status]);
+    expect([...new Set(inRange.map((c) => c.reason))]).toEqual([row.reason]);
+  });
+
+  it('starts at the checkpoint range start and marks a push month', () => {
+    const list = cells({ repositories: [repo({ pushedAt: '2026-09-14T08:00:00.000Z' })], checkpoints: [checkpoint()] });
+    expect(months(list)).toEqual(['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
+    expect(list.filter((c) => c.pushedInMonth).map((c) => c.month)).toEqual(['2026-09']);
+  });
+
+  it('reaches back to an earlier push as not_synced months before the walk range', () => {
+    const list = cells({ repositories: [repo({ pushedAt: '2026-03-02T00:00:00.000Z' })], checkpoints: [checkpoint()] });
+    expect(list[0]).toMatchObject({ month: '2026-03', status: 'not_synced', pushedInMonth: true });
+    expect(list.filter((c) => c.month < '2026-06').every((c) => c.status === 'not_synced')).toBe(true);
+    expect(list.filter((c) => c.month >= '2026-06').every((c) => c.status === 'synced')).toBe(true);
+  });
+
+  it('marks every month failed (with the reason) when the repository failed, even before the range start', () => {
+    const list = cells({ repositories: [repo({ pushedAt: '2026-03-02T00:00:00.000Z' })], checkpoints: [checkpoint({ status: 'failed' })], latestJobs: [job({ state: 'failed', lastErrorCode: 'server_error' })] });
+    expect(statuses(list)).toEqual(['failed']);
+    expect(list.every((c) => c.reason === 'server_error')).toBe(true);
+  });
+
+  it('keeps the oldest range start when a repository has several checkpoints', () => {
+    const list = cells({ checkpoints: [checkpoint({ id: 'a' }), checkpoint({ id: 'b', connectionId: 'conn-b', rangeStart: '2026-02-01T00:00:00.000Z' })] });
+    expect(list[0]?.month).toBe('2026-02');
+  });
+
+  it('ignores connection-level checkpoints and jobs of other repositories', () => {
+    const list = cells({ checkpoints: [checkpoint({ repositoryId: null })], latestJobs: [job({ repositoryId: 'r2', state: 'failed' })] });
+    expect(list[0]?.month).toBe('2025-01');
+    expect(statuses(list)).toEqual(['not_synced']);
+  });
+
+  it('gives deleted repositories no cells and keeps the repository order', () => {
+    const list = cells({ repositories: [repo({ id: 'b', fullName: 'octocat/b' }), repo({ id: 'gone', accessState: 'deleted' }), repo({ id: 'a', fullName: 'octocat/a' })] });
+    expect([...new Set(list.map((c) => c.repositoryId))]).toEqual(['b', 'a']);
+  });
+
+  it('uses civil months in the developer time zone', () => {
+    // 2026-12-31T22:00Z is already January 2027 in Istanbul (UTC+3).
+    const now = '2026-12-31T22:00:00.000Z' as InstantUtc;
+    expect(cells({ now }).at(-1)?.month).toBe('2026-12');
+    const tz = cells({ now, timezone: 'Europe/Istanbul' });
+    expect(tz[0]?.month).toBe('2026-01');
+    expect(tz.at(-1)?.month).toBe('2027-01');
+    const pushed = cells({ now, timezone: 'Europe/Istanbul', repositories: [repo({ pushedAt: '2026-11-30T22:30:00.000Z' })] });
+    expect(pushed.filter((c) => c.pushedInMonth).map((c) => c.month)).toEqual(['2026-12']);
+  });
+
+  it('clamps a range start in the future to the current month and caps very old ranges', () => {
+    expect(months(cells({ checkpoints: [checkpoint({ rangeStart: '2030-01-01T00:00:00.000Z' })] }))).toEqual(['2026-12']);
+    const old = cells({ checkpoints: [checkpoint({ rangeStart: '1900-01-01T00:00:00.000Z' })] });
+    expect(old).toHaveLength(MAX_COVERAGE_MONTHS);
+    expect(old.at(-1)?.month).toBe('2026-12');
+  });
+
+  it('falls back to the default window when the stored range start or push date is malformed', () => {
+    const list = cells({ repositories: [repo({ pushedAt: 'last week' })], checkpoints: [checkpoint({ rangeStart: 'garbage' })] });
+    expect(list[0]?.month).toBe('2025-01');
+    expect(list.some((c) => c.pushedInMonth)).toBe(false);
+  });
+});

@@ -148,9 +148,11 @@ describe('POST /api/connections/token', () => {
 
     const list = await json<{ connections: ConnectionJson[] }>(await c.h.get('/api/connections', c.cookie));
     expect(list.connections.map((x) => x.id)).toEqual([conn.id]);
-    const dash = await json<{ state: string; connections: ConnectionJson[] }>(await c.h.get('/api/dashboard', c.cookie));
-    expect(dash.state).toBe('connected');
-    expect(dash.connections).toHaveLength(1);
+    const dash = await json<{ state: string; header: { providers: Array<{ connectionId: string }> }; kpis: unknown[] }>(await c.h.get('/api/dashboard', c.cookie));
+    // Connected but nothing synced yet: the dashboard lists the connection and has no data to show.
+    expect(dash.state).toBe('empty');
+    expect(dash.header.providers.map((p) => p.connectionId)).toEqual([conn.id]);
+    expect(dash.kpis).toHaveLength(8);
   });
 
   it('records the connected account as a confirmed identity alias', async () => {
@@ -583,21 +585,33 @@ describe('identity review', () => {
       );
     expect(await statusOf()).toEqual({ 'alias-a': 'suggested', 'alias-b': 'suggested', 'alias-c': 'suggested' });
 
-    expect(await json(await c.h.post('/api/identity/aliases/alias-a/confirm', undefined, c.cookie))).toEqual({ ok: true });
-    expect(await json(await c.h.post('/api/identity/aliases/alias-b/reject', undefined, c.cookie))).toEqual({ ok: true });
+    const zero = { attributed: 0, unattributed: 0, promoted: 0, statsJobsEnqueued: 0 };
+    expect(await json(await c.h.post('/api/identity/aliases/alias-a/confirm', undefined, c.cookie))).toEqual({
+      alias: expect.objectContaining({ id: 'alias-a', status: 'confirmed', evidenceCount: 0 }),
+      reattribution: zero,
+    });
+    expect(await json(await c.h.post('/api/identity/aliases/alias-b/reject', undefined, c.cookie))).toEqual({
+      alias: expect.objectContaining({ id: 'alias-b', status: 'rejected' }),
+      reattribution: zero,
+    });
     expect(await statusOf()).toEqual({ 'alias-a': 'confirmed', 'alias-b': 'rejected', 'alias-c': 'suggested' });
 
-    expect(await json(await c.h.post('/api/identity/aliases/confirm-all', undefined, c.cookie))).toEqual({ confirmed: 1 });
+    expect(await json(await c.h.post('/api/identity/aliases/confirm-all', undefined, c.cookie))).toEqual({
+      confirmed: 1,
+      aliases: expect.any(Array),
+      reattribution: zero,
+    });
     expect(await statusOf()).toEqual({ 'alias-a': 'confirmed', 'alias-b': 'rejected', 'alias-c': 'confirmed' });
 
     const unknown = await c.h.post('/api/identity/aliases/nope/confirm', undefined, c.cookie);
     expect(unknown.status).toBe(404);
     expect(await json(unknown)).toEqual({ error: 'not_found' });
+    expect(c.h.engine.calls.reattribute).toHaveLength(3);
   });
 });
 
 describe('access control', () => {
-  const ROUTES: Array<{ method: 'GET' | 'POST' | 'DELETE'; path: string }> = [
+  const ROUTES: Array<{ method: 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT'; path: string }> = [
     { method: 'GET', path: '/api/providers' },
     { method: 'GET', path: '/api/connections' },
     { method: 'POST', path: '/api/connections/token' },
@@ -614,14 +628,26 @@ describe('access control', () => {
     { method: 'POST', path: '/api/identity/aliases/confirm-all' },
     { method: 'POST', path: '/api/identity/aliases/a1/confirm' },
     { method: 'POST', path: '/api/identity/aliases/a1/reject' },
+    { method: 'POST', path: '/api/identity/aliases' },
+    { method: 'PATCH', path: '/api/repos/r1' },
+    { method: 'PUT', path: '/api/repos/settings' },
+    { method: 'POST', path: '/api/repos/groups' },
+    { method: 'DELETE', path: '/api/repos/groups/g1' },
+  ];
+  /** Read routes: admin-only like the routes above (they expose connection and repository data). */
+  const READ_ROUTES: Array<{ method: 'GET'; path: string }> = [
+    { method: 'GET', path: '/api/dashboard' },
+    { method: 'GET', path: '/api/dashboard?year=2026' },
+    { method: 'GET', path: '/api/repos' },
   ];
 
-  const send = (h: P2Harness, r: (typeof ROUTES)[number], headers: Record<string, string>) =>
-    h.request(r.path, { method: r.method, headers: r.method === 'POST' ? { ...headers, 'content-type': 'application/json' } : headers, ...(r.method === 'POST' ? { body: '{}' } : {}) });
+  const withBody = (m: string) => m === 'POST' || m === 'PATCH' || m === 'PUT';
+  const send = (h: P2Harness, r: { method: string; path: string }, headers: Record<string, string>) =>
+    h.request(r.path, { method: r.method, headers: withBody(r.method) ? { ...headers, 'content-type': 'application/json' } : headers, ...(withBody(r.method) ? { body: '{}' } : {}) });
 
   it('answers 401 without a session', async () => {
     const c = await setup();
-    for (const r of ROUTES) {
+    for (const r of [...ROUTES, ...READ_ROUTES]) {
       const res = await send(c.h, r, { origin: c.h.origin });
       expect(res.status, `${r.method} ${r.path}`).toBe(401);
       expect(await json(res)).toEqual({ error: 'unauthorized' });
@@ -648,6 +674,12 @@ describe('access control', () => {
       expect(res.status, `${r.method} ${r.path}`).toBe(403);
       expect(await json(res)).toEqual({ error: 'forbidden' });
     }
+    for (const r of READ_ROUTES) {
+      const res = await send(c.h, r, { origin: c.h.origin, cookie: c.cookie });
+      expect(res.status, `${r.method} ${r.path}`).toBe(403);
+      expect(await json(res)).toEqual({ error: 'forbidden' });
+    }
+    expect(c.h.engine.calls.reattribute).toEqual([]);
   });
 });
 

@@ -8,6 +8,7 @@ import { createApp } from './app.js';
 import { createAuth } from './auth.js';
 import { createLogger } from './logger.js';
 import { SetupToken } from './setup-token.js';
+import { createFakeDashboard } from './test-support/fake-dashboard.js';
 import { emptyP2 } from './test-support/wiring.js';
 
 const PASSWORD = 'correct horse battery staple';
@@ -73,7 +74,8 @@ function makeHarness(options: { secure?: boolean; trustedProxies?: string[] } = 
     setupToken,
     logger,
     clock: () => now,
-    p2: emptyP2(handle.db),
+    // The report layer has its own tests; here the dashboard is one more session-protected route.
+    p2: emptyP2(handle.db, { now: () => new Date(now), buildDashboard: createFakeDashboard().build }),
   });
   // Better Auth's memory rate-limit store is process-wide; a distinct client address per harness keeps tests apart.
   harnessCount += 1;
@@ -301,7 +303,11 @@ describe('sessions and Better Auth', () => {
 
     const dash = await get(h, '/api/dashboard', { cookie });
     expect(dash.status).toBe(200);
-    expect(await dash.json()).toEqual({ state: 'empty', connections: [] });
+    const dashBody = (await dash.json()) as { state: string; kpis: unknown[]; header: { period: { start: string } } };
+    expect(dashBody.state).toBe('empty');
+    expect(dashBody.kpis).toHaveLength(8);
+    expect(dashBody.header.period.start).toMatch(/^\d{4}-01-01$/);
+    expect((await get(h, '/api/dashboard?year=20x6', { cookie })).status).toBe(400);
 
     const session = await get(h, '/api/auth/get-session', { cookie });
     expect(session.status).toBe(200);

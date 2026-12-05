@@ -2,7 +2,7 @@
 // @odw/db repositories) and the sync engine; tests substitute their own.
 import type { aliasesRepo, ConnectionRow, EncryptedCredential } from '@odw/db';
 import type { ConnectionId } from '@odw/domain';
-import type { SyncEngine } from '@odw/sync';
+import type { ReattributeResult, SyncEngine } from '@odw/sync';
 
 export type ConnectionRecord = ConnectionRow;
 export type ConnectionStatus = ConnectionRow['status'];
@@ -37,14 +37,32 @@ export interface CredentialRowStore {
 
 export type AliasView = ReturnType<(typeof aliasesRepo)['list']>[number];
 
+/** An email alias with this normalized address already exists (any status). */
+export class DuplicateAlias extends Error {
+  override readonly name = 'DuplicateAlias';
+  constructor() {
+    super('alias already exists');
+  }
+}
+
 export interface IdentityStore {
   list(): AliasView[];
+  /** The alias with this id, or undefined. */
+  get(id: string): AliasView | undefined;
   /** False when no alias has this id. */
   setStatus(id: string, status: 'confirmed' | 'rejected'): boolean;
   confirmAllSuggested(): number;
+  /**
+   * Adds a confirmed manual email alias (`emailNorm` already normalized). Throws {@link DuplicateAlias} when an email
+   * alias with this address exists in any status.
+   */
+  add(emailNorm: string): AliasView;
+  /** Distinct SHAs of stored commits and walked SHAs whose author matches each alias, keyed by alias id. */
+  evidenceCounts(): Map<string, number>;
 }
 
 export type SyncEnginePort = SyncEngine;
+export type { ReattributeResult };
 
 /** A failure the HTTP layer turns into `{error: code}` with `status`. */
 export class ConnectionError extends Error {

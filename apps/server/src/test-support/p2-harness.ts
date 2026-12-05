@@ -13,9 +13,10 @@ import { createAuth } from '../auth.js';
 import { createCredentialSource, type ConnectionCredentials, type CredentialSourceOptions } from '../connections/credential-source.js';
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore } from '../connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from '../connections/deps-factory.js';
-import type { ConnectionStore } from '../connections/ports.js';
+import type { ConnectionStore, SyncEnginePort } from '../connections/ports.js';
 import { createConnectionsService, type ConnectionsService } from '../connections/service.js';
 import { createLogger, createRedactingLogger, type Logger } from '../logger.js';
+import type { DashboardBuilder } from '../read-model/dashboard.js';
 import { SetupToken } from '../setup-token.js';
 import { createTestClock, type TestClock } from './clock.js';
 import { createFakeEngine, type FakeEngine } from './fake-engine.js';
@@ -33,9 +34,25 @@ export const TEST_DEPS_SDK: DepsFactorySdk = {
 };
 
 export interface P2HarnessOptions {
-  keyring: CredentialSourceOptions['keyring'];
+  /**
+   * Keyring of the credential source. Default: none — sealing a credential throws and opening one fails as an unknown
+   * key. Tests that never store credentials leave it out, so they need not import the secrets module (rule R11).
+   */
+  keyring?: CredentialSourceOptions['keyring'];
   /** OAuth client values configured for the fake provider. Default: both. */
   client?: { id: boolean; secret: boolean };
+  /** Dashboard builder behind GET /api/dashboard. Default: `buildDashboard` from @odw/reports. */
+  dashboard?: DashboardBuilder;
+  /**
+   * An already migrated database to serve instead of a new temp one (the read e2e tests share the sync harness's).
+   * The caller owns it: `close()` leaves it open.
+   */
+  database?: DatabaseHandle;
+  /**
+   * The sync engine behind the connection and identity routes instead of the fake (the read e2e tests pass the real
+   * engine of the sync harness). `engine` then still holds the unused fake.
+   */
+  syncEngine?: SyncEnginePort;
 }
 
 export interface P2Harness {
@@ -58,6 +75,8 @@ export interface P2Harness {
   get(path: string, cookie?: string, headers?: Record<string, string>): Promise<Response>;
   post(path: string, body?: unknown, cookie?: string, headers?: Record<string, string>): Promise<Response>;
   del(path: string, cookie?: string, headers?: Record<string, string>): Promise<Response>;
+  /** JSON write with another method (PATCH, PUT, DELETE with a body). */
+  send(method: string, path: string, body?: unknown, cookie?: string, headers?: Record<string, string>): Promise<Response>;
   /** Creates the admin account and returns a session cookie header. */
   signIn(): Promise<string>;
   close(): void;
@@ -65,10 +84,20 @@ export interface P2Harness {
 
 let harnessCount = 0;
 
-export function createP2Harness(o: P2HarnessOptions): P2Harness {
+/** A keyring with no key: every seal throws, every open fails as an unknown key. */
+const NO_KEYRING: CredentialSourceOptions['keyring'] = {
+  get active(): never {
+    throw new Error('this test harness holds no keyring: pass one to store credentials');
+  },
+  byId: new Map(),
+};
+
+export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   const dir = mkdtempSync(join(tmpdir(), 'odw-p2-test-'));
-  const handle = openDatabase(join(dir, 'data', 'odw.db'));
-  runMigrations(handle.db);
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  const ownsDatabase = o.database === undefined;
+  const handle = o.database ?? openDatabase(join(dir, 'data', 'odw.db'));
+  if (ownsDatabase) runMigrations(handle.db);
   const webDist = join(dir, 'web');
   mkdirSync(webDist, { recursive: true });
   writeFileSync(join(webDist, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>');
@@ -79,6 +108,7 @@ export function createP2Harness(o: P2HarnessOptions): P2Harness {
   const origin = 'http://localhost:3000';
   const clock = createTestClock();
   const engine = createFakeEngine(() => clock.now());
+  const routedEngine: SyncEnginePort = o.syncEngine ?? engine;
 
   const client = o.client ?? { id: true, secret: true };
   const registry = createProviderRegistry();
@@ -92,7 +122,7 @@ export function createP2Harness(o: P2HarnessOptions): P2Harness {
   const connections = dbConnectionStore(handle.db);
   let factory: ProviderDepsFactory | undefined;
   const credentials = createCredentialSource({
-    keyring: o.keyring,
+    keyring: o.keyring ?? NO_KEYRING,
     rows: dbCredentialRowStore(handle.db),
     connections,
     authFor: (conn, signal) => {
@@ -120,7 +150,7 @@ export function createP2Harness(o: P2HarnessOptions): P2Harness {
     factory,
     credentials,
     connections,
-    engine,
+    engine: routedEngine,
     clients: { [FAKE_PROVIDER_ID]: { clientId: client.id, clientSecret: client.secret } },
     publicOrigin: origin,
     clock,
@@ -138,7 +168,12 @@ export function createP2Harness(o: P2HarnessOptions): P2Harness {
     keyInfo: { keyId: 'kid-test-01', source: 'file', path: '/secrets/odw.key' },
     setupToken,
     logger,
-    p2: { connections: service, engine, identity: dbIdentityStore(handle.db) },
+    p2: {
+      connections: service,
+      engine: routedEngine,
+      identity: dbIdentityStore(handle.db),
+      read: { now: () => clock.now(), ...(o.dashboard !== undefined ? { buildDashboard: o.dashboard } : {}) },
+    },
   });
 
   // Better Auth's rate-limit store is process-wide: a distinct client address per harness keeps tests apart.
@@ -155,14 +190,18 @@ export function createP2Harness(o: P2HarnessOptions): P2Harness {
 
   const withCookie = (cookie: string | undefined, headers: Record<string, string>) => ({ ...(cookie !== undefined ? { cookie } : {}), ...headers });
 
-  function post(path: string, body?: unknown, cookie?: string, headers: Record<string, string> = {}) {
+  function send(method: string, path: string, body?: unknown, cookie?: string, headers: Record<string, string> = {}) {
     const h: Record<string, string> = { origin, ...withCookie(cookie, headers) };
-    const init: RequestInit = { method: 'POST', headers: h };
+    const init: RequestInit = { method, headers: h };
     if (body !== undefined) {
       init.body = JSON.stringify(body);
       h['content-type'] = 'application/json';
     }
     return request(path, init);
+  }
+
+  function post(path: string, body?: unknown, cookie?: string, headers: Record<string, string> = {}) {
+    return send('POST', path, body, cookie, headers);
   }
 
   async function signIn(): Promise<string> {
@@ -194,10 +233,11 @@ export function createP2Harness(o: P2HarnessOptions): P2Harness {
     request,
     get: (path, cookie, headers = {}) => request(path, { headers: withCookie(cookie, headers) }),
     post,
+    send,
     del: (path, cookie, headers = {}) => request(path, { method: 'DELETE', headers: { origin, ...withCookie(cookie, headers) } }),
     signIn,
     close() {
-      handle.close();
+      if (ownsDatabase) handle.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };
