@@ -1,0 +1,92 @@
+# Privacy
+
+Open Developer Wrapped is self-hosted. Your data stays in your instance's SQLite database; there is no telemetry and
+no outbound traffic except to the providers you connect. This page lists what a sync collects and how to remove it.
+The full classification is in the architecture report §11.2 to §11.7.
+
+## What is collected
+
+| Data | Collected | Notes |
+|---|---|---|
+| Provider account id, login, avatar URL | Yes | Identifies the connection |
+| Your email addresses and commit author emails | Yes | Needed to attribute commits to you. Never included in shares |
+| Repository names and descriptions | Yes (descriptions: setting, default store) | Private repository names are redacted in shares |
+| Commit SHA, dates, parents, line stats | Yes | Sums only, no per-file data |
+| Commit messages | **No, by default** (`not_collected`) | See below |
+| Pull request titles | Yes, by default (setting) | Shown in local dashboard lists only, never shared |
+| Pull request descriptions, review and comment bodies | **Never** | Not mapped by the provider adapter |
+| Source code, file contents, diffs, file paths | **Never** | See "No source-code endpoints" |
+| Raw API responses | **Never stored** | Parsed into typed rows, then discarded |
+
+### Commit messages: `not_collected` by default
+
+At ingest the message is parsed into its length, its conventional-commit type (for example `feat` or `fix`) and its
+`Co-authored-by` trailers. With the default setting `not_collected` the text itself is then dropped: the database
+keeps those derived columns and marks the message `not_collected`. Storing full messages is an opt-in (`store`).
+
+Switching from `store` back to `not_collected` clears the stored text in existing rows and runs the secure-delete
+steps below.
+
+### Pull request titles and repository descriptions
+
+Both default to `store`, so dashboard lists can show them locally. They can be switched to `not_collected`. They are
+never part of a share: shares are built from an allow-list of aggregates and names you explicitly reveal.
+
+## No source-code endpoints
+
+Every provider request goes through a route allow-list (see [provider-guide.md](provider-guide.md)). The GitHub
+allow-list contains no contents, git data, blob, archive, tarball, zipball, compare or file endpoints and no write
+methods; GraphQL is limited to a fixed set of read-only query documents. A request outside the list is refused before
+it leaves the server. The one commit-detail endpoint used for line stats keeps the totals and discards any per-file
+patch while parsing.
+
+The GitHub App and fine-grained token need the **Contents: read** permission only because GitHub ties commit history
+to it ([github-setup.md](github-setup.md)).
+
+## Credentials
+
+- Provider tokens are encrypted at rest with AES-256-GCM using the instance master key, which lives in a key file
+  outside the database.
+- Device codes, OAuth `state` and PKCE verifiers live only in server memory, for at most 15 minutes, and never reach
+  the browser.
+- No API response contains a token, refresh token, device code or client secret.
+- GitHub App client credentials come from the environment only and are never written to the database.
+
+## Disconnecting
+
+**Connections → Disconnect** asks whether to keep or delete the collected data. In both cases:
+
+1. Running sync jobs for the connection are cancelled.
+2. The provider grant is revoked where supported (the GitHub App with a client secret). Personal access tokens
+   cannot be revoked by the instance; delete them at GitHub. A failed revocation is reported but does not stop the
+   disconnect.
+3. All stored credentials of the connection are deleted.
+
+Then:
+
+- **Keep data** (`keep_data`): the connection is disabled. Its repositories, commits and pull requests stay in your
+  statistics; nothing new is synced.
+- **Delete data** (`delete_data`): every row the connection owns is deleted in one transaction (commit and pull request
+  observations, reviews, comments, languages, contribution days, coverage, checkpoints, sync jobs and runs, aliases
+  it suggested, and the connection itself). Shared rows that no other connection references any more are removed too.
+  Data of your other connections is not touched.
+
+### Secure delete
+
+SQLite normally leaves deleted data in free pages. Open Developer Wrapped opens the database with
+`PRAGMA secure_delete=ON`, so deleted content is overwritten, and runs `PRAGMA wal_checkpoint(TRUNCATE)` after a
+data delete so it does not linger in the write-ahead log.
+
+Backups and replicas you made earlier still contain the deleted data until you delete or rotate them.
+
+## Logs
+
+- Provider errors, requests and job payloads are never passed to the logger as they are. Typed serializers write
+  only allow-listed fields: error kind and enum values, job id, type, state and attempt (with the dedupe key hashed),
+  and request method plus route template (no query values, no headers).
+- As a backstop, pino `redact` removes known secret paths such as `*.headers.authorization`,
+  `err.request.headers.authorization`, `*.token`, `*.access_token`, `*.refresh_token`, `*.client_secret` and
+  `*.deviceCode`, plus `commit.message` and `pr.title`.
+- A test seeds tokens deep inside log calls and asserts that no token, client secret or email address appears in the
+  log output or in any API response.
+- Key handling logs key file paths and key ids, never key material.
