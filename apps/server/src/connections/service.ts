@@ -1,0 +1,504 @@
+// The connections module (report §11.2, §11.3): connect with a pasted token, the OAuth device and web flows,
+// disconnect, and the JSON views the HTTP layer returns. Device codes, OAuth states and PKCE verifiers live only in
+// the memory maps below; none of them, and no token, ever appears in a returned value.
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { asConnectionId, type ProviderId } from '@odw/domain';
+import {
+  isProviderFailure,
+  type AuthMethodDescriptor,
+  type AuthStrategy,
+  type Clock,
+  type Credentials,
+  type ProviderAdapter,
+  type ProviderFactory,
+  type ProviderRegistry,
+  type RedactingLogger,
+  type RevokeResult,
+  type Secret,
+  type TokenSet,
+} from '@odw/provider-sdk';
+import type { CoverageReport, RunView } from '@odw/sync';
+import { z } from 'zod';
+import { inMemoryCredentials, type ConnectionCredentials } from './credential-source.js';
+import type { ProviderDepsFactory, ProviderTarget } from './deps-factory.js';
+import {
+  ConnectionError,
+  DuplicateConnection,
+  type ConnectionRecord,
+  type ConnectionStore,
+  type DisconnectMode,
+  type SyncEnginePort,
+} from './ports.js';
+import { createSecret } from './secret.js';
+
+export const DEVICE_FLOW_TTL_MS = 15 * 60 * 1000;
+export const WEB_FLOW_TTL_MS = 10 * 60 * 1000;
+export const OAUTH_CALLBACK_PATH = '/api/connections/oauth/callback';
+/** Runs considered per connection when building its view (the active run and the latest finished one). */
+const VIEW_RUN_LIMIT = 10;
+
+/** Which OAuth client values are configured per provider (the values themselves stay in the provider factory). */
+export type ProviderClients = Readonly<Record<string, { clientId: boolean; clientSecret: boolean }>>;
+
+export interface AuthMethodView {
+  id: string;
+  kind: 'oauth' | 'token';
+  flows?: Array<'web' | 'device'>;
+  access: 'read_only' | 'read_write';
+  coverage: 'single_owner' | 'all_accessible' | 'installations';
+  createUrl?: string;
+  requiredScopes: string[];
+  available: boolean;
+}
+
+export interface ProviderView {
+  id: string;
+  displayName: string;
+  authMethods: AuthMethodView[];
+}
+
+export interface ConnectionView {
+  id: string;
+  provider: string;
+  login: string;
+  authMethodId: string;
+  status: ConnectionRecord['status'];
+  writeCapable: boolean;
+  scopes: string[];
+  tokenExpiresAt: string | null;
+  createdAt: string;
+  lastRun: RunView | null;
+  activeRun: RunView | null;
+}
+
+export interface DeviceStartView {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresAt: string;
+  intervalSec: number;
+}
+
+export type DevicePollView = { status: 'pending' | 'slow_down' | 'expired' | 'denied' } | { status: 'complete'; connection: ConnectionView };
+
+export interface DisconnectView {
+  revoke: RevokeResult;
+  dataDeleted: boolean;
+}
+
+export interface ConnectionsServiceOptions {
+  registry: ProviderRegistry;
+  factory: ProviderDepsFactory;
+  credentials: ConnectionCredentials;
+  connections: ConnectionStore;
+  engine: SyncEnginePort;
+  clients: ProviderClients;
+  /** ODW_PUBLIC_URL origin: the OAuth redirect URI is built from it. */
+  publicOrigin: string;
+  clock: Clock;
+  logger: RedactingLogger;
+}
+
+export interface ConnectionsService {
+  listProviders(): ProviderView[];
+  list(): ConnectionView[];
+  get(id: string): ConnectionView;
+  connectWithToken(body: unknown, signal: AbortSignal): Promise<ConnectionView>;
+  startDevice(body: unknown, userId: string, signal: AbortSignal): Promise<DeviceStartView>;
+  pollDevice(body: unknown, userId: string, signal: AbortSignal): Promise<DevicePollView>;
+  /** The provider authorization URL to redirect the browser to. */
+  startWeb(provider: string, authMethodId: string | undefined, userId: string, signal: AbortSignal): Promise<URL>;
+  completeWeb(p: { code?: string | undefined; state?: string | undefined; error?: string | undefined }, userId: string, signal: AbortSignal): Promise<ConnectionView>;
+  disconnect(id: string, mode: DisconnectMode, signal: AbortSignal): Promise<DisconnectView>;
+  requestSync(id: string): { runId: string; deduped: boolean };
+  coverage(id: string): CoverageReport;
+  /** Drops every pending device and web flow (shutdown). */
+  clearFlows(): void;
+}
+
+const idSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/);
+const tokenBodySchema = z.object({
+  provider: idSchema,
+  authMethodId: idSchema,
+  token: z.string().trim().min(1).max(4096),
+  acknowledgeWriteScope: z.boolean().optional(),
+});
+const deviceStartSchema = z.object({ provider: idSchema, authMethodId: idSchema });
+const devicePollSchema = z.object({ flowId: z.string().min(1).max(128) });
+
+const KNOWN_CHECK_CODES = new Set(['auth_expired', 'missing_scope', 'forbidden_scope_present', 'pending_approval']);
+
+const invalidBody = () => new ConnectionError(400, 'invalid_body');
+const methodUnavailable = () => new ConnectionError(422, 'method_unavailable');
+const notFound = () => new ConnectionError(404, 'connection_not_found');
+
+/** Maps a provider-side failure during connect to an API error; anything unexpected propagates (500). */
+function toConnectError(err: unknown): unknown {
+  if (err instanceof ConnectionError) return err;
+  if (isProviderFailure(err)) {
+    const e = err.error;
+    if (e.kind === 'AuthExpired') return new ConnectionError(422, 'auth_expired');
+    if (e.kind === 'Forbidden') {
+      if (e.cause === 'pending_approval' || e.cause === 'missing_scope') return new ConnectionError(422, e.cause);
+      return new ConnectionError(422, 'connection_check_failed');
+    }
+    return new ConnectionError(502, 'provider_unavailable');
+  }
+  // Route guard denials, DNS and socket errors: the provider could not be reached as configured.
+  if (err instanceof Error && (err.name === 'RouteDeniedError' || 'code' in err)) return new ConnectionError(502, 'provider_unavailable');
+  return err;
+}
+
+const randomToken = () => randomBytes(32).toString('base64url');
+const pkceChallenge = (verifier: string) => createHash('sha256').update(verifier).digest('base64url');
+
+interface DeviceFlow {
+  userId: string;
+  target: ProviderTarget;
+  descriptor: AuthMethodDescriptor;
+  deviceCode: Secret;
+  intervalMs: number;
+  nextPollAt: number;
+  expiresAt: number;
+  polling: boolean;
+}
+
+interface WebFlow {
+  userId: string;
+  target: ProviderTarget;
+  descriptor: AuthMethodDescriptor;
+  verifier: string | undefined;
+  expiresAt: number;
+}
+
+export function createConnectionsService(o: ConnectionsServiceOptions): ConnectionsService {
+  const deviceFlows = new Map<string, DeviceFlow>();
+  const webFlows = new Map<string, WebFlow>();
+  const now = () => o.clock.now().getTime();
+  const redirectUri = `${o.publicOrigin}${OAUTH_CALLBACK_PATH}`;
+
+  function prune(): void {
+    const t = now();
+    for (const [k, f] of deviceFlows) if (f.expiresAt <= t) deviceFlows.delete(k);
+    for (const [k, f] of webFlows) if (f.expiresAt <= t) webFlows.delete(k);
+  }
+
+  function factoryFor(provider: string): ProviderFactory | undefined {
+    if (!o.registry.list().some((m) => m.id === provider)) return undefined;
+    return o.registry.get(provider);
+  }
+
+  const hasClientId = (provider: string) => o.clients[provider]?.clientId === true;
+  const hasClientSecret = (provider: string) => o.clients[provider]?.clientSecret === true;
+
+  /** The flows of an OAuth method this server can run: device needs a client id, web also needs the secret. */
+  function oauthFlows(provider: string, d: Extract<AuthMethodDescriptor, { kind: 'oauth' }>): Array<'web' | 'device'> {
+    if (!hasClientId(provider)) return [];
+    return d.flows.filter((f) => f === 'device' || hasClientSecret(provider));
+  }
+
+  function methodView(provider: string, d: AuthMethodDescriptor): AuthMethodView {
+    if (d.kind === 'token') {
+      return { id: d.id, kind: 'token', access: d.access, coverage: d.coverage, createUrl: d.createUrl, requiredScopes: [...d.requiredScopes], available: true };
+    }
+    const flows = oauthFlows(provider, d);
+    return { id: d.id, kind: 'oauth', flows, access: d.access, coverage: d.coverage, requiredScopes: [...d.scopes], available: flows.length > 0 };
+  }
+
+  function view(row: ConnectionRecord): ConnectionView {
+    const runs = o.engine.view({ connectionId: row.id, limitRuns: VIEW_RUN_LIMIT }).runs.filter((r) => r.connectionId === row.id);
+    const finished = runs.filter((r) => r.finishedAt !== null).sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''));
+    return {
+      id: row.id,
+      provider: row.provider,
+      login: row.login,
+      authMethodId: row.authMethodId,
+      status: row.status,
+      writeCapable: row.writeCapable,
+      scopes: [...row.scopes],
+      tokenExpiresAt: o.credentials.tokenExpiresAt(row.id),
+      createdAt: row.createdAt,
+      lastRun: finished[0] ?? null,
+      activeRun: runs.find((r) => r.finishedAt === null) ?? null,
+    };
+  }
+
+  function row(id: string): ConnectionRecord {
+    if (id.length === 0 || id.length > 128) throw notFound();
+    const r = o.connections.get(asConnectionId(id));
+    if (r === undefined) throw notFound();
+    return r;
+  }
+
+  function newTarget(provider: ProviderId, authMethodId: string, factory: ProviderFactory): ProviderTarget {
+    const instanceBaseUrl = factory.manifest.defaultBaseUrl;
+    // Self-managed instances (a user-supplied base URL) arrive with the providers that need them.
+    if (instanceBaseUrl === undefined) throw invalidBody();
+    return { id: asConnectionId(randomUUID()), provider, instanceBaseUrl, authMethodId };
+  }
+
+  async function authFor(target: ProviderTarget, signal: AbortSignal): Promise<AuthStrategy> {
+    try {
+      return await o.factory.authFor(target, signal);
+    } catch (err) {
+      throw toConnectError(err);
+    }
+  }
+
+  /** Validates `creds`, stores the connection and its encrypted credentials, and queues the initial sync. */
+  async function finishConnect(target: ProviderTarget, descriptor: AuthMethodDescriptor, creds: Credentials, signal: AbortSignal): Promise<ConnectionView> {
+    let adapter: ProviderAdapter;
+    let validation: Awaited<ReturnType<AuthStrategy['validate']>>;
+    let checkScopes: string[] | undefined;
+    try {
+      adapter = await o.factory.adapterFor(target, inMemoryCredentials(target.id, creds), signal);
+      const check = await adapter.validateConnection(signal);
+      if (!check.ok) throw new ConnectionError(422, KNOWN_CHECK_CODES.has(check.code) ? check.code : 'connection_check_failed');
+      checkScopes = check.scopes;
+      validation = await adapter.auth.validate(creds, signal);
+    } catch (err) {
+      throw toConnectError(err);
+    }
+    let created: ConnectionRecord;
+    try {
+      created = o.connections.create({
+        id: target.id,
+        provider: target.provider,
+        instanceBaseUrl: target.instanceBaseUrl,
+        authMethodId: target.authMethodId,
+        externalAccountId: validation.account.externalAccountId,
+        login: validation.account.username,
+        credentialScopeKey: validation.credentialScopeKey,
+        scopes: [...(validation.scopes ?? checkScopes ?? [])],
+        writeCapable: descriptor.access === 'read_write',
+      });
+    } catch (err) {
+      if (err instanceof DuplicateConnection) throw new ConnectionError(409, 'already_connected');
+      throw err;
+    }
+    const stored: Credentials =
+      creds.kind === 'token' && validation.expiresAt !== undefined && creds.expiresAt === undefined ? { ...creds, expiresAt: validation.expiresAt } : creds;
+    try {
+      o.credentials.store(created, stored);
+    } catch (err) {
+      // No connection without credentials: undo the insert.
+      o.connections.disconnect(created.id, 'delete_data');
+      throw err;
+    }
+    o.logger.info(
+      { event: 'connection.created', connectionId: created.id, provider: created.provider, authMethodId: created.authMethodId },
+      'provider connection created',
+    );
+    try {
+      o.engine.requestSync(created.id, 'initial');
+    } catch (err) {
+      o.logger.warn({ event: 'connection.initial_sync_failed', connectionId: created.id, err }, 'could not queue the initial sync');
+    }
+    return view(created);
+  }
+
+  function oauthMethod(provider: string, authMethodId: string | undefined, flow: 'web' | 'device') {
+    const factory = factoryFor(provider);
+    if (factory === undefined) throw invalidBody();
+    const descriptor = factory.manifest.authMethods.find(
+      (m): m is Extract<AuthMethodDescriptor, { kind: 'oauth' }> => m.kind === 'oauth' && (authMethodId === undefined || m.id === authMethodId) && m.flows.includes(flow),
+    );
+    if (descriptor === undefined) throw authMethodId === undefined ? methodUnavailable() : invalidBody();
+    if (!oauthFlows(provider, descriptor).includes(flow)) throw methodUnavailable();
+    return { factory, descriptor };
+  }
+
+  return {
+    listProviders() {
+      return o.registry.list().map((m) => ({ id: m.id, displayName: m.displayName, authMethods: m.authMethods.map((d) => methodView(m.id, d)) }));
+    },
+
+    list() {
+      return o.connections.list().map(view);
+    },
+
+    get(id) {
+      return view(row(id));
+    },
+
+    async connectWithToken(body, signal) {
+      const parsed = tokenBodySchema.safeParse(body);
+      if (!parsed.success) throw invalidBody();
+      const { provider, authMethodId, token, acknowledgeWriteScope } = parsed.data;
+      const factory = factoryFor(provider);
+      if (factory === undefined) throw invalidBody();
+      const descriptor = factory.manifest.authMethods.find((m) => m.id === authMethodId && m.kind === 'token');
+      if (descriptor === undefined) throw invalidBody();
+      if (descriptor.access === 'read_write' && acknowledgeWriteScope !== true) throw new ConnectionError(422, 'write_scope_not_acknowledged');
+      const target = newTarget(provider, authMethodId, factory);
+      const creds: Credentials = { kind: 'token', authMethodId, token: createSecret(token) };
+      return finishConnect(target, descriptor, creds, signal);
+    },
+
+    async startDevice(body, userId, signal) {
+      prune();
+      const parsed = deviceStartSchema.safeParse(body);
+      if (!parsed.success) throw invalidBody();
+      const { factory, descriptor } = oauthMethod(parsed.data.provider, parsed.data.authMethodId, 'device');
+      const target = newTarget(parsed.data.provider, descriptor.id, factory);
+      const auth = await authFor(target, signal);
+      if (auth.beginDeviceAuthorization === undefined || auth.pollDeviceAuthorization === undefined) throw methodUnavailable();
+      let da: Awaited<ReturnType<NonNullable<AuthStrategy['beginDeviceAuthorization']>>>;
+      try {
+        da = await auth.beginDeviceAuthorization(signal);
+      } catch (err) {
+        throw toConnectError(err);
+      }
+      const t = now();
+      const ttlMs = Math.min(DEVICE_FLOW_TTL_MS, Math.max(0, da.expiresInSec) * 1000);
+      const intervalMs = Math.max(1, da.intervalSec) * 1000;
+      const flowId = randomToken();
+      deviceFlows.set(flowId, {
+        userId,
+        target,
+        descriptor,
+        deviceCode: da.deviceCode,
+        intervalMs,
+        nextPollAt: t + intervalMs,
+        expiresAt: t + ttlMs,
+        polling: false,
+      });
+      o.logger.info({ event: 'connection.device_started', provider: target.provider }, 'device authorization started');
+      return {
+        flowId,
+        userCode: da.userCode,
+        verificationUri: da.verificationUri,
+        expiresAt: new Date(t + ttlMs).toISOString(),
+        intervalSec: intervalMs / 1000,
+      };
+    },
+
+    async pollDevice(body, userId, signal) {
+      prune();
+      const parsed = devicePollSchema.safeParse(body);
+      if (!parsed.success) throw invalidBody();
+      const flowId = parsed.data.flowId;
+      const flow = deviceFlows.get(flowId);
+      if (flow === undefined || flow.userId !== userId) return { status: 'expired' };
+      const t = now();
+      // Polling early, or while another poll is in flight, never reaches the provider.
+      if (flow.polling || t < flow.nextPollAt) return { status: 'pending' };
+      flow.polling = true;
+      try {
+        const auth = await authFor(flow.target, signal);
+        if (auth.pollDeviceAuthorization === undefined) throw methodUnavailable();
+        let res: Awaited<ReturnType<NonNullable<AuthStrategy['pollDeviceAuthorization']>>>;
+        try {
+          res = await auth.pollDeviceAuthorization(flow.deviceCode, signal);
+        } catch (err) {
+          flow.nextPollAt = now() + flow.intervalMs;
+          throw toConnectError(err);
+        }
+        switch (res.status) {
+          case 'pending':
+            flow.nextPollAt = now() + flow.intervalMs;
+            return { status: 'pending' };
+          case 'slow_down':
+            flow.intervalMs = Math.max(flow.intervalMs, Math.max(1, res.intervalSec) * 1000);
+            flow.nextPollAt = now() + flow.intervalMs;
+            return { status: 'slow_down' };
+          case 'expired':
+          case 'denied':
+            deviceFlows.delete(flowId);
+            return { status: res.status };
+          case 'complete': {
+            deviceFlows.delete(flowId);
+            const creds: Credentials = { kind: 'oauth', authMethodId: flow.target.authMethodId, tokens: res.tokens };
+            return { status: 'complete', connection: await finishConnect(flow.target, flow.descriptor, creds, signal) };
+          }
+        }
+      } finally {
+        flow.polling = false;
+      }
+    },
+
+    async startWeb(provider, authMethodId, userId, signal) {
+      prune();
+      const { factory, descriptor } = oauthMethod(provider, authMethodId, 'web');
+      const target = newTarget(provider, descriptor.id, factory);
+      const auth = await authFor(target, signal);
+      if (auth.beginAuthorization === undefined || auth.completeAuthorization === undefined) throw methodUnavailable();
+      const state = randomToken();
+      const verifier = descriptor.pkce === 'required' || descriptor.pkce === 'supported' ? randomToken() : undefined;
+      const url = auth.beginAuthorization({ redirectUri, state, ...(verifier !== undefined ? { codeChallenge: pkceChallenge(verifier) } : {}) });
+      webFlows.set(state, { userId, target, descriptor, verifier, expiresAt: now() + WEB_FLOW_TTL_MS });
+      o.logger.info({ event: 'connection.web_started', provider: target.provider }, 'OAuth authorization started');
+      return url;
+    },
+
+    async completeWeb(p, userId, signal) {
+      prune();
+      const flow = p.state !== undefined ? webFlows.get(p.state) : undefined;
+      // Single use: the state is gone after the first callback, whatever its outcome.
+      if (p.state !== undefined) webFlows.delete(p.state);
+      if (flow === undefined || flow.userId !== userId || flow.expiresAt <= now()) throw new ConnectionError(400, 'invalid_state');
+      if (p.error !== undefined) throw new ConnectionError(422, p.error === 'access_denied' ? 'access_denied' : 'oauth_failed');
+      if (p.code === undefined || p.code === '') throw new ConnectionError(422, 'oauth_failed');
+      const auth = await authFor(flow.target, signal);
+      if (auth.completeAuthorization === undefined) throw methodUnavailable();
+      let tokens: TokenSet;
+      try {
+        tokens = await auth.completeAuthorization({
+          code: p.code,
+          redirectUri,
+          ...(flow.verifier !== undefined ? { codeVerifier: flow.verifier } : {}),
+        });
+      } catch (err) {
+        const mapped = toConnectError(err);
+        throw mapped instanceof ConnectionError && mapped.status === 422 ? new ConnectionError(422, 'oauth_failed') : mapped;
+      }
+      const creds: Credentials = { kind: 'oauth', authMethodId: flow.target.authMethodId, tokens };
+      return finishConnect(flow.target, flow.descriptor, creds, signal);
+    },
+
+    async disconnect(id, mode, signal) {
+      const conn = row(id);
+      await o.engine.cancelConnection(conn.id);
+      // A refresh started by a cancelled job may still be running: stop it before reading the tokens to revoke, so
+      // it can neither rotate them under the revoke nor store them again after the delete below.
+      await o.credentials.invalidate(conn.id);
+      let revoke: RevokeResult = 'not_supported';
+      let creds: Credentials | undefined;
+      try {
+        creds = o.credentials.read(conn);
+      } catch (err) {
+        o.logger.warn({ event: 'connection.revoke_unreadable', connectionId: conn.id, err }, 'stored credentials could not be decrypted');
+        revoke = 'failed';
+      }
+      if (creds !== undefined) {
+        try {
+          const auth = await o.factory.authFor(conn, signal);
+          revoke = auth.revoke === undefined ? 'not_supported' : await auth.revoke(creds, signal);
+        } catch (err) {
+          // Revocation is best effort; the local credentials are deleted regardless.
+          o.logger.warn({ event: 'connection.revoke_failed', connectionId: conn.id, err }, 'credential revocation failed');
+          revoke = 'failed';
+        }
+      }
+      const { deletedRows } = o.connections.disconnect(conn.id, mode);
+      o.logger.info({ event: 'connection.disconnected', connectionId: conn.id, mode, revoke, deletedRows }, 'provider connection disconnected');
+      return { revoke, dataDeleted: mode === 'delete_data' };
+    },
+
+    requestSync(id) {
+      const conn = row(id);
+      if (conn.status === 'disabled') throw new ConnectionError(409, 'connection_disabled');
+      return o.engine.requestSync(conn.id, 'manual');
+    },
+
+    coverage(id) {
+      return o.engine.coverage(row(id).id);
+    },
+
+    clearFlows() {
+      deviceFlows.clear();
+      webFlows.clear();
+    },
+  };
+}
+

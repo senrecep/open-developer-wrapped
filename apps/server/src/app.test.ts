@@ -8,6 +8,7 @@ import { createApp } from './app.js';
 import { createAuth } from './auth.js';
 import { createLogger } from './logger.js';
 import { SetupToken } from './setup-token.js';
+import { emptyP2 } from './test-support/wiring.js';
 
 const PASSWORD = 'correct horse battery staple';
 const ADMIN = { name: 'Admin Person', email: 'Admin@Example.com', password: PASSWORD };
@@ -72,6 +73,7 @@ function makeHarness(options: { secure?: boolean; trustedProxies?: string[] } = 
     setupToken,
     logger,
     clock: () => now,
+    p2: emptyP2(handle.db),
   });
   // Better Auth's memory rate-limit store is process-wide; a distinct client address per harness keeps tests apart.
   harnessCount += 1;

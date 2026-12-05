@@ -1,6 +1,8 @@
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { CidrError, parseCidrList } from './client-ip.js';
+import { assertValidCron, DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
+import { parseProviderIds, providerClientsFromEnv, UnknownProviderError } from './providers.js';
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -25,12 +27,22 @@ export interface ServerConfig {
    * the client address through X-Forwarded-For (see client-ip.ts).
    */
   trustedProxies: string[];
+  /** ODW_PROVIDERS: enabled provider ids (validated against the known providers). */
+  providers: string[];
+  /** ODW_SYNC_CRON: when the scheduled sync runs (server time). */
+  syncCron: string;
+  /** ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1: provider base URLs may resolve to private-network addresses. */
+  allowPrivateProviderHosts: boolean;
+  /** ODW_<ID>_CLIENT_ID per enabled provider (public OAuth app ids; absent when unset). */
+  providerClientIds: Record<string, string>;
 }
 
 /** Secret inputs, kept apart from {@link ServerConfig} so a config object can never leak them when printed. */
 export interface SecretEnv {
   appEncryptionKey: string | undefined;
   sessionSecret: string | undefined;
+  /** ODW_<ID>_CLIENT_SECRET per enabled provider (absent when unset). */
+  providerClientSecrets: Record<string, string>;
 }
 
 /** An empty value means "use the default" (docker compose passes unset variables as ""). */
@@ -47,6 +59,9 @@ const envSchema = z.object({
   ODW_LOG_LEVEL: optionalString,
   ODW_TRUSTED_PROXIES: optionalString,
   BETTER_AUTH_TELEMETRY: optionalString,
+  ODW_PROVIDERS: optionalString,
+  ODW_SYNC_CRON: optionalString,
+  ODW_ALLOW_PRIVATE_PROVIDER_HOSTS: optionalString,
 });
 
 export class ConfigError extends Error {
@@ -121,6 +136,34 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     warnings.push('ODW_TRUSTED_PROXIES contains a /0 range: every client can choose its own address through X-Forwarded-For');
   }
 
+  let providers: string[];
+  try {
+    providers = parseProviderIds(e.ODW_PROVIDERS);
+  } catch (err) {
+    if (err instanceof UnknownProviderError) throw new ConfigError(err.message);
+    throw err;
+  }
+  const syncCron = e.ODW_SYNC_CRON?.trim() ?? DEFAULT_SYNC_CRON;
+  try {
+    assertValidCron(syncCron);
+  } catch {
+    throw new ConfigError('ODW_SYNC_CRON is not a valid cron expression');
+  }
+  const allowPrivate = e.ODW_ALLOW_PRIVATE_PROVIDER_HOSTS;
+  if (allowPrivate !== undefined && allowPrivate !== '0' && allowPrivate !== '1') {
+    throw new ConfigError('ODW_ALLOW_PRIVATE_PROVIDER_HOSTS must be 0 or 1');
+  }
+  const clients = providerClientsFromEnv(providers, env);
+  const providerClientIds: Record<string, string> = {};
+  const providerClientSecrets: Record<string, string> = {};
+  for (const [id, c] of Object.entries(clients)) {
+    if (c.clientId !== undefined) providerClientIds[id] = c.clientId;
+    if (c.clientSecret !== undefined) providerClientSecrets[id] = c.clientSecret;
+    if (c.clientSecret !== undefined && c.clientId === undefined) {
+      warnings.push(`a client secret is set for provider "${id}" without a client id: its OAuth sign-in stays unavailable`);
+    }
+  }
+
   const config: ServerConfig = {
     publicOrigin: publicUrl.origin,
     secure: publicUrl.protocol === 'https:',
@@ -133,11 +176,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     webDist: abs(e.ODW_WEB_DIST ?? 'apps/web/dist'),
     logLevel: logLevel as LogLevel,
     trustedProxies,
+    providers,
+    syncCron,
+    allowPrivateProviderHosts: allowPrivate === '1',
+    providerClientIds,
   };
   const blank = (v: string | undefined) => (v === undefined || v.trim() === '' ? undefined : v);
   const secrets: SecretEnv = {
     appEncryptionKey: blank(env['APP_ENCRYPTION_KEY']),
     sessionSecret: blank(env['SESSION_SECRET']),
+    providerClientSecrets,
   };
   return { config, secrets, warnings };
 }

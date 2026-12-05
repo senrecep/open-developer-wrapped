@@ -1,0 +1,668 @@
+// End-to-end tests of the provider-connection API: the real connections module, credential store and SDK HTTP stack
+// over a fake provider whose hosts are answered by MSW. Nothing leaves the process.
+import { createHash } from 'node:crypto';
+import { developersRepo, identityAlias, providerCredential, user } from '@odw/db';
+import { asConnectionId } from '@odw/domain';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { createKeyring, generateKeyMaterial, MasterKey } from '../secrets/index.js';
+import { finishRun } from '../test-support/fake-engine.js';
+import { API_BASE, AUTH_BASE, createFakeHub, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FAKE_PROVIDER_ID, fakeToken, METHOD, type FakeHub } from '../test-support/fixtures/provider.js';
+import { createP2Harness, type P2Harness, type P2HarnessOptions } from '../test-support/p2-harness.js';
+
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
+const harnesses: P2Harness[] = [];
+afterEach(() => {
+  while (harnesses.length > 0) harnesses.pop()?.close();
+});
+
+interface Ctx {
+  h: P2Harness;
+  hub: FakeHub;
+  cookie: string;
+}
+
+async function setup(o: Partial<Pick<P2HarnessOptions, 'client'>> = {}): Promise<Ctx> {
+  const keyring = createKeyring(new MasterKey(generateKeyMaterial(), 'env', null));
+  const h = createP2Harness({ keyring, ...o });
+  harnesses.push(h);
+  const hub = createFakeHub();
+  server.use(...hub.handlers);
+  const cookie = await h.signIn();
+  return { h, hub, cookie };
+}
+
+const OCTOCAT = { id: 583231, login: 'octocat' };
+const CLASSIC_SCOPES = 'repo, read:user, user:email';
+
+interface ConnectionJson {
+  id: string;
+  provider: string;
+  login: string;
+  authMethodId: string;
+  status: string;
+  writeCapable: boolean;
+  scopes: string[];
+  tokenExpiresAt: string | null;
+  lastRun: { runId: string; outcome: string | null } | null;
+  activeRun: { runId: string } | null;
+}
+
+async function json<T = Record<string, unknown>>(res: Response): Promise<T> {
+  return (await res.json()) as T;
+}
+
+/** Connects a fine-grained token for `account` and returns the connection. */
+async function connectFineGrained(c: Ctx, account = OCTOCAT): Promise<{ conn: ConnectionJson; token: string }> {
+  const token = fakeToken.fineGrained();
+  c.hub.grant(token, account);
+  const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token }, c.cookie);
+  expect(res.status).toBe(201);
+  return { conn: (await json<{ connection: ConnectionJson }>(res)).connection, token };
+}
+
+/** Runs the device flow to completion and returns the connection. */
+async function connectDevice(c: Ctx): Promise<ConnectionJson> {
+  const start = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app }, c.cookie);
+  expect(start.status).toBe(200);
+  const { flowId, intervalSec } = await json<{ flowId: string; intervalSec: number }>(start);
+  c.hub.devicePolls.push('complete');
+  c.h.clock.advance(intervalSec * 1000);
+  const poll = await c.h.post('/api/connections/device/poll', { flowId }, c.cookie);
+  const body = await json<{ status: string; connection: ConnectionJson }>(poll);
+  expect(body.status).toBe('complete');
+  return body.connection;
+}
+
+function credentialRows(h: P2Harness) {
+  return h.handle.db.select().from(providerCredential).all();
+}
+
+describe('GET /api/providers', () => {
+  it('lists the auth methods with what this server can run', async () => {
+    const c = await setup();
+    const res = await c.h.get('/api/providers', c.cookie);
+    expect(res.status).toBe(200);
+    const { providers } = await json<{ providers: Array<{ id: string; authMethods: Array<Record<string, unknown>> }> }>(res);
+    expect(providers).toHaveLength(1);
+    const methods = providers[0]?.authMethods ?? [];
+    expect(methods.map((m) => m['id'])).toEqual([METHOD.app, METHOD.fineGrained, METHOD.classic]);
+    expect(methods[0]).toMatchObject({ kind: 'oauth', flows: ['web', 'device'], access: 'read_only', available: true });
+    expect(methods[1]).toMatchObject({
+      kind: 'token',
+      access: 'read_only',
+      coverage: 'single_owner',
+      requiredScopes: [],
+      createUrl: 'https://github.com/settings/personal-access-tokens/new',
+      available: true,
+    });
+    expect(methods[2]).toMatchObject({
+      kind: 'token',
+      access: 'read_write',
+      coverage: 'all_accessible',
+      requiredScopes: ['repo', 'read:user', 'user:email'],
+      createUrl: 'https://github.com/settings/tokens/new',
+    });
+    expect(JSON.stringify(providers)).not.toContain(FAKE_CLIENT_SECRET);
+  });
+
+  it('marks OAuth unavailable without a client id, and device-only without a client secret', async () => {
+    const none = await setup({ client: { id: false, secret: false } });
+    const a = await json<{ providers: Array<{ authMethods: Array<Record<string, unknown>> }> }>(await none.h.get('/api/providers', none.cookie));
+    expect(a.providers[0]?.authMethods[0]).toMatchObject({ flows: [], available: false });
+    expect(a.providers[0]?.authMethods[1]).toMatchObject({ available: true });
+
+    const idOnly = await setup({ client: { id: true, secret: false } });
+    const b = await json<{ providers: Array<{ authMethods: Array<Record<string, unknown>> }> }>(await idOnly.h.get('/api/providers', idOnly.cookie));
+    expect(b.providers[0]?.authMethods[0]).toMatchObject({ flows: ['device'], available: true });
+  });
+});
+
+describe('POST /api/connections/token', () => {
+  it('connects a fine-grained token: read-only, encrypted at rest, initial sync queued', async () => {
+    const c = await setup();
+    const { conn, token } = await connectFineGrained(c);
+    expect(conn).toMatchObject({
+      provider: FAKE_PROVIDER_ID,
+      login: 'octocat',
+      authMethodId: METHOD.fineGrained,
+      status: 'active',
+      writeCapable: false,
+      scopes: [],
+    });
+    expect(c.h.engine.calls.requestSync).toEqual([{ connectionId: conn.id, trigger: 'initial' }]);
+    expect(conn.activeRun?.runId).toBe('run-1');
+
+    const rows = credentialRows(c.h);
+    expect(rows.map((r) => r.field)).toEqual(['api_token']);
+    expect(JSON.stringify(rows)).not.toContain(token);
+    const stored = c.h.connections.get(asConnectionId(conn.id));
+    expect(stored?.credentialScopeKey).toBe('fg:octocat');
+    const creds = stored !== undefined ? c.h.credentials.read(stored) : undefined;
+    expect(creds?.kind === 'token' ? creds.token.reveal() : undefined).toBe(token);
+
+    const list = await json<{ connections: ConnectionJson[] }>(await c.h.get('/api/connections', c.cookie));
+    expect(list.connections.map((x) => x.id)).toEqual([conn.id]);
+    const dash = await json<{ state: string; connections: ConnectionJson[] }>(await c.h.get('/api/dashboard', c.cookie));
+    expect(dash.state).toBe('connected');
+    expect(dash.connections).toHaveLength(1);
+  });
+
+  it('records the connected account as a confirmed identity alias', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const { aliases } = await json<{ aliases: Array<Record<string, unknown>> }>(await c.h.get('/api/identity/aliases', c.cookie));
+    expect(aliases).toEqual([expect.objectContaining({ kind: 'provider_account', value: 'octocat', status: 'confirmed', connectionId: conn.id })]);
+  });
+
+  it('refuses a classic token on the fine-grained method', async () => {
+    const c = await setup();
+    const token = fakeToken.classic();
+    c.hub.grant(token, { ...OCTOCAT, scopes: CLASSIC_SCOPES });
+    const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token }, c.cookie);
+    expect(res.status).toBe(422);
+    expect(await json(res)).toEqual({ error: 'forbidden_scope_present' });
+    expect(c.h.connections.list()).toEqual([]);
+    expect(credentialRows(c.h)).toEqual([]);
+    expect(c.h.engine.calls.requestSync).toEqual([]);
+  });
+
+  it('requires the write-scope acknowledgement for a classic token before calling the provider', async () => {
+    const c = await setup();
+    const token = fakeToken.classic();
+    c.hub.grant(token, { ...OCTOCAT, scopes: CLASSIC_SCOPES });
+    const body = { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.classic, token };
+    for (const ack of [undefined, false]) {
+      const res = await c.h.post('/api/connections/token', ack === undefined ? body : { ...body, acknowledgeWriteScope: ack }, c.cookie);
+      expect(res.status).toBe(422);
+      expect(await json(res)).toEqual({ error: 'write_scope_not_acknowledged' });
+    }
+    expect(c.hub.counts.user).toBe(0);
+
+    const ok = await c.h.post('/api/connections/token', { ...body, acknowledgeWriteScope: true }, c.cookie);
+    expect(ok.status).toBe(201);
+    const { connection } = await json<{ connection: ConnectionJson }>(ok);
+    expect(connection).toMatchObject({ writeCapable: true, scopes: ['repo', 'read:user', 'user:email'], authMethodId: METHOD.classic });
+    expect(c.h.connections.get(asConnectionId(connection.id))?.credentialScopeKey).toBe('classic');
+  });
+
+  it('maps failed connection checks to 422 codes and provider errors to 502', async () => {
+    const c = await setup();
+    const attempt = async (authMethodId: string, account: Parameters<FakeHub['grant']>[1] | undefined) => {
+      const token = authMethodId === METHOD.classic ? fakeToken.classic() : fakeToken.fineGrained();
+      if (account !== undefined) c.hub.grant(token, account);
+      const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId, token, acknowledgeWriteScope: true }, c.cookie);
+      return { status: res.status, body: await json(res) };
+    };
+    expect(await attempt(METHOD.classic, { ...OCTOCAT, scopes: 'read:user' })).toEqual({ status: 422, body: { error: 'missing_scope' } });
+    expect(await attempt(METHOD.fineGrained, undefined)).toEqual({ status: 422, body: { error: 'auth_expired' } });
+    expect(await attempt(METHOD.fineGrained, { ...OCTOCAT, status: 403 })).toEqual({ status: 422, body: { error: 'pending_approval' } });
+    expect(await attempt(METHOD.fineGrained, { ...OCTOCAT, status: 500 })).toEqual({ status: 502, body: { error: 'provider_unavailable' } });
+    expect(await attempt(METHOD.fineGrained, { ...OCTOCAT, status: 503 })).toEqual({ status: 502, body: { error: 'provider_unavailable' } });
+    expect(c.h.connections.list()).toEqual([]);
+    expect(credentialRows(c.h)).toEqual([]);
+  });
+
+  it('answers 502 when the provider cannot be reached', async () => {
+    const c = await setup();
+    server.use(http.get(`${API_BASE}/user`, () => HttpResponse.error()));
+    const token = fakeToken.fineGrained();
+    const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token }, c.cookie);
+    expect(res.status).toBe(502);
+    expect(await json(res)).toEqual({ error: 'provider_unavailable' });
+  });
+
+  it('refuses a second connection of the same account and credential scope', async () => {
+    const c = await setup();
+    await connectFineGrained(c);
+    const token = fakeToken.fineGrained();
+    c.hub.grant(token, OCTOCAT);
+    const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token }, c.cookie);
+    expect(res.status).toBe(409);
+    expect(await json(res)).toEqual({ error: 'already_connected' });
+    expect(c.h.connections.list()).toHaveLength(1);
+    // A different account is a separate connection.
+    await connectFineGrained(c, { id: 1, login: 'hubot' });
+    expect(c.h.connections.list()).toHaveLength(2);
+  });
+
+  it('rejects invalid bodies and unknown providers or methods with 400', async () => {
+    const c = await setup();
+    const token = fakeToken.fineGrained();
+    const bodies: unknown[] = [
+      {},
+      { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained },
+      { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: '   ' },
+      { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: 'x'.repeat(4097) },
+      { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token, acknowledgeWriteScope: 'yes' },
+      { provider: 'nope', authMethodId: METHOD.fineGrained, token },
+      { provider: '../etc', authMethodId: METHOD.fineGrained, token },
+      { provider: FAKE_PROVIDER_ID, authMethodId: 'unknown_method', token },
+      { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app, token },
+      [token],
+    ];
+    for (const body of bodies) {
+      const res = await c.h.post('/api/connections/token', body, c.cookie);
+      expect(res.status, JSON.stringify(body).slice(0, 80)).toBe(400);
+      expect(await json(res)).toEqual({ error: 'invalid_body' });
+    }
+    const malformed = await c.h.request('/api/connections/token', {
+      method: 'POST',
+      headers: { origin: c.h.origin, cookie: c.cookie, 'content-type': 'application/json' },
+      body: '{"token":',
+    });
+    expect(malformed.status).toBe(400);
+    const form = await c.h.request('/api/connections/token', {
+      method: 'POST',
+      headers: { origin: c.h.origin, cookie: c.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      body: `token=${token}`,
+    });
+    expect(form.status).toBe(415);
+    expect(c.hub.counts.user).toBe(0);
+  });
+
+  it('keeps the connection when the initial sync cannot be queued', async () => {
+    const c = await setup();
+    c.h.engine.failRequestSync = new Error('engine stopped');
+    const { conn } = await connectFineGrained(c);
+    expect(conn.activeRun).toBeNull();
+    expect(c.h.connections.list()).toHaveLength(1);
+    expect(c.h.logs.join('\n')).toContain('connection.initial_sync_failed');
+  });
+});
+
+describe('device flow', () => {
+  it('starts, honours the interval and slow_down, and completes once', async () => {
+    const c = await setup();
+    const start = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app }, c.cookie);
+    expect(start.status).toBe(200);
+    const started = await json<{ flowId: string; userCode: string; verificationUri: string; expiresAt: string; intervalSec: number }>(start);
+    expect(started).toMatchObject({ userCode: 'WDJB-MJHT', verificationUri: `${AUTH_BASE}/login/device`, intervalSec: 5 });
+    expect(started.expiresAt).toBe(new Date(c.h.clock.now().getTime() + 900_000).toISOString());
+    expect(Object.keys(started).sort()).toEqual(['expiresAt', 'flowId', 'intervalSec', 'userCode', 'verificationUri']);
+    const poll = () => c.h.post('/api/connections/device/poll', { flowId: started.flowId }, c.cookie).then((r) => json<{ status: string; connection?: ConnectionJson }>(r));
+
+    // Too early: answered locally.
+    expect(await poll()).toEqual({ status: 'pending' });
+    expect(c.hub.counts.devicePoll).toBe(0);
+
+    c.h.clock.advance(5000);
+    expect(await poll()).toEqual({ status: 'pending' });
+    expect(c.hub.counts.devicePoll).toBe(1);
+
+    c.hub.devicePolls.push('slow_down', 'complete');
+    c.h.clock.advance(5000);
+    expect(await poll()).toEqual({ status: 'slow_down' });
+    expect(c.hub.counts.devicePoll).toBe(2);
+    // The interval is now 10 s: 5 s later is still too early.
+    c.h.clock.advance(5000);
+    expect(await poll()).toEqual({ status: 'pending' });
+    expect(c.hub.counts.devicePoll).toBe(2);
+
+    c.h.clock.advance(5000);
+    const done = await poll();
+    expect(done.status).toBe('complete');
+    expect(done.connection).toMatchObject({ login: 'octocat', authMethodId: METHOD.app, writeCapable: false, status: 'active' });
+    expect(done.connection?.tokenExpiresAt).toBe(new Date(c.h.clock.now().getTime() + 8 * 3600_000).toISOString());
+    const stored = c.h.connections.get(asConnectionId(done.connection?.id ?? ''));
+    expect(stored?.credentialScopeKey).toBe(`app:${FAKE_CLIENT_ID}`);
+    expect(credentialRows(c.h).map((r) => r.field).sort()).toEqual(['access_token', 'refresh_token']);
+    expect(c.h.engine.calls.requestSync).toEqual([{ connectionId: stored?.id, trigger: 'initial' }]);
+
+    // The flow is single use.
+    c.h.clock.advance(60_000);
+    expect(await poll()).toEqual({ status: 'expired' });
+    expect(c.hub.counts.devicePoll).toBe(3);
+    // The device code never reached the browser.
+    expect(c.h.bodies.join('\n')).not.toContain(c.hub.deviceCode);
+  });
+
+  it('reports denied and expired authorizations and drops the flow', async () => {
+    const c = await setup();
+    for (const outcome of ['access_denied', 'expired_token'] as const) {
+      const start = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app }, c.cookie);
+      const { flowId } = await json<{ flowId: string }>(start);
+      c.hub.devicePolls.push(outcome);
+      c.h.clock.advance(5000);
+      const first = await json(await c.h.post('/api/connections/device/poll', { flowId }, c.cookie));
+      expect(first).toEqual({ status: outcome === 'access_denied' ? 'denied' : 'expired' });
+      c.h.clock.advance(5000);
+      expect(await json(await c.h.post('/api/connections/device/poll', { flowId }, c.cookie))).toEqual({ status: 'expired' });
+    }
+    expect(c.h.connections.list()).toEqual([]);
+  });
+
+  it('expires a flow after its lifetime without asking the provider', async () => {
+    const c = await setup();
+    const { flowId } = await json<{ flowId: string }>(
+      await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app }, c.cookie),
+    );
+    c.h.clock.advance(900_000);
+    expect(await json(await c.h.post('/api/connections/device/poll', { flowId }, c.cookie))).toEqual({ status: 'expired' });
+    expect(c.hub.counts.devicePoll).toBe(0);
+  });
+
+  it('answers expired for an unknown flow and 400 for a bad body', async () => {
+    const c = await setup();
+    expect(await json(await c.h.post('/api/connections/device/poll', { flowId: 'unknown' }, c.cookie))).toEqual({ status: 'expired' });
+    const bad = await c.h.post('/api/connections/device/poll', { flowId: 42 }, c.cookie);
+    expect(bad.status).toBe(400);
+    const badStart = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID }, c.cookie);
+    expect(badStart.status).toBe(400);
+    const tokenMethod = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained }, c.cookie);
+    expect(tokenMethod.status).toBe(400);
+  });
+
+  it('is unavailable without an OAuth client id', async () => {
+    const c = await setup({ client: { id: false, secret: false } });
+    const res = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app }, c.cookie);
+    expect(res.status).toBe(422);
+    expect(await json(res)).toEqual({ error: 'method_unavailable' });
+    expect(c.hub.counts.deviceCode).toBe(0);
+  });
+
+  it('maps a provider failure while starting to 502', async () => {
+    const c = await setup();
+    server.use(http.post(`${AUTH_BASE}/login/device/code`, () => HttpResponse.json({ message: 'down' }, { status: 500 })));
+    const res = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app }, c.cookie);
+    expect(res.status).toBe(502);
+    expect(await json(res)).toEqual({ error: 'provider_unavailable' });
+  });
+});
+
+describe('web flow', () => {
+  async function start(c: Ctx): Promise<URL> {
+    const res = await c.h.get(`/api/connections/oauth/${FAKE_PROVIDER_ID}/start?authMethodId=${METHOD.app}`, c.cookie);
+    expect(res.status).toBe(302);
+    return new URL(res.headers.get('location') ?? '');
+  }
+  const callback = (c: Ctx, q: Record<string, string>) => c.h.get(`/api/connections/oauth/callback?${new URLSearchParams(q).toString()}`, c.cookie);
+
+  it('redirects to the provider with state and an S256 PKCE challenge, then connects on the callback', async () => {
+    const c = await setup();
+    const url = await start(c);
+    expect(url.origin).toBe(AUTH_BASE);
+    expect(url.pathname).toBe('/login/oauth/authorize');
+    expect(url.searchParams.get('client_id')).toBe(FAKE_CLIENT_ID);
+    expect(url.searchParams.get('redirect_uri')).toBe(`${c.h.origin}/api/connections/oauth/callback`);
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    const state = url.searchParams.get('state') ?? '';
+    const challenge = url.searchParams.get('code_challenge') ?? '';
+    expect(state.length).toBeGreaterThanOrEqual(32);
+    expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    c.hub.webCodes.add('code-1');
+    const res = await callback(c, { code: 'code-1', state });
+    expect(res.status).toBe(302);
+    const loc = res.headers.get('location') ?? '';
+    expect(loc).toMatch(/^\/connections\?connected=/);
+    const id = new URLSearchParams(loc.split('?')[1]).get('connected') ?? '';
+    expect(c.h.connections.get(asConnectionId(id))).toMatchObject({ login: 'octocat', authMethodId: METHOD.app });
+
+    const form = c.hub.lastExchange;
+    const verifier = form?.get('code_verifier') ?? '';
+    expect(createHash('sha256').update(verifier).digest('base64url')).toBe(challenge);
+    expect(form?.get('redirect_uri')).toBe(`${c.h.origin}/api/connections/oauth/callback`);
+
+    // The state is single use.
+    const replay = await callback(c, { code: 'code-1', state });
+    expect(replay.headers.get('location')).toBe('/connections?error=invalid_state');
+  });
+
+  it('maps a denied authorization, a missing or bad code and an unknown state to error redirects', async () => {
+    const c = await setup();
+    const loc = async (q: Record<string, string>) => (await callback(c, q)).headers.get('location');
+    const s1 = (await start(c)).searchParams.get('state') ?? '';
+    expect(await loc({ error: 'access_denied', state: s1 })).toBe('/connections?error=access_denied');
+    const s2 = (await start(c)).searchParams.get('state') ?? '';
+    expect(await loc({ error: 'server_error', state: s2 })).toBe('/connections?error=oauth_failed');
+    const s3 = (await start(c)).searchParams.get('state') ?? '';
+    expect(await loc({ state: s3 })).toBe('/connections?error=oauth_failed');
+    const s4 = (await start(c)).searchParams.get('state') ?? '';
+    expect(await loc({ code: 'not-issued', state: s4 })).toBe('/connections?error=oauth_failed');
+    expect(await loc({ code: 'x' })).toBe('/connections?error=invalid_state');
+    expect(await loc({ code: 'x', state: 'forged' })).toBe('/connections?error=invalid_state');
+    expect(c.h.connections.list()).toEqual([]);
+  });
+
+  it('expires the state after ten minutes', async () => {
+    const c = await setup();
+    const state = (await start(c)).searchParams.get('state') ?? '';
+    c.hub.webCodes.add('code-2');
+    c.h.clock.advance(10 * 60_000);
+    expect((await callback(c, { code: 'code-2', state })).headers.get('location')).toBe('/connections?error=invalid_state');
+    expect(c.hub.counts.exchange).toBe(0);
+  });
+
+  it('redirects with method_unavailable when the client secret is not configured', async () => {
+    const c = await setup({ client: { id: true, secret: false } });
+    const res = await c.h.get(`/api/connections/oauth/${FAKE_PROVIDER_ID}/start?authMethodId=${METHOD.app}`, c.cookie);
+    expect(res.headers.get('location')).toBe('/connections?error=method_unavailable');
+    const unknown = await c.h.get('/api/connections/oauth/nope/start', c.cookie);
+    expect(unknown.headers.get('location')).toBe('/connections?error=invalid_body');
+  });
+});
+
+describe('DELETE /api/connections/:id', () => {
+  it('keep: disables the connection, deletes its credentials, cancels its jobs', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const res = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
+    expect(res.status).toBe(200);
+    expect(await json(res)).toEqual({ revoke: 'not_supported', dataDeleted: false });
+    expect(c.h.connections.get(asConnectionId(conn.id))?.status).toBe('disabled');
+    expect(credentialRows(c.h)).toEqual([]);
+    expect(c.h.engine.calls.cancelConnection).toEqual([conn.id]);
+
+    const sync = await c.h.post(`/api/connections/${conn.id}/sync`, undefined, c.cookie);
+    expect(sync.status).toBe(409);
+    expect(await json(sync)).toEqual({ error: 'connection_disabled' });
+  });
+
+  it('delete: removes the connection and its data', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const res = await c.h.del(`/api/connections/${conn.id}?data=delete`, c.cookie);
+    expect(await json(res)).toEqual({ revoke: 'not_supported', dataDeleted: true });
+    expect(c.h.connections.list()).toEqual([]);
+    expect((await c.h.get(`/api/connections/${conn.id}/coverage`, c.cookie)).status).toBe(404);
+    const { aliases } = await json<{ aliases: unknown[] }>(await c.h.get('/api/identity/aliases', c.cookie));
+    expect(aliases).toEqual([]);
+  });
+
+  it('revokes an OAuth grant at the provider, and reports a failed revocation', async () => {
+    const c = await setup();
+    const conn = await connectDevice(c);
+    const res = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
+    expect(await json(res)).toEqual({ revoke: 'revoked', dataDeleted: false });
+    expect(c.hub.counts.revoke).toBe(1);
+
+    const c2 = await setup();
+    const conn2 = await connectDevice(c2);
+    c2.hub.revokeStatus = 500;
+    const res2 = await c2.h.del(`/api/connections/${conn2.id}?data=delete`, c2.cookie);
+    expect(await json(res2)).toEqual({ revoke: 'failed', dataDeleted: true });
+    expect(c2.h.connections.list()).toEqual([]);
+  });
+
+  it('still disconnects when the revocation endpoint cannot be reached', async () => {
+    const c = await setup();
+    const conn = await connectDevice(c);
+    server.use(http.delete(`${API_BASE}/applications/:clientId/grant`, () => HttpResponse.error()));
+    const res = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
+    expect(await json(res)).toEqual({ revoke: 'failed', dataDeleted: false });
+    expect(credentialRows(c.h)).toEqual([]);
+  });
+
+  it('requires ?data=keep|delete and a known id', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    for (const q of ['', '?data=', '?data=all', '?data=keep_data']) {
+      const res = await c.h.del(`/api/connections/${conn.id}${q}`, c.cookie);
+      expect(res.status).toBe(400);
+      expect(await json(res)).toEqual({ error: 'invalid_body' });
+    }
+    expect(c.h.connections.list()).toHaveLength(1);
+    const unknown = await c.h.del('/api/connections/00000000-0000-4000-8000-000000000000?data=keep', c.cookie);
+    expect(unknown.status).toBe(404);
+    expect(await json(unknown)).toEqual({ error: 'connection_not_found' });
+  });
+});
+
+describe('sync and coverage', () => {
+  it('queues manual syncs, deduplicating against the open run', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const first = await c.h.post(`/api/connections/${conn.id}/sync`, undefined, c.cookie);
+    expect(first.status).toBe(202);
+    expect(await json(first)).toEqual({ runId: 'run-1', deduped: true });
+
+    finishRun(c.h.engine, 'run-1', 'ok', c.h.clock.now());
+    const second = await c.h.post(`/api/connections/${conn.id}/sync`, undefined, c.cookie);
+    expect(await json(second)).toEqual({ runId: 'run-2', deduped: false });
+    expect(c.h.engine.calls.requestSync.at(-1)).toEqual({ connectionId: conn.id, trigger: 'manual' });
+
+    const { connections } = await json<{ connections: ConnectionJson[] }>(await c.h.get('/api/connections', c.cookie));
+    expect(connections[0]?.lastRun).toMatchObject({ runId: 'run-1', outcome: 'ok' });
+    expect(connections[0]?.activeRun).toMatchObject({ runId: 'run-2' });
+
+    expect((await c.h.post('/api/connections/unknown-id/sync', undefined, c.cookie)).status).toBe(404);
+  });
+
+  it('serves the sync view, filtered by connection, and 404 for an unknown connection', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    await connectFineGrained(c, { id: 2, login: 'hubot' });
+    const all = await json<{ runs: Array<{ connectionId: string }> }>(await c.h.get('/api/sync', c.cookie));
+    expect(all.runs).toHaveLength(2);
+    const one = await json<{ runs: Array<{ connectionId: string }>; jobs: unknown[] }>(await c.h.get(`/api/sync?connectionId=${conn.id}`, c.cookie));
+    expect(one.runs.map((r) => r.connectionId)).toEqual([conn.id]);
+    expect(one.jobs).toEqual([]);
+    const missing = await c.h.get('/api/sync?connectionId=unknown-id', c.cookie);
+    expect(missing.status).toBe(404);
+    expect(await json(missing)).toEqual({ error: 'connection_not_found' });
+  });
+
+  it('cancels a run once', async () => {
+    const c = await setup();
+    await connectFineGrained(c);
+    expect(await json(await c.h.post('/api/sync/runs/run-1/cancel', undefined, c.cookie))).toEqual({ cancelled: true });
+    expect(await json(await c.h.post('/api/sync/runs/run-1/cancel', undefined, c.cookie))).toEqual({ cancelled: false });
+    expect(await json(await c.h.post(`/api/sync/runs/${'r'.repeat(129)}/cancel`, undefined, c.cookie))).toEqual({ cancelled: false });
+    expect(c.h.engine.calls.cancelRun).toEqual(['run-1', 'run-1']);
+  });
+
+  it('serves the coverage report', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const res = await c.h.get(`/api/connections/${conn.id}/coverage`, c.cookie);
+    expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ connectionId: conn.id, unreachable: [], restricted: [] });
+  });
+});
+
+describe('identity review', () => {
+  function suggest(h: P2Harness, id: string, gitName: string): void {
+    const developerId = developersRepo.ensurePrimary(h.handle.db);
+    h.handle.db.insert(identityAlias).values({ id, developerId, kind: 'git_name', gitName, status: 'suggested', source: 'observed_in_commits' }).run();
+  }
+
+  it('confirms, rejects and confirms all suggested aliases', async () => {
+    const c = await setup();
+    suggest(c.h, 'alias-a', 'Octo Cat');
+    suggest(c.h, 'alias-b', 'octo');
+    suggest(c.h, 'alias-c', 'The Octocat');
+    const statusOf = async () =>
+      Object.fromEntries(
+        (await json<{ aliases: Array<{ id: string; status: string }> }>(await c.h.get('/api/identity/aliases', c.cookie))).aliases.map((a) => [a.id, a.status]),
+      );
+    expect(await statusOf()).toEqual({ 'alias-a': 'suggested', 'alias-b': 'suggested', 'alias-c': 'suggested' });
+
+    expect(await json(await c.h.post('/api/identity/aliases/alias-a/confirm', undefined, c.cookie))).toEqual({ ok: true });
+    expect(await json(await c.h.post('/api/identity/aliases/alias-b/reject', undefined, c.cookie))).toEqual({ ok: true });
+    expect(await statusOf()).toEqual({ 'alias-a': 'confirmed', 'alias-b': 'rejected', 'alias-c': 'suggested' });
+
+    expect(await json(await c.h.post('/api/identity/aliases/confirm-all', undefined, c.cookie))).toEqual({ confirmed: 1 });
+    expect(await statusOf()).toEqual({ 'alias-a': 'confirmed', 'alias-b': 'rejected', 'alias-c': 'confirmed' });
+
+    const unknown = await c.h.post('/api/identity/aliases/nope/confirm', undefined, c.cookie);
+    expect(unknown.status).toBe(404);
+    expect(await json(unknown)).toEqual({ error: 'not_found' });
+  });
+});
+
+describe('access control', () => {
+  const ROUTES: Array<{ method: 'GET' | 'POST' | 'DELETE'; path: string }> = [
+    { method: 'GET', path: '/api/providers' },
+    { method: 'GET', path: '/api/connections' },
+    { method: 'POST', path: '/api/connections/token' },
+    { method: 'POST', path: '/api/connections/device/start' },
+    { method: 'POST', path: '/api/connections/device/poll' },
+    { method: 'GET', path: '/api/connections/oauth/callback?code=a&state=b' },
+    { method: 'GET', path: `/api/connections/oauth/${FAKE_PROVIDER_ID}/start` },
+    { method: 'DELETE', path: '/api/connections/c1?data=keep' },
+    { method: 'POST', path: '/api/connections/c1/sync' },
+    { method: 'GET', path: '/api/connections/c1/coverage' },
+    { method: 'GET', path: '/api/sync' },
+    { method: 'POST', path: '/api/sync/runs/run-1/cancel' },
+    { method: 'GET', path: '/api/identity/aliases' },
+    { method: 'POST', path: '/api/identity/aliases/confirm-all' },
+    { method: 'POST', path: '/api/identity/aliases/a1/confirm' },
+    { method: 'POST', path: '/api/identity/aliases/a1/reject' },
+  ];
+
+  const send = (h: P2Harness, r: (typeof ROUTES)[number], headers: Record<string, string>) =>
+    h.request(r.path, { method: r.method, headers: r.method === 'POST' ? { ...headers, 'content-type': 'application/json' } : headers, ...(r.method === 'POST' ? { body: '{}' } : {}) });
+
+  it('answers 401 without a session', async () => {
+    const c = await setup();
+    for (const r of ROUTES) {
+      const res = await send(c.h, r, { origin: c.h.origin });
+      expect(res.status, `${r.method} ${r.path}`).toBe(401);
+      expect(await json(res)).toEqual({ error: 'unauthorized' });
+    }
+    expect(c.hub.counts).toEqual({ user: 0, deviceCode: 0, devicePoll: 0, refresh: 0, exchange: 0, revoke: 0 });
+  });
+
+  it('answers 403 for a cross-origin or origin-less write', async () => {
+    const c = await setup();
+    for (const r of ROUTES.filter((x) => x.method !== 'GET')) {
+      for (const headers of [{ origin: 'https://evil.example', cookie: c.cookie }, { cookie: c.cookie }]) {
+        const res = await send(c.h, r, headers);
+        expect(res.status, `${r.method} ${r.path}`).toBe(403);
+      }
+    }
+    expect(c.h.engine.calls.cancelRun).toEqual([]);
+  });
+
+  it('answers 403 for a signed-in user who is not the admin', async () => {
+    const c = await setup();
+    c.h.handle.db.update(user).set({ role: 'member' }).run();
+    for (const r of ROUTES) {
+      const res = await send(c.h, r, { origin: c.h.origin, cookie: c.cookie });
+      expect(res.status, `${r.method} ${r.path}`).toBe(403);
+      expect(await json(res)).toEqual({ error: 'forbidden' });
+    }
+  });
+});
+
+describe('request log', () => {
+  it('records the route template, never the connection id or query values', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    await c.h.get(`/api/connections/${conn.id}/coverage`, c.cookie);
+    await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
+    const requestLines = c.h.logs.filter((l) => l.includes('"req"'));
+    expect(requestLines.some((l) => l.includes('/api/connections/:id/coverage'))).toBe(true);
+    expect(requestLines.some((l) => l.includes('"route":"/api/connections/:id"'))).toBe(true);
+    for (const l of requestLines) {
+      expect(l).not.toContain(conn.id);
+      expect(l).not.toContain('data=keep');
+    }
+  });
+});

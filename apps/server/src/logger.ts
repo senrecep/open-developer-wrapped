@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { ProviderError, RedactingLogger } from '@odw/provider-sdk';
 import { pino, type DestinationStream, type Logger, type LoggerOptions } from 'pino';
 import type { LogLevel } from './config.js';
 
@@ -18,7 +20,7 @@ const MAX_DEPTH = 8;
 
 /** Key names whose values are always replaced, at any depth. `keyId` is deliberately not matched. */
 const SENSITIVE_KEY =
-  /^(?:pass(?:word|wd|phrase)?|.*secret.*|.*token.*|.*cookie.*|authorization|proxy-authorization|.*api[-_]?key.*|.*private.*|credentials?|ciphertext|nonce|plaintext|material|key|.*email.*|otp|code_verifier|x-odw-.*)$/i;
+  /^(?:pass(?:word|wd|phrase)?|.*secret.*|.*token.*|.*cookie.*|authorization|proxy-authorization|.*api[-_]?key.*|.*private.*|credentials?|ciphertext|nonce|plaintext|material|key|.*email.*|otp|code_?verifier|device_?code|x-odw-.*)$/i;
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
@@ -30,6 +32,14 @@ const SECRET_PAIR_RE = /\b([A-Za-z0-9_.-]*(?:token|secret|password|session|cooki
 const LONG_RUN_RE = /[A-Za-z0-9+_-]{32,}={0,2}/g;
 /** Padded standard base64 (may contain '/'), e.g. an exported 32-byte key. */
 const PADDED_B64_RE = /[A-Za-z0-9+/]{30,}={1,2}/g;
+
+/**
+ * Record ids (connection, run, job, alias, developer) are canonical UUIDs, which the long-run rule would otherwise
+ * hide. Kept only as the whole value of one of these fields, never inside free text; session, flow and user ids are
+ * not listed and stay redacted.
+ */
+const ID_KEY = /^(?:connectionId|runId|jobId|aliasId|developerId)$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Removes secrets from a free-text string. */
 export function scrubString(s: string): string {
@@ -72,27 +82,79 @@ export function scrub(value: unknown, depth = 0, seen: WeakSet<object> = new Wea
   if (value instanceof Set) return scrub([...value], depth, seen);
   if (typeof Headers !== 'undefined' && value instanceof Headers) return scrub(Object.fromEntries(value.entries()), depth, seen);
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) out[k] = SENSITIVE_KEY.test(k) ? REDACTED : scrub(v, depth + 1, seen);
+  for (const [k, v] of Object.entries(value)) {
+    if (SENSITIVE_KEY.test(k)) out[k] = REDACTED;
+    else if (typeof v === 'string' && ID_KEY.test(k) && UUID_RE.test(v)) out[k] = v;
+    else out[k] = scrub(v, depth + 1, seen);
+  }
   return out;
 }
 
-/** Request summary for logs: method, path without query string (queries can carry tokens), status, duration. */
+/**
+ * Request summary for logs: method, the matched route template (`/api/connections/:id`, never the concrete path when
+ * a route is known), status and duration. Without a route, the path without its query string (queries can carry
+ * tokens). Never headers.
+ */
 export function serializeRequest(req: unknown): Record<string, unknown> {
   if (typeof req !== 'object' || req === null) return {};
-  const r = req as { method?: unknown; path?: unknown; url?: unknown; status?: unknown; ms?: unknown };
-  let path = typeof r.path === 'string' ? r.path : undefined;
-  if (path === undefined && typeof r.url === 'string') {
-    try {
-      path = new URL(r.url, 'http://local.invalid').pathname;
-    } catch {
-      path = undefined;
-    }
-  }
+  const r = req as { method?: unknown; route?: unknown; path?: unknown; url?: unknown; status?: unknown; ms?: unknown };
   const out: Record<string, unknown> = {};
   if (typeof r.method === 'string') out['method'] = r.method;
-  if (path !== undefined) out['path'] = scrubString(path.split('?')[0] ?? '');
+  if (typeof r.route === 'string') {
+    out['route'] = scrubString(r.route.split('?')[0] ?? '');
+  } else {
+    let path = typeof r.path === 'string' ? r.path : undefined;
+    if (path === undefined && typeof r.url === 'string') {
+      try {
+        path = new URL(r.url, 'http://local.invalid').pathname;
+      } catch {
+        path = undefined;
+      }
+    }
+    if (path !== undefined) out['path'] = scrubString(path.split('?')[0] ?? '');
+  }
   if (typeof r.status === 'number') out['status'] = r.status;
   if (typeof r.ms === 'number') out['ms'] = r.ms;
+  return out;
+}
+
+/** A provider error for logs: the kind and its enum or numeric fields only (never `detail`, URLs or bodies). */
+export function serializeProviderError(e: ProviderError): Record<string, unknown> {
+  switch (e.kind) {
+    case 'AuthExpired':
+      return { kind: e.kind, refreshable: e.refreshable };
+    case 'Forbidden':
+      return { kind: e.kind, cause: e.cause };
+    case 'NotFound':
+      return { kind: e.kind, resource: e.resource };
+    case 'RateLimited':
+      return { kind: e.kind, scope: e.scope, ...(e.resetAt !== undefined ? { resetAt: e.resetAt } : {}), ...(e.retryAfterMs !== undefined ? { retryAfterMs: e.retryAfterMs } : {}) };
+    case 'Transient':
+      return { kind: e.kind, ...(e.status !== undefined ? { status: e.status } : {}), ...(e.halvePageSize === true ? { halvePageSize: true } : {}) };
+    case 'PartialFailure':
+      return { kind: e.kind, succeeded: e.succeeded, failed: e.failed.length };
+    case 'InvalidResponse':
+      return { kind: e.kind };
+    case 'Unsupported':
+      return { kind: e.kind, capability: e.capability };
+  }
+}
+
+/** Short keyed-free digest for values that identify but must not be readable in logs (job dedupe keys). */
+export function logDigest(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
+
+/** A sync job for logs: id, type, state and attempt; the dedupe key (it names repositories) only as a digest. */
+export function serializeJob(job: unknown): Record<string, unknown> {
+  if (typeof job !== 'object' || job === null) return {};
+  const j = job as { id?: unknown; type?: unknown; state?: unknown; attempt?: unknown; dedupeKey?: unknown };
+  const out: Record<string, unknown> = {};
+  if (typeof j.id === 'string') out['id'] = j.id;
+  if (typeof j.type === 'string') out['type'] = j.type;
+  if (typeof j.state === 'string') out['state'] = j.state;
+  if (typeof j.attempt === 'number') out['attempt'] = j.attempt;
+  if (typeof j.dedupeKey === 'string') out['dedupeKey'] = logDigest(j.dedupeKey);
   return out;
 }
 
@@ -116,6 +178,18 @@ const REDACT_PATHS = [
   'req.headers.cookie',
   'req.headers.authorization',
   'res.headers["set-cookie"]',
+  '*.headers.authorization',
+  'err.request.headers.authorization',
+  'access_token',
+  '*.access_token',
+  'refresh_token',
+  '*.refresh_token',
+  'client_secret',
+  '*.client_secret',
+  'deviceCode',
+  '*.deviceCode',
+  'commit.message',
+  'pr.title',
 ];
 
 export interface CreateLoggerOptions {
@@ -135,6 +209,8 @@ export function createLogger(options: CreateLoggerOptions): Logger {
       err: serializeLoggedError,
       error: serializeLoggedError,
       req: serializeRequest,
+      job: serializeJob,
+      providerError: (v: unknown) => (isProviderErrorLike(v) ? serializeProviderError(v) : scrub(v)),
     },
     formatters: {
       level: (label) => ({ level: label }),
@@ -166,4 +242,23 @@ export function createLogger(options: CreateLoggerOptions): Logger {
 /** `err` serializer: full treatment for Errors, deep scrub for anything else (e.g. an already serialized error). */
 function serializeLoggedError(value: unknown): unknown {
   return value instanceof Error ? serializeError(value) : scrub(value);
+}
+
+function isProviderErrorLike(v: unknown): v is ProviderError {
+  return typeof v === 'object' && v !== null && typeof (v as { kind?: unknown }).kind === 'string';
+}
+
+/**
+ * The provider-sdk logger port over pino. Fields go through the same scrubbing as every other log call; a
+ * `providerError` field is reduced to its kind and enums.
+ */
+export function createRedactingLogger(logger: Logger): RedactingLogger {
+  const wrap = (l: Logger): RedactingLogger => ({
+    debug: (fields, msg) => l.debug(fields, msg),
+    info: (fields, msg) => l.info(fields, msg),
+    warn: (fields, msg) => l.warn(fields, msg),
+    error: (fields, msg) => l.error(fields, msg),
+    child: (bindings) => wrap(l.child(bindings)),
+  });
+  return wrap(logger);
 }

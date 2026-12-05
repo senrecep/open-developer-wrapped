@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startServer, type RunningServer } from './bootstrap.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createLogger } from './logger.js';
+import { DEFAULT_PROVIDER_IDS, providerEnvName } from './providers.js';
+import { createTestWiring } from './test-support/wiring.js';
 
 let dir: string;
 let server: RunningServer | undefined;
@@ -58,7 +60,7 @@ const ORIGIN = { origin: 'http://localhost:3000' };
 describe('startServer', () => {
   it('generates a key, issues a setup token without logging it, and serves /healthz', async () => {
     const { config, secrets, logger, logs } = setup();
-    server = await startServer(config, secrets, logger);
+    server = await startServer(config, secrets, logger, createTestWiring());
     expect(server.port).toBeGreaterThan(0);
 
     const health = await get(server.port, '/healthz');
@@ -117,14 +119,14 @@ describe('startServer', () => {
     });
     h.close();
 
-    await expect(startServer(config, secrets, logger)).rejects.toMatchObject({ code: 'ODW_KEY_MISSING' });
+    await expect(startServer(config, secrets, logger, createTestWiring())).rejects.toMatchObject({ code: 'ODW_KEY_MISSING' });
     expect(existsSync(config.keyFile)).toBe(false);
     expect(existsSync(config.setupTokenPath)).toBe(false);
   });
 
   it('treats a bodyless POST (no Content-Length) as an empty body over a real socket', async () => {
     const { config, secrets, logger } = setup();
-    server = await startServer(config, secrets, logger);
+    server = await startServer(config, secrets, logger, createTestWiring());
     const res = await send(server.port, 'POST', '/api/setup/admin', ORIGIN);
     expect(res).toEqual({ status: 401, body: '{"error":"invalid_setup_token"}' });
     const chunked = await send(server.port, 'POST', '/api/setup/admin', { ...ORIGIN, 'transfer-encoding': 'chunked' }, '');
@@ -142,7 +144,7 @@ describe('startServer', () => {
 
   it('locks out sign-in per client socket address; spoofed client-address headers are ignored', async () => {
     const { config, secrets, logger } = setup();
-    server = await startServer(config, secrets, logger);
+    server = await startServer(config, secrets, logger, createTestWiring());
     const statuses: number[] = [];
     for (let i = 0; i < 8; i++) {
       // Neither a client-sent x-odw-client-ip nor X-Forwarded-For may reset the limit (no proxy is trusted): all
@@ -160,7 +162,7 @@ describe('startServer', () => {
     // Better Auth's own per-minute cap is process-wide and every test here connects from loopback; a trusted loopback
     // proxy gives this test its own client address (203.0.113.10) in both limiters.
     const { config, secrets, logger } = setup({ ODW_TRUSTED_PROXIES: '127.0.0.1, ::1' });
-    server = await startServer(config, secrets, logger);
+    server = await startServer(config, secrets, logger, createTestWiring());
     const client = { 'x-forwarded-for': '203.0.113.10' };
     const statuses: number[] = [];
     for (let i = 0; i < 6; i++) {
@@ -173,7 +175,7 @@ describe('startServer', () => {
   it('with ODW_TRUSTED_PROXIES set to loopback, keys the lockout on the forwarded client address', async () => {
     const { config, secrets, logger } = setup({ ODW_TRUSTED_PROXIES: '127.0.0.1, ::1' });
     expect(config.trustedProxies).toEqual(['127.0.0.1/32', '::1/128']);
-    server = await startServer(config, secrets, logger);
+    server = await startServer(config, secrets, logger, createTestWiring());
     const attacker = { 'x-forwarded-for': '203.0.113.66' };
     for (let i = 0; i < 5; i++) expect((await signIn(server.port, attacker)).status).toBe(401);
     expect((await signIn(server.port, attacker)).status).toBe(429);
@@ -186,7 +188,7 @@ describe('startServer', () => {
   it('accepts IPv4-mapped ODW_TRUSTED_PROXIES entries and starts', async () => {
     const { config, secrets, logger } = setup({ ODW_TRUSTED_PROXIES: '::ffff:192.0.2.3, ::ffff:10.0.0.0/104' });
     expect(config.trustedProxies).toEqual(['192.0.2.3/32', '10.0.0.0/8']);
-    server = await startServer(config, secrets, logger);
+    server = await startServer(config, secrets, logger, createTestWiring());
     expect((await send(server.port, 'GET', '/healthz', {})).status).toBe(200);
   });
 
@@ -197,6 +199,52 @@ describe('startServer', () => {
 
   it('rejects a SESSION_SECRET shorter than 32 characters', async () => {
     const { config, secrets, logger } = setup();
-    await expect(startServer(config, { ...secrets, sessionSecret: 'too-short' }, logger)).rejects.toThrow('SESSION_SECRET');
+    await expect(startServer(config, { ...secrets, sessionSecret: 'too-short' }, logger, createTestWiring())).rejects.toThrow('SESSION_SECRET');
+  });
+
+  describe('provider connections and sync', () => {
+    const [PROVIDER = ''] = DEFAULT_PROVIDER_IDS;
+
+    it('wires the registry, the engine and the scheduler, guards the new routes, and stops the engine on close', async () => {
+      const secret = ['client', 'secret', 'for', 'boot', 'test', '42'].join('-');
+      const { config, secrets, logger, logs } = setup({
+        [providerEnvName(PROVIDER, 'CLIENT_ID')]: 'Iv1.boot',
+        [providerEnvName(PROVIDER, 'CLIENT_SECRET')]: secret,
+        ODW_SYNC_CRON: '15 4 * * *',
+      });
+      const wiring = createTestWiring();
+      server = await startServer(config, secrets, logger, wiring);
+
+      expect(wiring.registryRequests).toEqual([{ ids: [PROVIDER], clients: { [PROVIDER]: { clientId: true, clientSecret: true } } }]);
+      const engine = wiring.engine();
+      expect(engine?.started).toBe(true);
+      const deps = wiring.engineDeps();
+      expect(deps?.registry.list().length).toBeGreaterThan(0);
+      expect(typeof deps?.providerDeps).toBe('function');
+
+      for (const path of ['/api/providers', '/api/connections', '/api/sync', '/api/identity/aliases']) {
+        expect(await get(server.port, path)).toEqual({ status: 401, body: '{"error":"unauthorized"}' });
+      }
+      const write = await send(server.port, 'POST', '/api/connections/token', { 'content-type': 'application/json' }, '{}');
+      expect(write.status).toBe(403);
+
+      const armed = logs.map((l) => JSON.parse(l) as { event?: string; cron?: string; nextRun?: string | null }).find((l) => l.event === 'scheduler.started');
+      expect(armed?.cron).toBe('15 4 * * *');
+      expect(armed?.nextRun).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(logs.join('')).not.toContain(secret);
+
+      await server.close();
+      expect(engine?.stopped).toBe(true);
+      await server.close(); // idempotent
+      server = undefined;
+    });
+
+    it('does not start serving when the sync engine cannot be built', async () => {
+      const { config, secrets, logger } = setup();
+      await expect(startServer(config, secrets, logger, createTestWiring({ failEngine: new Error('engine unavailable') }))).rejects.toThrow('engine unavailable');
+      // The database was closed: a later start on the same data directory succeeds.
+      server = await startServer(config, secrets, logger, createTestWiring());
+      expect((await get(server.port, '/healthz')).status).toBe(200);
+    });
   });
 });

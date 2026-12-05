@@ -4,11 +4,19 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
-import { CLIENT_IP_HEADER, PASSKEY_AUTH_OPTIONS_PATH, SIGN_IN_PATHS, type AuthSession, type OdwAuth } from '../auth.js';
+import { CLIENT_IP_HEADER, PASSKEY_AUTH_OPTIONS_PATH, SIGN_IN_PATHS, type OdwAuth } from '../auth.js';
 import { resolveClientIp, throttleKey, type Cidr } from '../client-ip.js';
 import type { Logger } from '../logger.js';
+import type { IdentityStore, SyncEnginePort } from '../connections/ports.js';
+import type { ConnectionsService } from '../connections/service.js';
 import type { SetupToken } from '../setup-token.js';
+import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
+import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
+import { connectionRoutes } from './routes/connections.js';
+import { identityRoutes } from './routes/identity.js';
+import { providerRoutes } from './routes/providers.js';
+import { syncRoutes } from './routes/sync.js';
 
 /** What the HTTP layer knows about the active master key: never the key itself (dependency rule R11). */
 export interface KeyInfo {
@@ -27,9 +35,17 @@ export interface ApiDeps {
   clock?: () => number;
   /** Parsed ODW_TRUSTED_PROXIES. Empty or absent: the TCP peer address is the client address. */
   trustedProxies?: readonly Cidr[];
+  /** Provider connections, sync and identity review (admin-only routes). */
+  p2: P2Deps;
 }
 
-type Env = { Variables: { session: AuthSession } };
+export interface P2Deps {
+  connections: ConnectionsService;
+  engine: SyncEnginePort;
+  identity: IdentityStore;
+}
+
+type Env = ApiEnv;
 
 export const API_BODY_LIMIT_BYTES = 64 * 1024;
 
@@ -49,31 +65,6 @@ export function isIanaTimeZone(tz: string): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-function isJson(c: Context): boolean {
-  const ct = c.req.header('content-type') ?? '';
-  return /^application\/json\s*(?:;|$)/i.test(ct);
-}
-
-/** Reads a JSON object body. Returns undefined for an empty body; throws BadBody for anything else that is not JSON. */
-class BadBody extends Error {
-  constructor(readonly status: 400 | 415) {
-    super('bad body');
-  }
-}
-
-async function readJson(c: Context): Promise<unknown> {
-  // Reading the text (bounded by bodyLimit) is the only reliable emptiness check: a bodyless POST may arrive
-  // without Content-Length, or as an empty stream.
-  const text = await c.req.text();
-  if (text === '') return undefined;
-  if (!isJson(c)) throw new BadBody(415);
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new BadBody(400);
   }
 }
 
@@ -133,10 +124,6 @@ async function stripSessionTokens(res: Response): Promise<Response> {
   const headers = new Headers(res.headers);
   if (changed) headers.delete('content-length');
   return new Response(changed ? JSON.stringify(body) : text, { status: res.status, statusText: res.statusText, headers });
-}
-
-function badBodyResponse(c: Context, err: BadBody) {
-  return err.status === 415 ? c.json({ error: 'unsupported_media_type' }, 415) : c.json({ error: 'invalid_json' }, 400);
 }
 
 function peerAddress(c: Context): string | undefined {
@@ -305,7 +292,18 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     return c.json({ user: { id: user.id, name: user.name, email: user.email }, timezone: setupState.get(db).timezone });
   });
 
-  api.get('/dashboard', requireSession, (c) => c.json({ state: 'empty', connections: [] }));
+  api.get('/dashboard', requireSession, (c) => {
+    const list = deps.p2.connections.list();
+    return c.json({ state: list.length > 0 ? 'connected' : 'empty', connections: list });
+  });
+
+  // --- Provider connections, sync, identity (admin only) ------------------------------------------------------
+  // `/x/*` also matches `/x` itself, so each prefix is guarded with one registration.
+  for (const prefix of ['/providers', '/connections', '/sync', '/identity']) api.use(`${prefix}/*`, requireSession, requireAdmin);
+  api.route('/providers', providerRoutes(deps.p2.connections));
+  api.route('/connections', connectionRoutes(deps.p2.connections, logger));
+  api.route('/sync', syncRoutes(deps.p2.engine, deps.p2.connections));
+  api.route('/identity', identityRoutes(deps.p2.identity));
 
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
   return api;

@@ -1,12 +1,53 @@
 import type { AddressInfo } from 'node:net';
 import { serve, type ServerType } from '@hono/node-server';
-import { credentials, openDatabase, runMigrations, users, type DatabaseHandle } from '@odw/db';
+import { createGovernorStore, credentials, openDatabase, runMigrations, users, type DatabaseHandle, type OdwDatabase } from '@odw/db';
+import type { ConnectionId } from '@odw/domain';
+import type { Clock, ProviderDeps, ProviderRegistry, RedactingLogger } from '@odw/provider-sdk';
 import { createApp } from './app.js';
 import { createAuth } from './auth.js';
 import type { SecretEnv, ServerConfig } from './config.js';
-import type { Logger } from './logger.js';
+import { systemClock } from './connections/clock.js';
+import { createCredentialSource } from './connections/credential-source.js';
+import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore } from './connections/db-stores.js';
+import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from './connections/deps-factory.js';
+import type { SyncEnginePort } from './connections/ports.js';
+import { createConnectionsService, type ProviderClients } from './connections/service.js';
+import { createScheduler } from './jobs/scheduler.js';
+import { createRedactingLogger, type Logger } from './logger.js';
+import { loadProviderRegistry, type ProviderClientConfig } from './providers.js';
 import { bootstrapKeys, deriveSessionSecret } from './secrets/index.js';
 import { removeIfExists, SetupToken } from './setup-token.js';
+
+/** The User-Agent of every provider request. */
+export const PROVIDER_USER_AGENT = 'open-developer-wrapped (self-hosted)';
+
+/** What the sync engine is built from (the @odw/sync SyncEngineDeps). */
+export interface EngineDeps {
+  db: OdwDatabase;
+  registry: ProviderRegistry;
+  providerDeps(connectionId: ConnectionId, signal: AbortSignal): Promise<ProviderDeps>;
+  clock: Clock;
+  logger: RedactingLogger;
+}
+
+/** The parts of startup that reach provider packages and the sync engine (replaced in tests). */
+export interface ServerWiring {
+  loadRegistry(o: { ids: readonly string[]; clients: Readonly<Record<string, ProviderClientConfig>> }): Promise<ProviderRegistry>;
+  createEngine(deps: EngineDeps): Promise<SyncEnginePort>;
+  depsSdk: DepsFactorySdk;
+  clock: Clock;
+}
+
+export const defaultWiring: ServerWiring = {
+  loadRegistry: (o) => loadProviderRegistry(o),
+  // Loaded on demand, like the provider packages: the HTTP layer only depends on the engine's interface.
+  async createEngine(deps) {
+    const { createSyncEngine } = await import('@odw/sync');
+    return createSyncEngine(deps);
+  },
+  depsSdk: DEFAULT_DEPS_SDK,
+  clock: systemClock,
+};
 
 export interface RunningServer {
   /** Actual listening port (useful with PORT=0). */
@@ -20,8 +61,10 @@ export interface RunningServer {
  * Startup sequence (report §11.3, §13.1): open DB -> migrate -> key bootstrap (may throw KeyBootstrapError before
  * anything is served) -> setup token when no admin exists -> Better Auth -> Hono -> listen.
  */
-export async function startServer(config: ServerConfig, secrets: SecretEnv, logger: Logger): Promise<RunningServer> {
+export async function startServer(config: ServerConfig, secrets: SecretEnv, logger: Logger, wiring: ServerWiring = defaultWiring): Promise<RunningServer> {
   const handle = openDatabase(config.databasePath);
+  let engine: SyncEnginePort | undefined;
+  let stopScheduler: (() => void) | undefined;
   try {
     runMigrations(handle.db);
 
@@ -52,6 +95,75 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     }
 
     const auth = createAuth({ db: handle.db, publicOrigin: config.publicOrigin, secret: sessionSecret, logger });
+
+    // --- Provider connections and sync ------------------------------------------------------------------------
+    const sdkLogger = createRedactingLogger(logger);
+    const clients: Record<string, ProviderClientConfig> = {};
+    const configured: Record<string, { clientId: boolean; clientSecret: boolean }> = {};
+    for (const id of config.providers) {
+      const clientId = config.providerClientIds[id];
+      const clientSecret = secrets.providerClientSecrets[id];
+      clients[id] = { clientId, clientSecret };
+      configured[id] = { clientId: clientId !== undefined, clientSecret: clientSecret !== undefined };
+    }
+    const registry = await wiring.loadRegistry({ ids: config.providers, clients });
+    const connections = dbConnectionStore(handle.db);
+    // The credential source refreshes through the provider's auth strategy, which the deps factory builds; the
+    // factory in turn hands the credential source to adapters. The closure below breaks the cycle.
+    let depsFactory: ProviderDepsFactory | undefined;
+    const credentialSource = createCredentialSource({
+      keyring: keys.keyring,
+      rows: dbCredentialRowStore(handle.db),
+      connections,
+      authFor: (conn, signal) => {
+        if (depsFactory === undefined) throw new Error('provider deps factory not ready');
+        return depsFactory.authFor(conn, signal);
+      },
+      clock: wiring.clock,
+      logger: sdkLogger.child({ component: 'credentials' }),
+    });
+    depsFactory = createProviderDepsFactory(
+      {
+        registry,
+        connections,
+        credentials: credentialSource,
+        governorStore: createGovernorStore(handle.db),
+        clock: wiring.clock,
+        logger: sdkLogger,
+        allowPrivateNetwork: config.allowPrivateProviderHosts,
+        userAgent: PROVIDER_USER_AGENT,
+      },
+      wiring.depsSdk,
+    );
+    const factory = depsFactory;
+    engine = await wiring.createEngine({
+      db: handle.db,
+      registry,
+      providerDeps: (id, signal) => factory.providerDeps(id, signal),
+      clock: wiring.clock,
+      logger: sdkLogger.child({ component: 'sync' }),
+    });
+    engine.start();
+    const syncEngine = engine;
+    const scheduler = createScheduler({
+      cron: config.syncCron,
+      listConnections: () => connections.list(),
+      requestSync: (id, trigger) => syncEngine.requestSync(id, trigger),
+      logger: sdkLogger.child({ component: 'scheduler' }),
+    });
+    stopScheduler = () => scheduler.stop();
+    const service = createConnectionsService({
+      registry,
+      factory,
+      credentials: credentialSource,
+      connections,
+      engine: syncEngine,
+      clients: configured satisfies ProviderClients,
+      publicOrigin: config.publicOrigin,
+      clock: wiring.clock,
+      logger: sdkLogger.child({ component: 'connections' }),
+    });
+
     const app = createApp({
       config,
       handle,
@@ -59,29 +171,42 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       keyInfo: { keyId: keys.active.keyId, source: keys.source, path: keys.path },
       setupToken,
       logger,
+      p2: { connections: service, engine: syncEngine, identity: dbIdentityStore(handle.db) },
     });
 
     const server = await listen(app.fetch, config.port);
     const port = (server.address() as AddressInfo).port;
     logger.info({ event: 'server.listening', port, publicOrigin: config.publicOrigin }, 'ODW server listening');
+    const next = scheduler.nextRun();
+    logger.info({ event: 'scheduler.started', cron: config.syncCron, nextRun: next?.toISOString() ?? null }, 'scheduled sync armed');
 
     let closing: Promise<void> | undefined;
     return {
       port,
       handle,
       close() {
-        closing ??= new Promise<void>((resolve) => {
-          server.close(() => {
-            handle.close();
-            resolve();
+        closing ??= (async () => {
+          // No new scheduled runs, running jobs aborted and awaited, pending OAuth flows dropped; then the socket.
+          scheduler.stop();
+          try {
+            await syncEngine.stop();
+          } catch (err) {
+            logger.error({ event: 'sync.stop_failed', err }, 'sync engine did not stop cleanly');
+          }
+          service.clearFlows();
+          await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+            // Keep-alive sockets would hold close() open; idle ones are closed now, busy ones after their response.
+            (server as { closeIdleConnections?: () => void }).closeIdleConnections?.();
           });
-          // Keep-alive sockets would hold close() open; idle ones are closed now, busy ones after their response.
-          (server as { closeIdleConnections?: () => void }).closeIdleConnections?.();
-        });
+          handle.close();
+        })();
         return closing;
       },
     };
   } catch (err) {
+    stopScheduler?.();
+    if (engine !== undefined) await engine.stop().catch(() => undefined);
     handle.close();
     throw err;
   }

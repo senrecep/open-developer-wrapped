@@ -66,6 +66,38 @@ describe('scrub', () => {
     for (let i = 0; i < 12; i++) deep = { next: deep };
     expect(JSON.stringify(scrub(deep))).not.toContain(TOKEN);
   });
+
+  it('keeps a UUID record id only as the whole value of a record-id field', () => {
+    const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const out = scrub({
+      connectionId: uuid,
+      runId: uuid,
+      jobId: uuid,
+      aliasId: uuid,
+      developerId: uuid,
+      id: uuid,
+      sessionId: uuid,
+      flowId: uuid,
+      userId: uuid,
+      note: `connection ${uuid}`,
+      connectionIdx: uuid,
+    }) as Record<string, unknown>;
+    expect(out).toEqual({
+      connectionId: uuid,
+      runId: uuid,
+      jobId: uuid,
+      aliasId: uuid,
+      developerId: uuid,
+      id: REDACTED,
+      sessionId: REDACTED,
+      flowId: REDACTED,
+      userId: REDACTED,
+      note: `connection ${REDACTED}`,
+      connectionIdx: REDACTED,
+    });
+    // A long token under an id-named field is still redacted.
+    expect(scrub({ connectionId: TOKEN })).toEqual({ connectionId: REDACTED });
+  });
 });
 
 describe('serializeRequest', () => {

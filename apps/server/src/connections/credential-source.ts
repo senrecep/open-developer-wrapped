@@ -1,0 +1,274 @@
+// CredentialSource backed by provider_credential (report §9.4, §11.3, rule R11): the only place that decrypts or
+// encrypts provider credentials. Refresh is lazy and single-flight per connection.
+import type { CredentialField, EncryptedCredential } from '@odw/db';
+import type { ConnectionId, InstantUtc } from '@odw/domain';
+import {
+  isProviderFailure,
+  ProviderFailure,
+  type AuthStrategy,
+  type Clock,
+  type CredentialHandle,
+  type Credentials,
+  type CredentialSource,
+  type RedactingLogger,
+  type TokenSet,
+} from '@odw/provider-sdk';
+import { openCredential, sealCredential, type Keyring } from '../secrets/index.js';
+import type { ConnectionRecord, ConnectionStore, CredentialRowStore } from './ports.js';
+import { createSecret } from './secret.js';
+
+/** Access tokens expiring within this window are refreshed before use. */
+export const REFRESH_SKEW_MS = 5 * 60 * 1000;
+/** Upper bound for one refresh exchange, independent of the callers' signals. */
+const REFRESH_TIMEOUT_MS = 60 * 1000;
+
+export interface CredentialSourceOptions {
+  keyring: Keyring;
+  rows: CredentialRowStore;
+  connections: Pick<ConnectionStore, 'get' | 'setStatus'>;
+  /** The provider auth strategy for a stored connection (used for refresh only). */
+  authFor(conn: ConnectionRecord, signal: AbortSignal): Promise<AuthStrategy>;
+  clock: Clock;
+  logger: RedactingLogger;
+  refreshSkewMs?: number;
+}
+
+/** CredentialSource plus the write and read paths the connections service needs. */
+export interface ConnectionCredentials extends CredentialSource {
+  /** Encrypts and stores `creds` for the connection (replacing earlier rows of the same fields). */
+  store(conn: Pick<ConnectionRecord, 'id' | 'provider'>, creds: Credentials): void;
+  /** Decrypts the stored credentials without refreshing; undefined when none are stored. */
+  read(conn: Pick<ConnectionRecord, 'id' | 'provider' | 'authMethodId' | 'scopes'>): Credentials | undefined;
+  /** Expiry of the stored access or API token (metadata only, nothing is decrypted). */
+  tokenExpiresAt(connectionId: ConnectionId): string | null;
+  /**
+   * Aborts an in-flight refresh for the connection and waits until it settled. Disconnect calls it first, so a
+   * refresh cannot write tokens back after the credentials were deleted.
+   */
+  invalidate(connectionId: ConnectionId): Promise<void>;
+}
+
+const authExpired = () => new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
+
+/** Rows to store for `creds` (field, plaintext, expiry). */
+function toRows(creds: Credentials): Array<{ field: CredentialField; value: string; expiresAt: string | null; refreshExpiresAt: string | null }> {
+  if (creds.kind === 'token') {
+    const rows: Array<{ field: CredentialField; value: string; expiresAt: string | null; refreshExpiresAt: string | null }> = [
+      { field: 'api_token', value: creds.token.reveal(), expiresAt: creds.expiresAt ?? null, refreshExpiresAt: null },
+    ];
+    if (creds.username !== undefined) rows.push({ field: 'basic_username', value: creds.username, expiresAt: null, refreshExpiresAt: null });
+    return rows;
+  }
+  const t = creds.tokens;
+  const rows: Array<{ field: CredentialField; value: string; expiresAt: string | null; refreshExpiresAt: string | null }> = [
+    { field: 'access_token', value: t.accessToken.reveal(), expiresAt: t.expiresAt ?? null, refreshExpiresAt: t.refreshTokenExpiresAt ?? null },
+  ];
+  if (t.refreshToken !== undefined) {
+    rows.push({ field: 'refresh_token', value: t.refreshToken.reveal(), expiresAt: t.refreshTokenExpiresAt ?? null, refreshExpiresAt: null });
+  }
+  return rows;
+}
+
+/** Waits for `p`, rejecting early when `signal` aborts (the shared promise itself keeps running). */
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+export function createCredentialSource(o: CredentialSourceOptions): ConnectionCredentials {
+  const skew = o.refreshSkewMs ?? REFRESH_SKEW_MS;
+  const inflight = new Map<ConnectionId, { promise: Promise<Credentials>; controller: AbortController }>();
+
+  const target = (conn: Pick<ConnectionRecord, 'id' | 'provider'>, field: CredentialField) => ({ connectionId: conn.id, provider: conn.provider, field });
+
+  function store(conn: Pick<ConnectionRecord, 'id' | 'provider'>, creds: Credentials): void {
+    const rows: EncryptedCredential[] = toRows(creds).map((r) =>
+      sealCredential(o.keyring, target(conn, r.field), r.value, { expiresAt: r.expiresAt, refreshExpiresAt: r.refreshExpiresAt }),
+    );
+    o.rows.upsertAll(rows);
+  }
+
+  function read(conn: Pick<ConnectionRecord, 'id' | 'provider' | 'authMethodId' | 'scopes'>): Credentials | undefined {
+    const byField = new Map(o.rows.listForConnection(conn.id).map((r) => [r.field, r] as const));
+    const open = (field: CredentialField) => {
+      const row = byField.get(field);
+      return row === undefined ? undefined : { row, value: openCredential(o.keyring, row, target(conn, field)) };
+    };
+    const api = open('api_token');
+    if (api !== undefined) {
+      const username = open('basic_username');
+      return {
+        kind: 'token',
+        authMethodId: conn.authMethodId,
+        token: createSecret(api.value),
+        ...(api.row.expiresAt !== null ? { expiresAt: api.row.expiresAt as InstantUtc } : {}),
+        ...(username !== undefined ? { username: username.value } : {}),
+      };
+    }
+    const access = open('access_token');
+    if (access === undefined) return undefined;
+    const refresh = open('refresh_token');
+    const refreshExpiresAt = refresh?.row.expiresAt ?? access.row.refreshExpiresAt;
+    const tokens: TokenSet = {
+      accessToken: createSecret(access.value),
+      tokenType: 'bearer',
+      scopes: [...conn.scopes],
+      ...(refresh !== undefined ? { refreshToken: createSecret(refresh.value) } : {}),
+      ...(access.row.expiresAt !== null ? { expiresAt: access.row.expiresAt as InstantUtc } : {}),
+      ...(refreshExpiresAt !== null ? { refreshTokenExpiresAt: refreshExpiresAt as InstantUtc } : {}),
+    };
+    return { kind: 'oauth', authMethodId: conn.authMethodId, tokens };
+  }
+
+  function tokenExpiresAt(connectionId: ConnectionId): string | null {
+    const rows = o.rows.listForConnection(connectionId);
+    const row = rows.find((r) => r.field === 'access_token') ?? rows.find((r) => r.field === 'api_token');
+    return row?.expiresAt ?? null;
+  }
+
+  const expiresSoon = (iso: string | undefined) => iso !== undefined && Date.parse(iso) < o.clock.now().getTime() + skew;
+
+  /** A disconnected (disabled) or deleted connection keeps its status: a late refresh failure must not revive it. */
+  function needsReauth(conn: ConnectionRecord): ProviderFailure {
+    const current = o.connections.get(conn.id);
+    if (current === undefined || current.status === 'disabled') return authExpired();
+    o.connections.setStatus(conn.id, 'needs_reauth');
+    o.logger.warn({ event: 'credential.needs_reauth', connectionId: conn.id }, 'credentials can no longer be refreshed; reconnect required');
+    return authExpired();
+  }
+
+  /** True while the connection is live and still holds credentials (disconnect deletes them and disables it). */
+  function stillConnected(connectionId: ConnectionId): boolean {
+    const conn = o.connections.get(connectionId);
+    return conn !== undefined && conn.status !== 'disabled' && o.rows.listForConnection(connectionId).length > 0;
+  }
+
+  async function doRefresh(connectionId: ConnectionId, cancel: AbortSignal): Promise<Credentials> {
+    const conn = o.connections.get(connectionId);
+    if (conn === undefined) throw authExpired();
+    const current = read(conn);
+    if (current === undefined || current.kind !== 'oauth' || current.tokens.refreshToken === undefined) throw needsReauth(conn);
+    if (current.tokens.refreshTokenExpiresAt !== undefined && Date.parse(current.tokens.refreshTokenExpiresAt) <= o.clock.now().getTime()) {
+      throw needsReauth(conn);
+    }
+    const signal = AbortSignal.any([cancel, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
+    const auth = await o.authFor(conn, signal);
+    if (auth.refresh === undefined) throw needsReauth(conn);
+    let fresh: TokenSet;
+    try {
+      fresh = await auth.refresh(current.tokens, signal);
+    } catch (err) {
+      if (!cancel.aborted && isProviderFailure(err) && err.error.kind === 'AuthExpired') throw needsReauth(conn);
+      throw err;
+    }
+    const tokens: TokenSet = {
+      ...fresh,
+      // Providers without refresh-token rotation return no new refresh token: the old one stays valid.
+      ...(fresh.refreshToken === undefined && current.tokens.refreshToken !== undefined ? { refreshToken: current.tokens.refreshToken } : {}),
+      ...(fresh.scopes === undefined && current.tokens.scopes !== undefined ? { scopes: current.tokens.scopes } : {}),
+    };
+    const creds: Credentials = { kind: 'oauth', authMethodId: conn.authMethodId, tokens };
+    // Checked and written synchronously (no await in between): a disconnect that ran while the provider answered
+    // has deleted the rows and disabled the connection, and the fresh tokens must not be stored again.
+    if (cancel.aborted || !stillConnected(conn.id)) throw authExpired();
+    store(conn, creds);
+    o.logger.info({ event: 'credential.refreshed', connectionId: conn.id }, 'access token refreshed');
+    return creds;
+  }
+
+  /** One refresh per connection at a time; concurrent callers share it. */
+  function refreshShared(connectionId: ConnectionId, signal: AbortSignal): Promise<Credentials> {
+    let entry = inflight.get(connectionId);
+    if (entry === undefined) {
+      const controller = new AbortController();
+      const promise = doRefresh(connectionId, controller.signal).finally(() => {
+        if (inflight.get(connectionId)?.promise === promise) inflight.delete(connectionId);
+      });
+      // A caller that aborts must not leave an unhandled rejection behind.
+      promise.catch(() => undefined);
+      entry = { promise, controller };
+      inflight.set(connectionId, entry);
+    }
+    return raceAbort(entry.promise, signal);
+  }
+
+  function handle(connectionId: ConnectionId): CredentialHandle {
+    return {
+      connectionId,
+      async get(signal) {
+        signal.throwIfAborted();
+        const pending = inflight.get(connectionId);
+        if (pending !== undefined) return raceAbort(pending.promise, signal);
+        const conn = o.connections.get(connectionId);
+        if (conn === undefined) throw authExpired();
+        const creds = read(conn);
+        if (creds === undefined) throw needsReauth(conn);
+        if (creds.kind === 'oauth' && expiresSoon(creds.tokens.expiresAt)) return refreshShared(connectionId, signal);
+        return creds;
+      },
+      refresh(signal) {
+        return refreshShared(connectionId, signal);
+      },
+    };
+  }
+
+  return {
+    async forConnection(connectionId, signal) {
+      signal.throwIfAborted();
+      if (o.connections.get(connectionId) === undefined) throw authExpired();
+      return handle(connectionId);
+    },
+    store,
+    read,
+    tokenExpiresAt,
+    async invalidate(connectionId) {
+      const entry = inflight.get(connectionId);
+      if (entry === undefined) return;
+      entry.controller.abort();
+      await entry.promise.then(
+        () => undefined,
+        () => undefined,
+      );
+    },
+  };
+}
+
+/** A handle over credentials that exist only in memory (connect-time validation, before anything is stored). */
+export function inMemoryCredentials(connectionId: ConnectionId, creds: Credentials): CredentialHandle {
+  return {
+    connectionId,
+    get(signal) {
+      signal.throwIfAborted();
+      return Promise.resolve(creds);
+    },
+    refresh() {
+      return Promise.reject(authExpired());
+    },
+  };
+}
+
+/** A handle for auth-only adapters (device/web flows, refresh, revoke): those receive credentials as arguments. */
+export function noCredentials(connectionId: ConnectionId): CredentialHandle {
+  return {
+    connectionId,
+    get() {
+      return Promise.reject(authExpired());
+    },
+    refresh() {
+      return Promise.reject(authExpired());
+    },
+  };
+}
