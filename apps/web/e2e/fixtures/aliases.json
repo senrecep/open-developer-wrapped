@@ -1,0 +1,36 @@
+{
+  "aliases": [
+    {
+      "id": "alias-1",
+      "kind": "email",
+      "value": "octocat@example.com",
+      "status": "suggested",
+      "source": "provider_email_api",
+      "connectionId": "conn-active"
+    },
+    {
+      "id": "alias-2",
+      "kind": "email",
+      "value": "octocat@users.noreply.example.com",
+      "status": "suggested",
+      "source": "observed_in_commits",
+      "connectionId": "conn-active"
+    },
+    {
+      "id": "alias-3",
+      "kind": "git_name",
+      "value": "Octo Cat",
+      "status": "suggested",
+      "source": "observed_in_commits",
+      "connectionId": "conn-active"
+    },
+    {
+      "id": "alias-4",
+      "kind": "provider_account",
+      "value": "hubot-example",
+      "status": "confirmed",
+      "source": "connected_account",
+      "connectionId": "conn-idle"
+    }
+  ]
+}

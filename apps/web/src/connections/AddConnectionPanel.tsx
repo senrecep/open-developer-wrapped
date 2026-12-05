@@ -1,0 +1,232 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { api, errorMessage, type AuthMethodView, type ConnectionView, type ProviderView } from "../api-client";
+import {
+  authMethodPresentation,
+  coverageScopeLabel,
+  providerLabel,
+  webFlowLabel,
+  writeScopeAcknowledgement,
+  writeScopeWarning,
+  type MethodPresentation,
+} from "../capability-presentation";
+import { safeExternalUrl } from "../components/AppShell";
+import type { Async } from "../components/useAsync";
+import { ErrorText, onSubmit } from "../ui";
+import { DeviceFlow } from "./DeviceFlow";
+
+type Connected = (connection: ConnectionView) => void;
+
+/** Read-only methods first (server order kept within each group); write-capable "full coverage" methods last. */
+export function orderMethods(methods: readonly AuthMethodView[]): { readOnly: AuthMethodView[]; readWrite: AuthMethodView[] } {
+  return {
+    readOnly: methods.filter((m) => m.access === "read_only"),
+    readWrite: methods.filter((m) => m.access !== "read_only"),
+  };
+}
+
+export function AddConnectionPanel({ providers, onConnected }: { providers: Async<{ providers: ProviderView[] }>; onConnected: Connected }) {
+  const selectId = useId();
+  const [providerId, setProviderId] = useState("");
+  const list = providers.status === "ok" ? providers.value.providers : [];
+  const provider = list.find((p) => p.id === providerId) ?? list[0];
+
+  return (
+    <section className="card stack" aria-labelledby={`${selectId}-h`}>
+      <h2 id={`${selectId}-h`}>Add connection</h2>
+      {providers.status === "loading" && <p role="status">Loading code hosts...</p>}
+      {providers.status === "error" && <ErrorText message={errorMessage(providers.error)} />}
+      {providers.status === "ok" && list.length === 0 && <p className="muted">No code hosts are enabled on this server.</p>}
+      {provider && (
+        <>
+          <div className="field">
+            <label htmlFor={selectId}>Code host</label>
+            <select id={selectId} value={provider.id} onChange={(e) => setProviderId(e.target.value)}>
+              {list.map((p) => (
+                <option key={p.id} value={p.id}>{providerLabel(p.id, p.displayName)}</option>
+              ))}
+            </select>
+          </div>
+          <MethodList key={provider.id} provider={provider} onConnected={onConnected} />
+        </>
+      )}
+    </section>
+  );
+}
+
+function MethodList({ provider, onConnected }: { provider: ProviderView; onConnected: Connected }) {
+  const { readOnly, readWrite } = orderMethods(provider.authMethods);
+  return (
+    <div className="stack">
+      {readOnly.length === 0 && <p className="muted">No read-only sign-in method is available for this code host.</p>}
+      {readOnly.map((m) => <MethodCard key={m.id} provider={provider} method={m} onConnected={onConnected} />)}
+      {readWrite.length > 0 && (
+        <details className="optin">
+          <summary>Full coverage (opt-in, grants write access)</summary>
+          <div className="stack">
+            <p className="muted">
+              Only choose this if the read-only methods above cannot reach repositories you need. The credential can write to your repositories,
+              so the connection keeps a permanent warning until you disconnect it.
+            </p>
+            {readWrite.map((m) => <MethodCard key={m.id} provider={provider} method={m} onConnected={onConnected} />)}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function MethodCard({ provider, method, onConnected }: { provider: ProviderView; method: AuthMethodView; onConnected: Connected }) {
+  const titleId = useId();
+  const p = authMethodPresentation(provider.id, method.id, method);
+  const name = providerLabel(provider.id, provider.displayName);
+  return (
+    <article className="method stack" data-method-id={method.id} aria-labelledby={titleId}>
+      <div className="row">
+        <h3 id={titleId}>{p.title}</h3>
+        <span className="row-start">
+          <span className={`badge ${method.access === "read_only" ? "ok" : "danger"}`}>{method.access === "read_only" ? "Read-only" : "Read and write"}</span>
+        </span>
+      </div>
+      <p>{p.summary}</p>
+      <p className="muted">Coverage: {coverageScopeLabel(method.coverage)}</p>
+      {method.requiredScopes.length > 0 && (
+        <p>
+          Required permissions:{" "}
+          {method.requiredScopes.map((s, i) => (
+            <span key={s}>{i > 0 && ", "}<code>{s}</code></span>
+          ))}
+        </p>
+      )}
+      {!method.available ? (
+        <p className="muted" role="note">Unavailable: {p.unavailableHint}</p>
+      ) : method.kind === "token" ? (
+        <TokenForm provider={provider} providerName={name} method={method} presentation={p} onConnected={onConnected} />
+      ) : (
+        <OAuthMethod provider={provider} providerName={name} method={method} onConnected={onConnected} />
+      )}
+    </article>
+  );
+}
+
+function WriteAck({ providerId, checked, onChange }: { providerId: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="stack">
+      <p className="banner warning" role="note">{writeScopeWarning(providerId)}</p>
+      <label className="check">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /> {writeScopeAcknowledgement(providerId)}
+      </label>
+    </div>
+  );
+}
+
+/**
+ * Token entry. The input is uncontrolled and has no `name`: the token is never held in React state, never written to
+ * the DOM `value` attribute, never put in a URL or web storage, and the field is emptied as soon as it is submitted.
+ */
+function TokenForm({ provider, providerName, method, presentation, onConnected }: {
+  provider: ProviderView;
+  providerName: string;
+  method: AuthMethodView;
+  presentation: MethodPresentation;
+  onConnected: Connected;
+}) {
+  const inputId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [hasToken, setHasToken] = useState(false);
+  const [ack, setAck] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const needsAck = method.access !== "read_only";
+  const createUrl = safeExternalUrl(method.createUrl);
+
+  // Clear on unmount too (e.g. switching provider), so a typed token never lingers in a detached node.
+  useEffect(() => {
+    const input = inputRef.current;
+    return () => {
+      if (input) input.value = "";
+    };
+  }, []);
+
+  async function submit() {
+    const input = inputRef.current;
+    if (!input) return;
+    const token = input.value.trim();
+    input.value = "";
+    setHasToken(false);
+    if (token === "" || (needsAck && !ack)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const body = { provider: provider.id, authMethodId: method.id, token };
+      const res = await api.connectToken(needsAck ? { ...body, acknowledgeWriteScope: true } : body);
+      setAck(false);
+      onConnected(res.connection);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="stack" method="post" autoComplete="off" onSubmit={onSubmit(submit)}>
+      {presentation.steps.length > 0 && (
+        <ol className="steps">
+          {presentation.steps.map((s) => <li key={s}>{s}</li>)}
+        </ol>
+      )}
+      {createUrl && (
+        <p>
+          <a href={createUrl} target="_blank" rel="noopener noreferrer">Create a token on {providerName}</a>
+        </p>
+      )}
+      <div className="field">
+        <label htmlFor={inputId}>Access token</label>
+        <input
+          id={inputId}
+          ref={inputRef}
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          required
+          onChange={(e) => setHasToken(e.target.value.trim() !== "")}
+        />
+      </div>
+      {needsAck && <WriteAck providerId={provider.id} checked={ack} onChange={setAck} />}
+      <ErrorText message={error} />
+      <button type="submit" className="btn" disabled={busy || !hasToken || (needsAck && !ack)}>{busy ? "Connecting..." : "Connect"}</button>
+    </form>
+  );
+}
+
+function OAuthMethod({ provider, providerName, method, onConnected }: {
+  provider: ProviderView;
+  providerName: string;
+  method: AuthMethodView;
+  onConnected: Connected;
+}) {
+  const [ack, setAck] = useState(false);
+  const needsAck = method.access !== "read_only";
+  const flows = method.flows ?? [];
+  const blocked = needsAck && !ack;
+  return (
+    <div className="stack">
+      {needsAck && <WriteAck providerId={provider.id} checked={ack} onChange={setAck} />}
+      {flows.includes("web") && (
+        <p>
+          {blocked ? (
+            <button type="button" className="btn" disabled>{webFlowLabel(provider.id)}</button>
+          ) : (
+            <a className="btn" href={api.oauthStartUrl(provider.id, method.id)}>{webFlowLabel(provider.id)}</a>
+          )}
+        </p>
+      )}
+      {flows.includes("device") && (
+        <DeviceFlow provider={provider} providerName={providerName} method={method} disabled={blocked} onConnected={onConnected} />
+      )}
+      {flows.length === 0 && <p className="muted">This method has no sign-in flow this browser can use.</p>}
+    </div>
+  );
+}

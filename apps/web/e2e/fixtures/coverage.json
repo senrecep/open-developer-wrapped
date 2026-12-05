@@ -1,0 +1,37 @@
+{
+  "conn-active": {
+    "connectionId": "conn-active",
+    "authMethodId": "fine_grained_pat",
+    "writeCapable": false,
+    "generatedAt": "@now-86400s",
+    "reachableCount": 12,
+    "excludedCount": 1,
+    "unreachable": [
+      {
+        "fullName": "example-org/private-tool",
+        "reason": "sso_required",
+        "source": "membership"
+      },
+      {
+        "fullName": "another-org/web-app",
+        "reason": "outside_token_owner",
+        "source": "contributions"
+      },
+      {
+        "fullName": "third-org/data-lab",
+        "reason": "brand_new_reason",
+        "source": "pr_search"
+      }
+    ],
+    "restricted": [
+      {
+        "year": 2025,
+        "count": 0
+      },
+      {
+        "year": 2026,
+        "count": 42
+      }
+    ]
+  }
+}

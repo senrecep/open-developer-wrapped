@@ -8,6 +8,9 @@
   --accent: #3b5bdb;
   --accent-contrast: #ffffff;
   --danger: #b42318;
+  --ok: #2b8a3e;
+  --warn: #a15c00;
+  --warn-bg: #fff4e0;
   --focus: #1c7ed6;
   --radius: 8px;
   --space-1: 4px;
@@ -27,6 +30,9 @@
     --accent: #748ffc;
     --accent-contrast: #101114;
     --danger: #ff8a80;
+    --ok: #69db7c;
+    --warn: #ffc078;
+    --warn-bg: #2b2112;
     --focus: #74c0fc;
   }
 }

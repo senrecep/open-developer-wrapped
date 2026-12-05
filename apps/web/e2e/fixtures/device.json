@@ -1,0 +1,9 @@
+{
+  "start": {
+    "flowId": "flow-example-1",
+    "userCode": "WDJB-MJHT",
+    "verificationUri": "https://github.com/login/device",
+    "expiresAt": "@now+900s",
+    "intervalSec": 1
+  }
+}

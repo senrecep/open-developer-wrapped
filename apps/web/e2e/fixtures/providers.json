@@ -1,0 +1,37 @@
+{
+  "providers": [
+    {
+      "id": "github",
+      "displayName": "GitHub",
+      "authMethods": [
+        {
+          "id": "classic_pat_full",
+          "kind": "token",
+          "access": "read_write",
+          "coverage": "all_accessible",
+          "createUrl": "https://github.com/settings/tokens/new?scopes=repo,read:org,read:user,user:email",
+          "requiredScopes": ["repo", "read:org", "read:user", "user:email"],
+          "available": true
+        },
+        {
+          "id": "fine_grained_pat",
+          "kind": "token",
+          "access": "read_only",
+          "coverage": "single_owner",
+          "createUrl": "https://github.com/settings/personal-access-tokens/new",
+          "requiredScopes": ["Contents: read", "Metadata: read", "Pull requests: read"],
+          "available": true
+        },
+        {
+          "id": "github_app_user",
+          "kind": "oauth",
+          "flows": ["web", "device"],
+          "access": "read_only",
+          "coverage": "installations",
+          "requiredScopes": [],
+          "available": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "connections": [
+    {
+      "id": "conn-active",
+      "provider": "github",
+      "login": "octocat",
+      "authMethodId": "fine_grained_pat",
+      "status": "active",
+      "writeCapable": false,
+      "scopes": ["contents:read", "metadata:read", "pull_requests:read"],
+      "tokenExpiresAt": "@now+7776000s",
+      "createdAt": "@now-2592000s",
+      "lastRun": {
+        "runId": "run-done",
+        "connectionId": "conn-active",
+        "trigger": "scheduled",
+        "startedAt": "@now-90000s",
+        "finishedAt": "@now-86400s",
+        "outcome": "partial",
+        "jobCounts": { "queued": 0, "running": 0, "waiting": 0, "retry_scheduled": 0, "succeeded": 11, "partial": 1, "failed": 0, "blocked_auth": 0, "cancelled": 0 },
+        "waitingUntil": null
+      },
+      "activeRun": {
+        "runId": "run-active",
+        "connectionId": "conn-active",
+        "trigger": "manual",
+        "startedAt": "@now-120s",
+        "finishedAt": null,
+        "outcome": null,
+        "jobCounts": { "queued": 2, "running": 1, "waiting": 0, "retry_scheduled": 0, "succeeded": 5, "partial": 1, "failed": 1, "blocked_auth": 0, "cancelled": 0 },
+        "waitingUntil": "@now+615s"
+      }
+    },
+    {
+      "id": "conn-idle",
+      "provider": "github",
+      "login": "hubot-example",
+      "authMethodId": "github_app_user",
+      "status": "active",
+      "writeCapable": false,
+      "scopes": [],
+      "tokenExpiresAt": null,
+      "createdAt": "@now-864000s",
+      "lastRun": {
+        "runId": "run-idle-done",
+        "connectionId": "conn-idle",
+        "trigger": "initial",
+        "startedAt": "@now-7200s",
+        "finishedAt": "@now-7000s",
+        "outcome": "ok",
+        "jobCounts": { "queued": 0, "running": 0, "waiting": 0, "retry_scheduled": 0, "succeeded": 4, "partial": 0, "failed": 0, "blocked_auth": 0, "cancelled": 0 },
+        "waitingUntil": null
+      },
+      "activeRun": null
+    }
+  ],
+  "createdByMethod": {
+    "fine_grained_pat": {
+      "id": "conn-fine",
+      "provider": "github",
+      "login": "octo-fine",
+      "authMethodId": "fine_grained_pat",
+      "status": "active",
+      "writeCapable": false,
+      "scopes": ["contents:read", "metadata:read"],
+      "tokenExpiresAt": "@now+2592000s",
+      "createdAt": "@now+0s",
+      "lastRun": null,
+      "activeRun": null
+    },
+    "classic_pat_full": {
+      "id": "conn-classic",
+      "provider": "github",
+      "login": "octo-classic",
+      "authMethodId": "classic_pat_full",
+      "status": "active",
+      "writeCapable": true,
+      "scopes": ["repo", "read:org", "read:user", "user:email"],
+      "tokenExpiresAt": null,
+      "createdAt": "@now+0s",
+      "lastRun": null,
+      "activeRun": null
+    },
+    "github_app_user": {
+      "id": "conn-app",
+      "provider": "github",
+      "login": "octo-app",
+      "authMethodId": "github_app_user",
+      "status": "active",
+      "writeCapable": false,
+      "scopes": [],
+      "tokenExpiresAt": "@now+28800s",
+      "createdAt": "@now+0s",
+      "lastRun": null,
+      "activeRun": null
+    }
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "runs": [
+    {
+      "runId": "run-active",
+      "connectionId": "conn-active",
+      "trigger": "manual",
+      "startedAt": "@now-120s",
+      "finishedAt": null,
+      "outcome": null,
+      "jobCounts": { "queued": 2, "running": 1, "waiting": 0, "retry_scheduled": 0, "succeeded": 5, "partial": 1, "failed": 1, "blocked_auth": 0, "cancelled": 0 },
+      "waitingUntil": "@now+615s"
+    },
+    {
+      "runId": "run-done",
+      "connectionId": "conn-active",
+      "trigger": "scheduled",
+      "startedAt": "@now-90000s",
+      "finishedAt": "@now-86400s",
+      "outcome": "partial",
+      "jobCounts": { "queued": 0, "running": 0, "waiting": 0, "retry_scheduled": 0, "succeeded": 11, "partial": 1, "failed": 0, "blocked_auth": 0, "cancelled": 0 },
+      "waitingUntil": null
+    },
+    {
+      "runId": "run-idle-done",
+      "connectionId": "conn-idle",
+      "trigger": "initial",
+      "startedAt": "@now-7200s",
+      "finishedAt": "@now-7000s",
+      "outcome": "ok",
+      "jobCounts": { "queued": 0, "running": 0, "waiting": 0, "retry_scheduled": 0, "succeeded": 4, "partial": 0, "failed": 0, "blocked_auth": 0, "cancelled": 0 },
+      "waitingUntil": null
+    }
+  ],
+  "jobs": [
+    { "id": "job-1", "runId": "run-active", "type": "discover", "state": "succeeded", "attempt": 1, "runAfter": "@now-120s", "repoFullName": null, "lastErrorCode": null },
+    { "id": "job-2", "runId": "run-active", "type": "commits", "state": "waiting", "attempt": 2, "runAfter": "@now+615s", "repoFullName": "example-org/service", "lastErrorCode": "rate_limited" },
+    { "id": "job-3", "runId": "run-active", "type": "pull_requests", "state": "queued", "attempt": 1, "runAfter": "@now-60s", "repoFullName": "example-org/service", "lastErrorCode": null },
+    { "id": "job-4", "runId": "run-done", "type": "commits", "state": "partial", "attempt": 1, "runAfter": "@now-90000s", "repoFullName": "octocat/hello-world", "lastErrorCode": "heuristic_stop" },
+    { "id": "job-5", "runId": "run-done", "type": "languages", "state": "succeeded", "attempt": 1, "runAfter": "@now-90000s", "repoFullName": "octocat/hello-world", "lastErrorCode": null }
+  ],
+  "issues": [
+    { "code": "pat_pending_approval", "connectionId": "conn-active", "repoFullName": null, "stream": "discover", "firstSeenAt": "@now-90000s", "lastSeenAt": "@now-3600s", "detail": null },
+    { "code": "never_seen_issue_code", "connectionId": "conn-active", "repoFullName": "example-org/service", "stream": "commits", "firstSeenAt": "@now-7200s", "lastSeenAt": "@now-600s", "detail": "synthetic detail text" }
+  ],
+  "rateLimits": [
+    { "connectionId": "conn-active", "bucket": "core", "remaining": 0, "resetAt": "@now+615s" },
+    { "connectionId": "conn-active", "bucket": "graphql", "remaining": 4210, "resetAt": "@now+2400s" }
+  ]
+}
