@@ -1,0 +1,143 @@
+import { isAbsolute, join, resolve } from 'node:path';
+import { z } from 'zod';
+import { CidrError, parseCidrList } from './client-ip.js';
+
+export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+/** Non-secret runtime configuration. Secrets (APP_ENCRYPTION_KEY, SESSION_SECRET) live in {@link SecretEnv}. */
+export interface ServerConfig {
+  /** Origin of ODW_PUBLIC_URL, e.g. `https://odw.example.com` (no trailing slash). */
+  publicOrigin: string;
+  /** True when ODW_PUBLIC_URL is https: Secure cookies and HSTS. */
+  secure: boolean;
+  /** Lower-cased Host header values accepted (host or host:port). */
+  allowedHosts: string[];
+  port: number;
+  dataDir: string;
+  databasePath: string;
+  setupTokenPath: string;
+  keyFile: string;
+  webDist: string;
+  logLevel: LogLevel;
+  /**
+   * ODW_TRUSTED_PROXIES as canonical CIDR ranges (empty: trust nothing). Only a TCP peer inside one of them may set
+   * the client address through X-Forwarded-For (see client-ip.ts).
+   */
+  trustedProxies: string[];
+}
+
+/** Secret inputs, kept apart from {@link ServerConfig} so a config object can never leak them when printed. */
+export interface SecretEnv {
+  appEncryptionKey: string | undefined;
+  sessionSecret: string | undefined;
+}
+
+/** An empty value means "use the default" (docker compose passes unset variables as ""). */
+const optionalString = z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().optional());
+
+const envSchema = z.object({
+  ODW_PUBLIC_URL: optionalString,
+  ODW_ALLOWED_HOSTS: optionalString,
+  PORT: optionalString,
+  ODW_DATA_DIR: optionalString,
+  ODW_DATABASE_PATH: optionalString,
+  APP_ENCRYPTION_KEY_FILE: optionalString,
+  ODW_WEB_DIST: optionalString,
+  ODW_LOG_LEVEL: optionalString,
+  ODW_TRUSTED_PROXIES: optionalString,
+  BETTER_AUTH_TELEMETRY: optionalString,
+});
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+function parsePublicUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError('ODW_PUBLIC_URL is not a valid URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new ConfigError('ODW_PUBLIC_URL must use http or https');
+  if (url.username || url.password) throw new ConfigError('ODW_PUBLIC_URL must not contain credentials');
+  if ((url.pathname !== '/' && url.pathname !== '') || url.search || url.hash) {
+    throw new ConfigError('ODW_PUBLIC_URL must be an origin without path, query or fragment (ODW is served at the root)');
+  }
+  return url;
+}
+
+const HOST_RE = /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d{1,5})?$/;
+
+function parsePort(raw: string | undefined): number {
+  if (raw === undefined) return 3000;
+  if (!/^\d+$/.test(raw)) throw new ConfigError('PORT must be an integer');
+  const n = Number(raw);
+  if (n < 1 || n > 65535) throw new ConfigError('PORT must be between 1 and 65535');
+  return n;
+}
+
+/**
+ * Parses the process environment (see docs/env-reference.md). Relative paths resolve against `cwd`.
+ * Throws {@link ConfigError} with a message that never echoes secret values.
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): { config: ServerConfig; secrets: SecretEnv; warnings: string[] } {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) throw new ConfigError('invalid environment');
+  const e = parsed.data;
+  const warnings: string[] = [];
+
+  const port = parsePort(e.PORT);
+  // Without ODW_PUBLIC_URL the server is assumed to be reached directly on localhost at PORT.
+  const publicUrl = parsePublicUrl(e.ODW_PUBLIC_URL ?? `http://localhost:${port}`);
+  const allowedHosts = (e.ODW_ALLOWED_HOSTS ?? publicUrl.host)
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => h !== '');
+  for (const h of allowedHosts) if (!HOST_RE.test(h)) throw new ConfigError(`ODW_ALLOWED_HOSTS entry "${h}" is not a host name`);
+  if (allowedHosts.length === 0) throw new ConfigError('ODW_ALLOWED_HOSTS is empty');
+
+  const abs = (p: string) => (isAbsolute(p) ? p : resolve(cwd, p));
+  const dataDir = abs(e.ODW_DATA_DIR ?? './data');
+  const logLevel = (e.ODW_LOG_LEVEL ?? 'info').toLowerCase();
+  if (!(LOG_LEVELS as readonly string[]).includes(logLevel)) throw new ConfigError(`ODW_LOG_LEVEL must be one of ${LOG_LEVELS.join(', ')}`);
+
+  if (e.BETTER_AUTH_TELEMETRY !== undefined && e.BETTER_AUTH_TELEMETRY !== '0' && e.BETTER_AUTH_TELEMETRY.toLowerCase() !== 'false') {
+    warnings.push('BETTER_AUTH_TELEMETRY is ignored: telemetry is always off');
+  }
+
+  let trustedProxies: string[];
+  try {
+    trustedProxies = parseCidrList(e.ODW_TRUSTED_PROXIES ?? '').map((c) => c.text);
+  } catch (err) {
+    if (err instanceof CidrError) throw new ConfigError(`ODW_TRUSTED_PROXIES ${err.message}`);
+    throw err;
+  }
+  if (trustedProxies.some((c) => c.endsWith('/0'))) {
+    warnings.push('ODW_TRUSTED_PROXIES contains a /0 range: every client can choose its own address through X-Forwarded-For');
+  }
+
+  const config: ServerConfig = {
+    publicOrigin: publicUrl.origin,
+    secure: publicUrl.protocol === 'https:',
+    allowedHosts,
+    port,
+    dataDir,
+    databasePath: e.ODW_DATABASE_PATH !== undefined ? abs(e.ODW_DATABASE_PATH) : join(dataDir, 'odw.db'),
+    setupTokenPath: join(dataDir, 'setup-token'),
+    keyFile: abs(e.APP_ENCRYPTION_KEY_FILE ?? './secrets/odw.key'),
+    webDist: abs(e.ODW_WEB_DIST ?? 'apps/web/dist'),
+    logLevel: logLevel as LogLevel,
+    trustedProxies,
+  };
+  const blank = (v: string | undefined) => (v === undefined || v.trim() === '' ? undefined : v);
+  const secrets: SecretEnv = {
+    appEncryptionKey: blank(env['APP_ENCRYPTION_KEY']),
+    sessionSecret: blank(env['SESSION_SECRET']),
+  };
+  return { config, secrets, warnings };
+}

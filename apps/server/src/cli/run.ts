@@ -1,0 +1,238 @@
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import type { Readable, Writable } from 'node:stream';
+import { parseArgs } from 'node:util';
+import { credentials, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
+import { ZodError } from 'zod';
+import { createAdmin, invalidAdminFields } from '../admin.js';
+import { ConfigError, loadConfig } from '../config.js';
+import { generateKeyMaterial, KeyBootstrapError, MasterKey, writeNewKeyFile } from '../secrets/index.js';
+
+/** Streams and environment the CLI uses; tests pass their own. */
+export interface CliIo {
+  stdin: Readable & { isTTY?: boolean; setRawMode?: (mode: boolean) => unknown };
+  stdout: Writable;
+  stderr: Writable;
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+}
+
+class CliError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode = 1,
+  ) {
+    super(message);
+  }
+}
+
+const USAGE = `Usage: odw <command>
+
+Commands:
+  admin create [--name <name> --email <email>]
+      Create the admin account. Without flags, prompts for name, email and password.
+      With --name and --email, the password is read from stdin (piped) or prompted without echo.
+  keygen [--out <path>] [--stdout]
+      Generate a new 32-byte master key. Writes it (mode 0600) to --out or APP_ENCRYPTION_KEY_FILE and refuses
+      to overwrite an existing file. --stdout prints the base64 key instead (for APP_ENCRYPTION_KEY).
+  credentials purge [--yes]
+      Delete every stored provider credential and mark those connections needs_reauth. Use this only when the
+      master key is lost; you must reconnect each provider afterwards.
+`;
+
+function write(stream: Writable, text: string): void {
+  stream.write(text);
+}
+
+async function readAll(stream: Readable): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer));
+  const buf = Buffer.concat(chunks);
+  const text = buf.toString('utf8');
+  buf.fill(0);
+  return text;
+}
+
+async function promptVisible(io: CliIo, question: string): Promise<string> {
+  const rl = createInterface({ input: io.stdin, output: io.stderr, terminal: io.stdin.isTTY === true });
+  try {
+    return (await rl.question(question)).trim();
+  } finally {
+    rl.close();
+  }
+}
+
+/** Reads one line from a TTY in raw mode without echoing it. */
+function promptHidden(io: CliIo, question: string): Promise<string> {
+  const { stdin, stderr } = io;
+  if (stdin.isTTY !== true || typeof stdin.setRawMode !== 'function') {
+    return Promise.reject(new CliError('a terminal is required to type a password; pipe it on stdin instead'));
+  }
+  const setRaw = stdin.setRawMode.bind(stdin);
+  write(stderr, question);
+  return new Promise((resolve, reject) => {
+    let value = '';
+    const finish = (err?: Error) => {
+      stdin.off('data', onData);
+      setRaw(false);
+      stdin.pause();
+      write(stderr, '\n');
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const onData = (chunk: Buffer | string) => {
+      for (const ch of chunk.toString('utf8')) {
+        if (ch === '\r' || ch === '\n' || ch === '\u0004') return finish();
+        if (ch === '\u0003') return finish(new CliError('aborted', 130));
+        if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
+        else if (ch >= ' ') value += ch;
+      }
+    };
+    setRaw(true);
+    stdin.resume();
+    stdin.on('data', onData);
+  });
+}
+
+function stripOneNewline(s: string): string {
+  return s.replace(/\r?\n$/, '');
+}
+
+function openDb(io: CliIo): DatabaseHandle {
+  const { config } = loadConfig(io.env, io.cwd);
+  const handle = openDatabase(config.databasePath);
+  try {
+    runMigrations(handle.db);
+  } catch (err) {
+    handle.close();
+    throw err;
+  }
+  return handle;
+}
+
+async function adminCreate(args: string[], io: CliIo): Promise<number> {
+  const { values } = parseArgs({ args, options: { name: { type: 'string' }, email: { type: 'string' } }, strict: true });
+  let name = values.name;
+  let email = values.email;
+  let password: string;
+  if (name === undefined && email === undefined) {
+    if (io.stdin.isTTY !== true) throw new CliError('interactive mode needs a terminal; use --name and --email and pipe the password on stdin');
+    name = await promptVisible(io, 'Name: ');
+    email = await promptVisible(io, 'Email: ');
+    password = await promptHidden(io, 'Password (min 12 characters): ');
+    const again = await promptHidden(io, 'Repeat password: ');
+    if (again !== password) throw new CliError('passwords do not match');
+  } else {
+    if (name === undefined || email === undefined) throw new CliError('--name and --email must be given together');
+    password = io.stdin.isTTY === true ? await promptHidden(io, 'Password (min 12 characters): ') : stripOneNewline(await readAll(io.stdin));
+  }
+
+  const input = { name, email, password };
+  const invalid = invalidAdminFields(input);
+  if (invalid.length > 0) throw new CliError(`invalid ${invalid.join(', ')} (name 1-100 chars, valid email, password 12-128 chars)`);
+
+  const handle = openDb(io);
+  try {
+    const result = await createAdmin(handle, input);
+    if (result.status === 'exists') throw new CliError('an account already exists; ODW has a single admin', 2);
+    write(io.stdout, 'Admin account created. Sign in at the ODW web UI.\n');
+    return 0;
+  } finally {
+    handle.close();
+  }
+}
+
+function keygen(args: string[], io: CliIo): number {
+  const { values } = parseArgs({ args, options: { out: { type: 'string' }, stdout: { type: 'boolean' } }, strict: true });
+  const key = new MasterKey(generateKeyMaterial(), 'file', null);
+  if (values.stdout === true) {
+    if (values.out !== undefined) throw new CliError('--out and --stdout are mutually exclusive');
+    write(io.stdout, `${key.exportBase64()}\n`);
+    write(io.stderr, `keyId ${key.keyId}\n`);
+    return 0;
+  }
+  const absolute = values.out !== undefined ? resolve(io.cwd, values.out) : loadConfig(io.env, io.cwd).config.keyFile;
+  if (!writeNewKeyFile(absolute, key)) throw new CliError(`refusing to overwrite existing key file ${absolute}`);
+  write(io.stdout, `Wrote a new master key to ${absolute} (mode 0600), keyId ${key.keyId}. Back it up.\n`);
+  return 0;
+}
+
+async function credentialsPurge(args: string[], io: CliIo): Promise<number> {
+  const { values } = parseArgs({ args, options: { yes: { type: 'boolean' } }, strict: true });
+  const handle = openDb(io);
+  try {
+    const count = credentials.countAll(handle.db);
+    if (count === 0) {
+      write(io.stdout, 'No stored credentials; nothing to purge.\n');
+      return 0;
+    }
+    if (values.yes !== true) {
+      if (io.stdin.isTTY !== true) throw new CliError('refusing to purge without --yes when not attached to a terminal');
+      const answer = await promptVisible(io, `Delete ${count} stored credential(s)? Every affected connection must be reconnected. Type "purge" to confirm: `);
+      if (answer !== 'purge') throw new CliError('aborted; nothing was deleted', 1);
+    }
+    const result = purgeCredentials(handle);
+    write(io.stdout, `Deleted ${result.deleted} credential(s); ${result.connections} connection(s) marked needs_reauth.\n`);
+    return 0;
+  } finally {
+    handle.close();
+  }
+}
+
+/**
+ * Deletes every `provider_credential` row and marks the connections that had one `needs_reauth`, in one
+ * transaction, then checkpoints and truncates the WAL so the ciphertext pages leave the WAL file too
+ * (`secure_delete` already zeroes freed pages in the main file).
+ */
+export function purgeCredentials(handle: DatabaseHandle): { deleted: number; connections: number } {
+  const { sqlite } = handle;
+  const now = new Date().toISOString();
+  const tx = sqlite.transaction(() => {
+    const connections = sqlite
+      .prepare(
+        `UPDATE provider_connection SET status = 'needs_reauth', updated_at = ? WHERE id IN (SELECT DISTINCT connection_id FROM provider_credential)`,
+      )
+      .run(now).changes;
+    const deleted = credentials.deleteAll(handle.db);
+    return { deleted, connections };
+  });
+  const result = tx.immediate();
+  sqlite.pragma('wal_checkpoint(TRUNCATE)');
+  return result;
+}
+
+/** Runs `odw <args>` and returns the exit code. Never prints passwords or key material (except `keygen --stdout`). */
+export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  const [cmd, sub, ...rest] = argv;
+  try {
+    if (cmd === 'admin' && sub === 'create') return await adminCreate(rest, io);
+    if (cmd === 'keygen') return keygen(sub === undefined ? rest : [sub, ...rest], io);
+    if (cmd === 'credentials' && sub === 'purge') return await credentialsPurge(rest, io);
+    if (cmd === undefined || cmd === 'help' || cmd === '--help' || cmd === '-h') {
+      write(io.stdout, USAGE);
+      return cmd === undefined ? 1 : 0;
+    }
+    write(io.stderr, USAGE);
+    return 64;
+  } catch (err) {
+    if (err instanceof CliError) {
+      write(io.stderr, `odw: ${err.message}\n`);
+      return err.exitCode;
+    }
+    if (err instanceof ConfigError || err instanceof KeyBootstrapError) {
+      write(io.stderr, `odw: ${err.message}\n`);
+      return 1;
+    }
+    if (err instanceof ZodError) {
+      write(io.stderr, 'odw: invalid input\n');
+      return 1;
+    }
+    const code = err instanceof Error ? (err as { code?: unknown }).code : undefined;
+    if (typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS')) {
+      write(io.stderr, `odw: ${(err as Error).message}\n${USAGE}`);
+      return 64;
+    }
+    write(io.stderr, `odw: unexpected error (${err instanceof Error ? err.name : 'unknown'})\n`);
+    return 1;
+  }
+}

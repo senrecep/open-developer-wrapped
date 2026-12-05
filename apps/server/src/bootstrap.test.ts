@@ -1,0 +1,202 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { credentials, developer, openDatabase, providerAccount, providerConnection, runMigrations } from '@odw/db';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { startServer, type RunningServer } from './bootstrap.js';
+import { ConfigError, loadConfig } from './config.js';
+import { createLogger } from './logger.js';
+
+let dir: string;
+let server: RunningServer | undefined;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'odw-boot-'));
+  mkdirSync(join(dir, 'web'));
+});
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function setup(extraEnv: Record<string, string> = {}) {
+  const { config, secrets } = loadConfig(
+    {
+      ODW_DATA_DIR: join(dir, 'data'),
+      APP_ENCRYPTION_KEY_FILE: join(dir, 'secrets', 'odw.key'),
+      ODW_WEB_DIST: join(dir, 'web'),
+      ODW_LOG_LEVEL: 'debug',
+      ...extraEnv,
+    },
+    dir,
+  );
+  config.port = 0; // ephemeral port for the test (PORT=0 is rejected by loadConfig)
+  const logs: string[] = [];
+  const logger = createLogger({ level: 'debug', destination: { write: (s: string) => void logs.push(s) } });
+  return { config, secrets, logger, logs };
+}
+
+function send(port: number, method: string, path: string, headers: Record<string, string> = {}, body?: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method, headers: { host: 'localhost:3000', ...headers } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c: string) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+const get = (port: number, path: string) => send(port, 'GET', path);
+const ORIGIN = { origin: 'http://localhost:3000' };
+
+describe('startServer', () => {
+  it('generates a key, issues a setup token without logging it, and serves /healthz', async () => {
+    const { config, secrets, logger, logs } = setup();
+    server = await startServer(config, secrets, logger);
+    expect(server.port).toBeGreaterThan(0);
+
+    const health = await get(server.port, '/healthz');
+    expect(health).toEqual({ status: 200, body: '{"status":"ok"}' });
+    const status = await get(server.port, '/api/setup/status');
+    expect(JSON.parse(status.body)).toEqual({ adminExists: false, setupComplete: false, keyBackupConfirmed: false });
+
+    expect(statSync(config.keyFile).mode & 0o777).toBe(0o600);
+    const token = readFileSync(config.setupTokenPath, 'utf8').trim();
+    const keyText = readFileSync(config.keyFile, 'utf8').trim();
+    const all = logs.join('');
+    expect(all).toContain('setup.token_issued');
+    expect(all).toContain('key.generated');
+    expect(all).not.toContain(token);
+    expect(all).not.toContain(keyText);
+
+    await server.close();
+    await server.close();
+    server = undefined;
+  });
+
+  it('refuses to start with ODW_KEY_MISSING when stored credentials use an unknown key', async () => {
+    const { config, secrets, logger } = setup();
+    mkdirSync(config.dataDir, { recursive: true });
+    const h = openDatabase(config.databasePath);
+    runMigrations(h.db);
+    h.db.insert(developer).values({ id: 'dev-1', displayName: 'Dev' }).run();
+    h.db
+      .insert(providerAccount)
+      .values({ id: 'pa-1', developerId: 'dev-1', provider: 'example', instanceBaseUrl: 'https://example.test', externalAccountId: '1', username: 'dev' })
+      .run();
+    h.db
+      .insert(providerConnection)
+      .values({
+        id: 'conn-1',
+        developerId: 'dev-1',
+        providerAccountId: 'pa-1',
+        provider: 'example',
+        instanceBaseUrl: 'https://example.test',
+        externalAccountId: '1',
+        credentialScopeKey: 'default',
+        authKind: 'oauth',
+        authMethodId: 'oauth',
+      })
+      .run();
+    credentials.upsert(h.db, {
+      connectionId: 'conn-1',
+      field: 'access_token',
+      provider: 'example',
+      keyId: 'kid-from-a-lost-key',
+      nonce: 'AAAAAAAAAAAAAAAA',
+      ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAA',
+      aadContext: 'ctx',
+      expiresAt: null,
+      refreshExpiresAt: null,
+    });
+    h.close();
+
+    await expect(startServer(config, secrets, logger)).rejects.toMatchObject({ code: 'ODW_KEY_MISSING' });
+    expect(existsSync(config.keyFile)).toBe(false);
+    expect(existsSync(config.setupTokenPath)).toBe(false);
+  });
+
+  it('treats a bodyless POST (no Content-Length) as an empty body over a real socket', async () => {
+    const { config, secrets, logger } = setup();
+    server = await startServer(config, secrets, logger);
+    const res = await send(server.port, 'POST', '/api/setup/admin', ORIGIN);
+    expect(res).toEqual({ status: 401, body: '{"error":"invalid_setup_token"}' });
+    const chunked = await send(server.port, 'POST', '/api/setup/admin', { ...ORIGIN, 'transfer-encoding': 'chunked' }, '');
+    expect(chunked.status).toBe(401);
+  });
+
+  const signIn = (port: number, headers: Record<string, string> = {}) =>
+    send(
+      port,
+      'POST',
+      '/api/auth/sign-in/email',
+      { ...ORIGIN, 'content-type': 'application/json', ...headers },
+      JSON.stringify({ email: 'nobody@example.com', password: 'wrong-password-123' }),
+    );
+
+  it('locks out sign-in per client socket address; spoofed client-address headers are ignored', async () => {
+    const { config, secrets, logger } = setup();
+    server = await startServer(config, secrets, logger);
+    const statuses: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      // Neither a client-sent x-odw-client-ip nor X-Forwarded-For may reset the limit (no proxy is trusted): all
+      // requests share the loopback socket address.
+      statuses.push((await signIn(server.port, { 'x-odw-client-ip': `203.0.113.${i}`, 'x-forwarded-for': `198.51.100.${i}` })).status);
+    }
+    // §11.7 (amended, A5): 5 credential failures per sliding 15 min, then lockout; no escalation.
+    expect(statuses.slice(0, 5)).toEqual([401, 401, 401, 401, 401]);
+    expect(statuses.slice(5)).toEqual([429, 429, 429]);
+    const locked = await signIn(server.port);
+    expect(JSON.parse(locked.body)).toEqual({ error: 'too_many_attempts' });
+  });
+
+  it('does not count malformed sign-in requests over a real socket', async () => {
+    // Better Auth's own per-minute cap is process-wide and every test here connects from loopback; a trusted loopback
+    // proxy gives this test its own client address (203.0.113.10) in both limiters.
+    const { config, secrets, logger } = setup({ ODW_TRUSTED_PROXIES: '127.0.0.1, ::1' });
+    server = await startServer(config, secrets, logger);
+    const client = { 'x-forwarded-for': '203.0.113.10' };
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      statuses.push((await send(server.port, 'POST', '/api/auth/sign-in/email', { ...ORIGIN, ...client, 'content-type': 'application/json' }, '{"email":')).status);
+    }
+    expect(statuses).toEqual([400, 400, 400, 400, 400, 400]);
+    expect((await signIn(server.port, client)).status).toBe(401);
+  });
+
+  it('with ODW_TRUSTED_PROXIES set to loopback, keys the lockout on the forwarded client address', async () => {
+    const { config, secrets, logger } = setup({ ODW_TRUSTED_PROXIES: '127.0.0.1, ::1' });
+    expect(config.trustedProxies).toEqual(['127.0.0.1/32', '::1/128']);
+    server = await startServer(config, secrets, logger);
+    const attacker = { 'x-forwarded-for': '203.0.113.66' };
+    for (let i = 0; i < 5; i++) expect((await signIn(server.port, attacker)).status).toBe(401);
+    expect((await signIn(server.port, attacker)).status).toBe(429);
+    // A spoofed leftmost entry does not help: the rightmost untrusted address is still the attacker.
+    expect((await signIn(server.port, { 'x-forwarded-for': '198.51.100.1, 203.0.113.66' })).status).toBe(429);
+    // Another client behind the same proxy is unaffected.
+    expect((await signIn(server.port, { 'x-forwarded-for': '203.0.113.77' })).status).toBe(401);
+  });
+
+  it('accepts IPv4-mapped ODW_TRUSTED_PROXIES entries and starts', async () => {
+    const { config, secrets, logger } = setup({ ODW_TRUSTED_PROXIES: '::ffff:192.0.2.3, ::ffff:10.0.0.0/104' });
+    expect(config.trustedProxies).toEqual(['192.0.2.3/32', '10.0.0.0/8']);
+    server = await startServer(config, secrets, logger);
+    expect((await send(server.port, 'GET', '/healthz', {})).status).toBe(200);
+  });
+
+  it('refuses an invalid ODW_TRUSTED_PROXIES at startup with a ConfigError naming the variable', () => {
+    expect(() => setup({ ODW_TRUSTED_PROXIES: '10.0.0.0/8, 10.0.0.1/33' })).toThrow(ConfigError);
+    expect(() => setup({ ODW_TRUSTED_PROXIES: '10.0.0.0/8, 10.0.0.1/33' })).toThrow('ODW_TRUSTED_PROXIES entry 2');
+  });
+
+  it('rejects a SESSION_SECRET shorter than 32 characters', async () => {
+    const { config, secrets, logger } = setup();
+    await expect(startServer(config, { ...secrets, sessionSecret: 'too-short' }, logger)).rejects.toThrow('SESSION_SECRET');
+  });
+});

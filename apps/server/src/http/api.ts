@@ -1,0 +1,326 @@
+import { getConnInfo } from '@hono/node-server/conninfo';
+import { ping, setupState, users, type DatabaseHandle } from '@odw/db';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { z } from 'zod';
+import { createAdmin, invalidAdminFields } from '../admin.js';
+import { CLIENT_IP_HEADER, PASSKEY_AUTH_OPTIONS_PATH, SIGN_IN_PATHS, type AuthSession, type OdwAuth } from '../auth.js';
+import { resolveClientIp, throttleKey, type Cidr } from '../client-ip.js';
+import type { Logger } from '../logger.js';
+import type { SetupToken } from '../setup-token.js';
+import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
+
+/** What the HTTP layer knows about the active master key: never the key itself (dependency rule R11). */
+export interface KeyInfo {
+  keyId: string;
+  source: 'file' | 'env';
+  path: string | null;
+}
+
+export interface ApiDeps {
+  handle: DatabaseHandle;
+  auth: OdwAuth;
+  keyInfo: KeyInfo;
+  setupToken: SetupToken;
+  logger: Logger;
+  /** Clock for the login throttle (tests). Defaults to Date.now. */
+  clock?: () => number;
+  /** Parsed ODW_TRUSTED_PROXIES. Empty or absent: the TCP peer address is the client address. */
+  trustedProxies?: readonly Cidr[];
+}
+
+type Env = { Variables: { session: AuthSession } };
+
+export const API_BODY_LIMIT_BYTES = 64 * 1024;
+
+const timezoneSchema = z.object({
+  timezone: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9_+\-/]+$/)
+    .refine(isIanaTimeZone),
+});
+
+/** True for names Intl accepts as an IANA time zone (canonical names, links such as `UTC`). */
+export function isIanaTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isJson(c: Context): boolean {
+  const ct = c.req.header('content-type') ?? '';
+  return /^application\/json\s*(?:;|$)/i.test(ct);
+}
+
+/** Reads a JSON object body. Returns undefined for an empty body; throws BadBody for anything else that is not JSON. */
+class BadBody extends Error {
+  constructor(readonly status: 400 | 415) {
+    super('bad body');
+  }
+}
+
+async function readJson(c: Context): Promise<unknown> {
+  // Reading the text (bounded by bodyLimit) is the only reliable emptiness check: a bodyless POST may arrive
+  // without Content-Length, or as an empty stream.
+  const text = await c.req.text();
+  if (text === '') return undefined;
+  if (!isJson(c)) throw new BadBody(415);
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new BadBody(400);
+  }
+}
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** True when the request carries a non-empty body. Reads a clone, so the original stream stays intact. */
+async function hasBody(req: Request): Promise<boolean> {
+  if (req.body === null) return false;
+  const length = req.headers.get('content-length');
+  if (length !== null && /^\d+$/.test(length.trim()) && req.headers.get('transfer-encoding') === null) return Number(length) > 0;
+  return (await req.clone().arrayBuffer()).byteLength > 0;
+}
+
+/**
+ * Report §11.7 CSRF row: API writes must be `Content-Type: application/json`. Any write that names another content
+ * type is refused with 415, even with an empty body, and so is a body without a JSON content type. A write with
+ * neither a body nor a Content-Type carries no data and passes (the web client's bodyless confirm-backup POST).
+ * Covers Better Auth's routes too, which would otherwise accept form-encoded bodies.
+ */
+const requireJsonWrites: MiddlewareHandler = async (c, next) => {
+  if (SAFE_METHODS.has(c.req.method)) return next();
+  const contentType = c.req.header('content-type');
+  if (contentType !== undefined ? !isJson(c) : await hasBody(c.req.raw)) {
+    return c.json({ error: 'unsupported_media_type' }, 415);
+  }
+  return next();
+};
+
+/** Removes `token` from a session object (top level of `value`); returns true when something was removed. */
+function dropToken(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || !('token' in value)) return false;
+  delete (value as { token?: unknown }).token;
+  return true;
+}
+
+/**
+ * Session tokens live in the httpOnly cookie only. Better Auth also returns them in JSON bodies (sign-in `token`,
+ * get-session and passkey `session.token`, list-sessions `[].token`), where any script on the origin could read
+ * them. They are removed here for every `/api/auth/*` response; Set-Cookie headers are kept unchanged.
+ */
+async function stripSessionTokens(res: Response): Promise<Response> {
+  if (!/^application\/json\b/i.test(res.headers.get('content-type') ?? '') || res.body === null) return res;
+  const text = await res.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text) as unknown;
+  } catch {
+    return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
+  }
+  let changed = false;
+  if (Array.isArray(body)) {
+    for (const entry of body) changed = dropToken(entry) || changed;
+  } else if (typeof body === 'object' && body !== null) {
+    changed = dropToken(body) || changed;
+    changed = dropToken((body as { session?: unknown }).session) || changed;
+  }
+  const headers = new Headers(res.headers);
+  if (changed) headers.delete('content-length');
+  return new Response(changed ? JSON.stringify(body) : text, { status: res.status, statusText: res.statusText, headers });
+}
+
+function badBodyResponse(c: Context, err: BadBody) {
+  return err.status === 415 ? c.json({ error: 'unsupported_media_type' }, 415) : c.json({ error: 'invalid_json' }, 400);
+}
+
+function peerAddress(c: Context): string | undefined {
+  try {
+    return getConnInfo(c).remote.address;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Better Auth's error `code` from a JSON error body, read from a clone (the response itself is left unread). */
+async function errorCode(res: Response): Promise<string | undefined> {
+  if (res.ok || !/^application\/json\b/i.test(res.headers.get('content-type') ?? '')) return undefined;
+  try {
+    const body = (await res.clone().json()) as unknown;
+    const code = typeof body === 'object' && body !== null ? (body as { code?: unknown }).code : undefined;
+    return typeof code === 'string' ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `/api` sub-application: setup, session-protected routes and Better Auth. */
+export function createApi(deps: ApiDeps): Hono<Env> {
+  const { handle, auth, keyInfo, setupToken, logger } = deps;
+  const { db } = handle;
+  const api = new Hono<Env>();
+  const loginThrottle = new LoginThrottle(deps.clock ?? Date.now);
+  const trustedProxies = deps.trustedProxies ?? [];
+
+  api.use('*', async (c, next) => {
+    await next();
+    c.res.headers.set('Cache-Control', 'no-store');
+  });
+  api.use(
+    '*',
+    bodyLimit({ maxSize: API_BODY_LIMIT_BYTES, onError: (c) => c.json({ error: 'payload_too_large' }, 413) }),
+  );
+  api.use('*', requireJsonWrites);
+
+  const requireSession: MiddlewareHandler<Env> = async (c, next) => {
+    const session = await auth.getSession(c.req.raw.headers);
+    if (!session) return c.json({ error: 'unauthorized' }, 401);
+    c.set('session', session);
+    return next();
+  };
+  const requireAdmin: MiddlewareHandler<Env> = async (c, next) => {
+    if (c.get('session').user.role !== 'admin') return c.json({ error: 'forbidden' }, 403);
+    return next();
+  };
+
+  const backupConfirmed = () => {
+    const s = setupState.get(db);
+    return s.keyBackupConfirmed && s.keyBackupConfirmedKeyId === keyInfo.keyId;
+  };
+
+  // --- Better Auth -------------------------------------------------------------------------------------------
+  api.on(['GET', 'POST'], '/auth/*', async (c) => {
+    // Better Auth's rate limiter and the login throttle key on the same client address: the TCP peer, or the
+    // X-Forwarded-For client when the peer is a trusted proxy (client-ip.ts). A client-sent copy of the header is
+    // always discarded.
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete(CLIENT_IP_HEADER);
+    const ip = resolveClientIp(peerAddress(c), c.req.header('x-forwarded-for'), trustedProxies);
+    if (ip) headers.set(CLIENT_IP_HEADER, ip);
+    const request = new Request(c.req.raw, { headers });
+
+    // Login throttle (§11.7). Unknown client addresses share one bucket; they are never exempt.
+    const path = c.req.path.slice(c.req.path.indexOf('/auth') + '/auth'.length);
+    const client = ip === undefined ? 'unknown' : throttleKey(ip);
+    const tooMany = (retryAfterSeconds: number) => {
+      c.header('Retry-After', String(retryAfterSeconds));
+      return c.json({ error: 'too_many_attempts' }, 429);
+    };
+    if (c.req.method === 'POST' && (SIGN_IN_PATHS as readonly string[]).includes(path)) {
+      const decision = loginThrottle.begin(client);
+      if (!decision.allowed) {
+        logger.warn({ event: 'auth.login_throttled', path }, 'sign-in refused: too many failed attempts');
+        return tooMany(decision.retryAfterSeconds);
+      }
+      let res: Response;
+      try {
+        res = await auth.handler(request);
+        const kind = path === '/sign-in/email' ? 'password' : 'passkey';
+        decision.finish(classifySignInResponse(kind, res.status, await errorCode(res)));
+      } catch (err) {
+        decision.finish('neutral');
+        throw err;
+      }
+      return stripSessionTokens(res);
+    }
+    if (path === PASSKEY_AUTH_OPTIONS_PATH) {
+      const lockedFor = loginThrottle.lockedFor(client);
+      if (lockedFor > 0) return tooMany(lockedFor);
+    }
+    return stripSessionTokens(await auth.handler(request));
+  });
+
+  // --- Setup (no session) ------------------------------------------------------------------------------------
+  api.get('/setup/status', (c) =>
+    c.json({
+      adminExists: users.countAll(db) > 0,
+      setupComplete: setupState.get(db).setupComplete,
+      keyBackupConfirmed: backupConfirmed(),
+    }),
+  );
+
+  api.post('/setup/admin', async (c) => {
+    let body: unknown;
+    try {
+      body = await readJson(c);
+    } catch (err) {
+      if (err instanceof BadBody) return badBodyResponse(c, err);
+      throw err;
+    }
+    if (users.countAll(db) > 0) return c.json({ error: 'admin_exists' }, 409);
+    const token = typeof body === 'object' && body !== null ? (body as { setupToken?: unknown }).setupToken : undefined;
+    if (!setupToken.verify(token)) {
+      logger.warn({ event: 'setup.admin.invalid_token' }, 'rejected admin creation: invalid or expired setup token');
+      return c.json({ error: 'invalid_setup_token' }, 401);
+    }
+    const fields = invalidAdminFields(body);
+    if (fields.length > 0) return c.json({ error: 'validation', fields }, 400);
+    const result = await createAdmin(handle, body as { name: string; email: string; password: string });
+    if (result.status === 'exists') return c.json({ error: 'admin_exists' }, 409);
+    setupToken.revoke();
+    logger.info({ event: 'setup.admin.created' }, 'admin account created; setup token destroyed');
+    return c.json({ ok: true }, 201);
+  });
+
+  api.get('/setup/key', requireSession, requireAdmin, (c) =>
+    c.json({ keyId: keyInfo.keyId, source: keyInfo.source, path: keyInfo.path, backupConfirmed: backupConfirmed() }),
+  );
+
+  api.post('/setup/key/confirm-backup', requireSession, requireAdmin, async (c) => {
+    try {
+      await readJson(c);
+    } catch (err) {
+      if (err instanceof BadBody) return badBodyResponse(c, err);
+      throw err;
+    }
+    setupState.confirmKeyBackup(db, keyInfo.keyId);
+    logger.info({ event: 'setup.key_backup_confirmed', keyId: keyInfo.keyId }, 'key backup confirmed');
+    return c.json({ ok: true });
+  });
+
+  api.post('/setup/complete', requireSession, requireAdmin, async (c) => {
+    let body: unknown;
+    try {
+      body = await readJson(c);
+    } catch (err) {
+      if (err instanceof BadBody) return badBodyResponse(c, err);
+      throw err;
+    }
+    const parsed = timezoneSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: 'validation', fields: ['timezone'] }, 400);
+    if (!backupConfirmed()) return c.json({ error: 'key_backup_not_confirmed' }, 409);
+    setupState.complete(db, parsed.data.timezone);
+    logger.info({ event: 'setup.complete' }, 'setup complete');
+    return c.json({ ok: true });
+  });
+
+  // --- Session routes ----------------------------------------------------------------------------------------
+  api.get('/me', requireSession, (c) => {
+    const { user } = c.get('session');
+    return c.json({ user: { id: user.id, name: user.name, email: user.email }, timezone: setupState.get(db).timezone });
+  });
+
+  api.get('/dashboard', requireSession, (c) => c.json({ state: 'empty', connections: [] }));
+
+  api.all('*', (c) => c.json({ error: 'not_found' }, 404));
+  return api;
+}
+
+/** `/healthz`: liveness plus a trivial DB query. Exposes nothing else. */
+export function healthHandler(handle: DatabaseHandle) {
+  return (c: Context) => {
+    let ok = false;
+    try {
+      ok = ping(handle.db);
+    } catch {
+      ok = false;
+    }
+    c.header('Cache-Control', 'no-store');
+    return ok ? c.json({ status: 'ok' }) : c.json({ status: 'error' }, 503);
+  };
+}
