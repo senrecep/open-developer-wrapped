@@ -1,0 +1,21 @@
+{
+  "name": "@odw/reports",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "@odw/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@odw/domain": "workspace:*",
+    "@odw/analytics": "workspace:*"
+  }
+}
