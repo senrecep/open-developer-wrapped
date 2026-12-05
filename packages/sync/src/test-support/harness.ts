@@ -1,0 +1,399 @@
+// Test harness: a migrated temp DB with one developer and connections, a scripted adapter and a fake registry.
+// Synthetic data only (example.test hosts, octocat-style logins).
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
+import {
+  ProviderFailure,
+  type BranchDTO,
+  type CommitDTO,
+  type CommitStatsDTO,
+  type ContributionCalendarDTO,
+  type ContributedRepositoryDTO,
+  type LanguageDTO,
+  type Page,
+  type PullRequestDTO,
+  type PullRequestQuery,
+  type PullRequestRef,
+  type ReviewCommentDTO,
+  type ReviewDTO,
+  type Cursor,
+  type RepoRef,
+  type ProviderAdapter,
+  type ProviderDeps,
+  type ProviderError,
+  type ProviderManifest,
+  type ProviderRegistry,
+  type RedactingLogger,
+  type RepositoryDTO,
+} from '@odw/provider-sdk';
+import { createFakeClock, type FakeClock } from '@odw/provider-sdk/testkit';
+import { createSyncEngine } from '../engine.js';
+import type { TestableSyncEngine } from '../types.js';
+
+export const PROVIDER = 'synthetic-provider';
+export const BASE_URL = 'https://api.example.test';
+
+export const silentLogger: RedactingLogger = {
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  child: () => silentLogger,
+};
+
+export function repo(n: number, over: Partial<RepositoryDTO> = {}): RepositoryDTO {
+  return {
+    externalRepositoryId: `r${n}`,
+    owner: { externalOwnerId: 'o1', kind: 'user', login: 'octocat' },
+    name: `repo-${n}`,
+    fullName: `octocat/repo-${n}`,
+    description: `synthetic description ${n}`,
+    visibility: 'public',
+    defaultBranch: 'main',
+    isFork: { status: 'available', value: false },
+    isArchived: { status: 'available', value: false },
+    webUrl: `https://example.test/octocat/repo-${n}`,
+    ...over,
+  };
+}
+
+export interface Script {
+  repos: RepositoryDTO[];
+  /** Per external repository id: branches and the commit graph served by listBranches/listCommits. */
+  graphs?: Map<string, { branches: BranchDTO[]; commits: CommitDTO[] }>;
+  /** External repository ids that answer NotFound. */
+  notFound?: Set<string>;
+  /** Pull requests served by listPullRequests (filtered and ordered like a provider would, two per page). */
+  prs?: PullRequestDTO[];
+  /** Per pull request number: its commits, reviews and review comments (the methods exist only when set). */
+  prDetails?: Map<number, { shas: string[]; reviews: ReviewDTO[]; comments: ReviewCommentDTO[] }>;
+  /** Per external repository id; getLanguages exists only when set. A missing entry answers unavailable. */
+  languages?: Map<string, LanguageDTO[]>;
+  /** getContributionCalendar exists only when set; `unavailable` answers auth_type_limitation. */
+  calendar?: ContributionCalendarDTO | 'unavailable';
+  /** getCommitStats exists only when set: SHA -> [additions, deletions, changedFiles]. */
+  stats?: Map<string, [number, number, number]>;
+  /** Records every listPullRequests query, for asserting initial vs incremental walks. */
+  prQueries?: PullRequestQuery[];
+  /** Called before each getViewer; throw to inject a provider error. */
+  beforeViewer?: (connectionId: string, signal: AbortSignal) => Promise<void> | void;
+  /** Called before each listCommits page is yielded; block or throw to interrupt a walk mid-stream. */
+  beforeCommitsPage?: (info: { repo: string; ref: string; fields: string; page: number }, signal: AbortSignal) => Promise<void> | void;
+  /** Called before each getCommitStats batch; block or throw to delay or fail that batch. */
+  beforeStats?: (shas: readonly string[], signal: AbortSignal) => Promise<void> | void;
+  /** When true, every resume cursor passed to listCommits is rejected as stale (cursor loss). */
+  staleCursors?: boolean;
+  /** External repository ids whose branch listing is cut short: only the first branch, flagged partial. */
+  partialBranches?: Set<string>;
+  /**
+   * Repositories the viewer contributed to outside its memberships. listContributedRepositories and getRepository
+   * exist only when set; getRepository answers from `repos` and `outside`, NotFound otherwise.
+   */
+  contributed?: {
+    items: ContributedRepositoryDTO[];
+    partial?: boolean;
+    outside: RepositoryDTO[];
+    forbidden?: Set<string>;
+    /** The listing itself fails with this error. */
+    listFails?: ProviderError;
+  };
+  /** Records every listContributedRepositories range and every getRepository full name. */
+  contributedCalls?: string[];
+}
+
+export function adapterFor(script: Script, connectionId: string): ProviderAdapter {
+  const adapter = {
+    resolveCapabilities: () => Promise.resolve({}),
+    getViewer: async (signal: AbortSignal) => {
+      await script.beforeViewer?.(connectionId, signal);
+      return {
+        externalAccountId: `ext-${connectionId}`,
+        username: 'octocat',
+        instanceBaseUrl: BASE_URL,
+        emails: {
+          status: 'available',
+          value: [
+            { email: 'Octo@Example.test', verified: true },
+            { email: 'x@example.test', verified: false },
+          ],
+        },
+      };
+    },
+    listRepositories: async function* () {
+      yield { items: script.repos };
+    },
+    listBranches: async function* (repoRef: RepoRef) {
+      if (script.notFound?.has(repoRef.externalRepositoryId))
+        throw new ProviderFailure({ kind: 'NotFound', resource: 'repository' });
+      const branches = script.graphs?.get(repoRef.externalRepositoryId)?.branches ?? [];
+      if (script.partialBranches?.has(repoRef.externalRepositoryId)) {
+        yield { items: branches.slice(0, 1), partial: { reason: 'graphql_partial' } };
+        return;
+      }
+      yield { items: branches };
+    },
+    // Like GitHub: `ref` is a branch name (CommitQuery contract); an unknown name answers NotFound 'other'.
+    listCommits: async function* (repoRef: RepoRef, q: { ref: unknown; fields: string; cursor?: Cursor }, signal: AbortSignal) {
+      if (script.notFound?.has(repoRef.externalRepositoryId))
+        throw new ProviderFailure({ kind: 'NotFound', resource: 'repository' });
+      const g = script.graphs?.get(repoRef.externalRepositoryId);
+      const branch = typeof q.ref === 'string' ? g?.branches.find((b) => b.name === q.ref) : undefined;
+      if (branch === undefined) throw new ProviderFailure({ kind: 'NotFound', resource: 'other' });
+      if (q.cursor !== undefined && script.staleCursors === true)
+        throw new ProviderFailure({ kind: 'InvalidResponse', detail: 'cursor' });
+      const bySha = new Map((g?.commits ?? []).map((c) => [c.sha, c]));
+      const order: CommitDTO[] = [];
+      const seen = new Set<string>();
+      const queue = [branch.tipSha as CommitDTO['sha']];
+      while (queue.length > 0) {
+        const sha = queue.shift() as CommitDTO['sha'];
+        const c = bySha.get(sha);
+        if (seen.has(sha) || c === undefined) continue;
+        seen.add(sha);
+        order.push(c);
+        queue.push(...c.parentShas);
+      }
+      for (let i = q.cursor === undefined ? 0 : Number(q.cursor); i < order.length; i += 2) {
+        await script.beforeCommitsPage?.(
+          { repo: repoRef.externalRepositoryId, ref: branch.name, fields: q.fields, page: i / 2 },
+          signal,
+        );
+        yield {
+          items: order.slice(i, i + 2),
+          ...(i + 2 < order.length ? { next: String(i + 2) as Cursor } : {}),
+        };
+      }
+    },
+    listPullRequests: async function* (q: PullRequestQuery): AsyncIterable<Page<PullRequestDTO>> {
+      script.prQueries?.push(q);
+      const all = [...(script.prs ?? [])]
+        .filter((p) =>
+          q.order === 'created_desc'
+            ? q.createdSince === undefined || p.createdAt >= q.createdSince
+            : q.updatedSince === undefined || (p.updatedAt ?? p.createdAt) >= q.updatedSince,
+        )
+        .sort((a, b) =>
+          (q.order === 'created_desc' ? b.createdAt : (b.updatedAt ?? b.createdAt)).localeCompare(
+            q.order === 'created_desc' ? a.createdAt : (a.updatedAt ?? a.createdAt),
+          ),
+        );
+      for (let i = q.cursor === undefined ? 0 : Number(q.cursor); i < all.length; i += 2) {
+        yield { items: all.slice(i, i + 2), ...(i + 2 < all.length ? { next: String(i + 2) as Cursor } : {}) };
+      }
+      if (all.length === 0) yield { items: [] };
+    },
+  };
+  const details = script.prDetails;
+  if (details !== undefined) {
+    Object.assign(adapter, {
+      listPullRequestCommits: async function* (pr: PullRequestRef) {
+        yield { items: details.get(pr.number)?.shas ?? [] };
+      },
+      listReviews: async function* (pr: PullRequestRef) {
+        yield { items: details.get(pr.number)?.reviews ?? [] };
+      },
+      listReviewComments: async function* (pr: PullRequestRef) {
+        yield { items: details.get(pr.number)?.comments ?? [] };
+      },
+    });
+  }
+  const languages = script.languages;
+  if (languages !== undefined) {
+    Object.assign(adapter, {
+      getLanguages: (r: RepoRef) => {
+        const l = languages.get(r.externalRepositoryId);
+        return Promise.resolve(
+          l === undefined ? { status: 'unavailable', reason: 'insufficient_permission' } : { status: 'available', value: l },
+        );
+      },
+    });
+  }
+  const calendar = script.calendar;
+  if (calendar !== undefined) {
+    Object.assign(adapter, {
+      getContributionCalendar: () =>
+        Promise.resolve(
+          calendar === 'unavailable'
+            ? { status: 'unavailable', reason: 'auth_type_limitation' }
+            : { status: 'available', value: calendar },
+        ),
+    });
+  }
+  const stats = script.stats;
+  if (stats !== undefined) {
+    Object.assign(adapter, {
+      getCommitStats: async function* (_r: RepoRef, shas: string[], signal: AbortSignal): AsyncIterable<Page<CommitStatsDTO>> {
+        await script.beforeStats?.(shas, signal);
+        const items: CommitStatsDTO[] = [];
+        for (const s of shas) {
+          const v = stats.get(s);
+          if (v === undefined) continue;
+          items.push({
+            sha: s as CommitStatsDTO['sha'],
+            stats: {
+              additions: { status: 'available', value: v[0] },
+              deletions: { status: 'available', value: v[1] },
+              changedFiles: { status: 'available', value: v[2] },
+            },
+          });
+        }
+        yield { items };
+      },
+    });
+  }
+  const contributed = script.contributed;
+  if (contributed !== undefined) {
+    Object.assign(adapter, {
+      listContributedRepositories: async function* (q: { from: string; to: string }) {
+        (script.contributedCalls ??= []).push(`list ${q.from}..${q.to}`);
+        if (contributed.listFails !== undefined) throw new ProviderFailure(contributed.listFails);
+        yield { items: contributed.items, ...(contributed.partial === true ? { partial: { reason: 'search_result_cap' } } : {}) };
+      },
+      getRepository: (fullName: string) => {
+        (script.contributedCalls ??= []).push(`get ${fullName}`);
+        if (contributed.forbidden?.has(fullName)) return Promise.reject(new ProviderFailure({ kind: 'Forbidden', cause: 'sso_required' }));
+        const hit = [...script.repos, ...contributed.outside].find((r) => r.fullName.toLowerCase() === fullName.toLowerCase());
+        return hit === undefined || script.notFound?.has(hit.externalRepositoryId)
+          ? Promise.reject(new ProviderFailure({ kind: 'NotFound', resource: 'repository' }))
+          : Promise.resolve(hit);
+      },
+    });
+  }
+  return adapter as unknown as ProviderAdapter;
+}
+
+export interface Harness {
+  dir: string;
+  handle: DatabaseHandle;
+  clock: FakeClock;
+  script: Script;
+  engine(limits?: { maxParallel?: number; maxPerConnection?: number }, commitWalk?: { boundaryK?: number }): TestableSyncEngine;
+  addConnection(id: string): void;
+  count(table: string): number;
+  /** Closes and reopens the database file (simulates a process restart). */
+  reopen(): void;
+  close(): void;
+}
+
+export function createHarness(script: Script = { repos: [repo(1), repo(2)] }): Harness {
+  const dir = mkdtempSync(join(tmpdir(), 'odw-sync-'));
+  const path = join(dir, 'odw.db');
+  const handle = openDatabase(path);
+  runMigrations(handle.db);
+  const clock = createFakeClock('2026-06-01T00:00:00.000Z');
+  const registry: ProviderRegistry = {
+    register: () => undefined,
+    list: () => [],
+    get: () => ({
+      manifest: {
+        authMethods: [{ id: 'pat', access: 'read_only' }],
+      } as unknown as ProviderManifest,
+      create: (_deps: ProviderDeps, conn: { connectionId: string }) => adapterFor(h.script, conn.connectionId),
+    }),
+  };
+  const h: Harness = {
+    dir,
+    handle,
+    clock,
+    script,
+    engine: (limits, commitWalk) =>
+      createSyncEngine({
+        ...(commitWalk ? { commitWalk } : {}),
+        db: h.handle.db,
+        registry,
+        providerDeps: () => Promise.resolve({} as ProviderDeps),
+        clock,
+        logger: silentLogger,
+        ...(limits ? { limits } : {}),
+      }),
+    addConnection(id) {
+      const s = h.handle.sqlite;
+      s.prepare("INSERT OR IGNORE INTO developer (id, display_name) VALUES ('dev-1', 'Dev')").run();
+      s.prepare(
+        "INSERT INTO provider_account (id, developer_id, provider, instance_base_url, external_account_id, username) VALUES (?, 'dev-1', ?, ?, ?, 'octocat')",
+      ).run(`acc-${id}`, PROVIDER, BASE_URL, `ext-${id}`);
+      s.prepare(
+        `INSERT INTO provider_connection (id, developer_id, provider_account_id, provider, instance_base_url, external_account_id,
+           credential_scope_key, auth_kind, auth_method_id) VALUES (?, 'dev-1', ?, ?, ?, ?, 'default', 'pat', 'pat')`,
+      ).run(id, `acc-${id}`, PROVIDER, BASE_URL, `ext-${id}`);
+      s.prepare(
+        `INSERT INTO identity_alias (id, developer_id, kind, provider, instance_base_url, external_user_id, username, status, source, confirmed_at, connection_id)
+         VALUES (?, 'dev-1', 'provider_account', ?, ?, ?, 'octocat', 'confirmed', 'connected_account', '2026-01-01T00:00:00.000Z', ?)`,
+      ).run(`alias-${id}`, PROVIDER, BASE_URL, `ext-${id}`, id);
+    },
+    count: (table) =>
+      (
+        h.handle.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as {
+          n: number;
+        }
+      ).n,
+    reopen() {
+      h.handle.close();
+      h.handle = openDatabase(path);
+    },
+    close() {
+      h.handle.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+  return h;
+}
+
+export function sha(n: number): CommitDTO['sha'] {
+  return n.toString(16).padStart(40, '0') as CommitDTO['sha'];
+}
+
+/** A synthetic commit authored by `authorId` (provider user id) at day `day` of 2026. */
+export function commit(n: number, parents: number[], authorId: string, message = `feat: change ${n}`): CommitDTO {
+  const date = new Date(Date.UTC(2026, 0, 1 + n)).toISOString();
+  return {
+    sha: sha(n),
+    parentShas: parents.map(sha),
+    author: {
+      provider: PROVIDER,
+      instanceBaseUrl: BASE_URL,
+      externalUserId: authorId,
+      username: authorId,
+    },
+    authorDate: { status: 'available', value: date },
+    committerDate: { status: 'available', value: date },
+    providerDate: date,
+    providerDateKind: 'committer',
+    message,
+  } as CommitDTO;
+}
+
+/** A synthetic pull request in repository `r<repoN>` authored by `authorId`, created on day `day` of 2026. */
+export function pullRequest(
+  number: number,
+  repoN: number,
+  authorId: string,
+  day: number,
+  over: Partial<PullRequestDTO> = {},
+): PullRequestDTO {
+  const created = new Date(Date.UTC(2026, 0, day)).toISOString();
+  return {
+    externalPullRequestId: `pr-${number}`,
+    repo: { externalRepositoryId: `r${repoN}`, fullName: `octocat/repo-${repoN}` },
+    number,
+    author: { provider: PROVIDER, instanceBaseUrl: BASE_URL, externalUserId: authorId, username: authorId },
+    title: `synthetic title ${number}`,
+    state: 'merged',
+    originalState: 'MERGED',
+    isDraft: { status: 'available', value: false },
+    createdAt: created,
+    updatedAt: created,
+    mergedAt: { status: 'available', value: created },
+    mergedAtMethod: 'native',
+    closedAt: { status: 'available', value: created },
+    commitCount: { status: 'available', value: 1 },
+    stats: {
+      additions: { status: 'available', value: 10 },
+      deletions: { status: 'available', value: 2 },
+      changedFiles: { status: 'available', value: 1 },
+    },
+    ...over,
+  } as PullRequestDTO;
+}

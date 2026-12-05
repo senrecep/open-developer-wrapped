@@ -1,3 +1,4 @@
+import { parseInstantUtc, toInstantUtc } from '@odw/domain';
 import { and, count, countDistinct, eq, sql } from 'drizzle-orm';
 import type { DbExecutor } from './database.js';
 import { appSettings, providerCredential, user, CREDENTIAL_FIELDS } from './schema.js';
@@ -38,10 +39,32 @@ function toEncryptedCredential(row: typeof providerCredential.$inferSelect): Enc
   };
 }
 
+/**
+ * Normalises an expiry instant to the canonical `InstantUtc` form (standing decision 3). Provider expiries arrive in
+ * any ISO-8601 spelling with a zone; anything unparsable is rejected rather than stored.
+ */
+function normalizeExpiry(value: string | null, field: 'expiresAt' | 'refreshExpiresAt'): string | null {
+  if (value === null) return null;
+  try {
+    return toInstantUtc(Date.parse(parseInstantUtc(value)));
+  } catch {
+    throw new RangeError(`credentials.upsert: ${field} is not a valid ISO-8601 instant with a zone`);
+  }
+}
+
 export const credentials = {
-  /** Insert or replace the ciphertext for `(connectionId, field)`. */
+  /**
+   * Insert or replace the ciphertext for `(connectionId, field)`. `expiresAt` / `refreshExpiresAt` are normalised
+   * to canonical `InstantUtc`; an unparsable value throws RangeError and nothing is written.
+   */
   upsert(db: DbExecutor, c: EncryptedCredential): void {
-    const values = { ...c, formatVersion: 1, updatedAt: new Date().toISOString() };
+    const values = {
+      ...c,
+      expiresAt: normalizeExpiry(c.expiresAt, 'expiresAt'),
+      refreshExpiresAt: normalizeExpiry(c.refreshExpiresAt, 'refreshExpiresAt'),
+      formatVersion: 1,
+      updatedAt: new Date().toISOString(),
+    };
     db.insert(providerCredential)
       .values(values)
       .onConflictDoUpdate({
@@ -122,6 +145,8 @@ export const SETTING_KEYS = {
   keyBackupConfirmedKeyId: 'setup.key_backup_confirmed_key_id',
   setupComplete: 'setup.complete',
   timezone: 'app.timezone',
+  /** `SensitiveFieldSettings` JSON (§11.4); absent keys fall back to the domain defaults. */
+  sensitiveFields: 'privacy.sensitive_fields',
 } as const;
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };

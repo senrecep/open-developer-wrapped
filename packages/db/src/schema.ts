@@ -298,8 +298,14 @@ export const identityAlias = sqliteTable(
     confirmedAt: text('confirmed_at'),
     createdAt: text('created_at').default(nowIso).notNull(),
     updatedAt: text('updated_at').default(nowIso).notNull(),
+    /**
+     * Migration 0001: the connection whose discovery produced the alias (NULL for manual aliases). Disconnect with
+     * data deletion removes the aliases a connection sourced.
+     */
+    connectionId: text('connection_id').references((): AnySQLiteColumn => providerConnection.id, { onDelete: 'set null' }),
   },
   (t) => [
+    index('identity_alias_connection_idx').on(t.connectionId),
     check('identity_alias_kind_check', inList(t.kind, ['provider_account', 'email', 'git_name'])),
     check('identity_alias_status_check', inList(t.status, ['confirmed', 'suggested', 'rejected'])),
     check(
@@ -371,6 +377,12 @@ export const providerConnection = sqliteTable(
     instanceVersion: text('instance_version'),
     createdAt: text('created_at').default(nowIso).notNull(),
     updatedAt: text('updated_at').default(nowIso).notNull(),
+    /** Migration 0001: display login of the connected account (refreshed by validation). */
+    login: text('login').default('').notNull(),
+    /** Migration 0001: JSON array of the credential's granted scopes, as last validated. */
+    scopesJson: text('scopes_json').default('[]').notNull(),
+    /** Migration 0001: 1 when the credential can write (opt-in full-coverage mode); 0 otherwise. */
+    writeCapable: integer('write_capable', { mode: 'boolean' }).default(false).notNull(),
   },
   (t) => [
     check('provider_connection_status_check', inList(t.status, CONNECTION_STATUSES)),
@@ -689,8 +701,9 @@ export const commitObservation = sqliteTable(
  * Minimal row for every walked SHA (§8.2, §12.4 rev3/rev4).
  * Walk state (`closed`, `old_run`, `is_boundary`) is written only by a walk's completion transaction, cleared by a
  * range change and by the start of the full re-walk sweep; never by page upserts.
- * Reachability (`reachable`, `on_default_branch`) is written by the local traversal after a complete run; new rows
- * start reachable. `seen_run_id` is used in filtered mode only.
+ * Reachability (`reachable`, `on_default_branch`) is written by the local traversals after a complete run; new rows
+ * start reachable. `on_default_branch` covers the default branch's own window (rows a from-scratch walk of the
+ * default tip labels, boundaries included), not every stored ancestor. `seen_run_id` is used in filtered mode only.
  */
 export const repoSeenSha = sqliteTable(
   'repo_seen_sha',
@@ -1145,6 +1158,77 @@ export const syncIssue = sqliteTable(
       .on(t.connectionId, t.stream, t.code)
       .where(sql`${t.repositoryId} IS NULL`),
     instantCheck('sync_issue_instants_check', [t.firstSeenAt, t.lastSeenAt, t.resolvedAt]),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Coverage report and governor state (migration 0001)
+// ---------------------------------------------------------------------------------------------------------------
+
+export const COVERAGE_SOURCES = ['membership', 'installation', 'contributions', 'pr_search'] as const;
+export const COVERAGE_STATUSES = ['reachable', 'unreachable', 'excluded'] as const;
+export const COVERAGE_REASONS = [
+  'not_found_or_no_access',
+  'pending_approval',
+  'sso_required',
+  'org_policy',
+  'ip_allowlist',
+  'outside_token_owner',
+] as const;
+
+/** One row per repository the coverage check knows about for a connection (report §11, coverage report). */
+export const coverageItem = sqliteTable(
+  'coverage_item',
+  {
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => providerConnection.id, { onDelete: 'cascade' }),
+    fullName: text('full_name').notNull(),
+    externalRepositoryId: text('external_repository_id'),
+    source: text('source').notNull(),
+    status: text('status').notNull(),
+    reason: text('reason'),
+    lastCheckedAt: text('last_checked_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.connectionId, t.fullName] }),
+    check('coverage_item_source_check', inList(t.source, COVERAGE_SOURCES)),
+    check('coverage_item_status_check', inList(t.status, COVERAGE_STATUSES)),
+    check('coverage_item_reason_check', sql`${t.reason} IS NULL OR ${inList(t.reason, COVERAGE_REASONS)}`),
+    instantCheck('coverage_item_instants_check', [t.lastCheckedAt]),
+  ],
+);
+
+/** Restricted (private, not visible to the credential) contribution counts per calendar year. */
+export const coverageRestricted = sqliteTable(
+  'coverage_restricted',
+  {
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => providerConnection.id, { onDelete: 'cascade' }),
+    year: integer('year').notNull(),
+    count: integer('count').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.connectionId, t.year] }),
+    check('coverage_restricted_count_check', sql`${t.count} >= 0`),
+  ],
+);
+
+/** Persisted rate-governor bucket state (§9.4), keyed like the SDK `BucketKey`. */
+export const rateBucketState = sqliteTable(
+  'rate_bucket_state',
+  {
+    host: text('host').notNull(),
+    providerUserId: text('provider_user_id').notNull(),
+    bucket: text('bucket').notNull(),
+    remaining: integer('remaining').notNull(),
+    resetAt: text('reset_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.host, t.providerUserId, t.bucket] }),
+    instantCheck('rate_bucket_state_instants_check', [t.resetAt, t.updatedAt]),
   ],
 );
 
