@@ -90,6 +90,31 @@ const METHODS: Record<string, Record<string, MethodPresentation>> = {
       unavailableHint: "This method is disabled on this server.",
     },
   },
+  bitbucket: {
+    bitbucket_api_token: {
+      title: "Atlassian API token (read-only scopes)",
+      summary:
+        "Read-only API token for your Atlassian account, used with your Atlassian account email. Covers every workspace you belong to. Bitbucket's pull-request read scope also allows the token to comment on pull requests; Open Developer Wrapped only sends read requests.",
+      steps: [
+        "Open the API token page on id.atlassian.com (link below) and choose Create API token with scopes.",
+        "Name the token, set an expiry date (Bitbucket requires one, at most one year away) and choose Bitbucket as the app.",
+        "Select only the four read scopes listed below, nothing else, then create the token and copy it.",
+        "Paste the token below, enter the email address of your Atlassian account and connect.",
+      ],
+      raiseCoverage:
+        "The token reaches the workspaces your Atlassian account belongs to. A workspace that limits API access, or one you were removed from, stays unreachable and is listed as a coverage issue. Ask a workspace admin for access, then sync again.",
+      unavailableHint: "This method is disabled on this server.",
+    },
+    bitbucket_oauth: {
+      title: "Sign in with Bitbucket (your OAuth consumer)",
+      summary: "Read-only sign-in through an OAuth consumer you create in your own Bitbucket workspace. Covers every workspace your account belongs to.",
+      steps: [],
+      raiseCoverage:
+        "Sign-in reaches the workspaces your account belongs to. A workspace that limits third-party access stays unreachable and is listed as a coverage issue. Ask a workspace admin for access, then sync again.",
+      unavailableHint:
+        "This server has no Bitbucket OAuth consumer configured. Create a read-only OAuth consumer in a Bitbucket workspace and set ODW_BITBUCKET_CLIENT_ID and ODW_BITBUCKET_CLIENT_SECRET (see docs/bitbucket-setup.md).",
+    },
+  },
 };
 
 function methodEntry(providerId: string, methodId: string): MethodPresentation | undefined {
@@ -129,6 +154,55 @@ export function coverageScopeLabel(coverage: MethodShape["coverage"]): string {
       return "Every repository your account can access";
     case "installations":
       return "Accounts and organizations where the app is installed";
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Token form: extra plain fields and the expiry rule (P4)
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface ExtraFieldPresentation {
+  label: string;
+  hint: string;
+  /** HTML input type of the field. */
+  inputType: "email" | "text";
+}
+
+const EXTRA_FIELDS: Record<string, Record<string, Record<string, ExtraFieldPresentation>>> = {
+  bitbucket: {
+    bitbucket_api_token: {
+      username: {
+        label: "Atlassian account email",
+        hint: "The email address you sign in to Atlassian with. Bitbucket uses it as the user name for this token.",
+        inputType: "email",
+      },
+    },
+  },
+};
+
+const EXTRA_FIELD_FALLBACK: Record<string, ExtraFieldPresentation> = {
+  email: { label: "Email", hint: "The email address of the account this token belongs to.", inputType: "email" },
+  username: { label: "Username", hint: "The user name of the account this token belongs to.", inputType: "text" },
+};
+
+/** Label, hint and input type of an extra token-form field (`extraFields` of GET /api/providers). */
+export function extraFieldPresentation(providerId: string, methodId: string, field: string): ExtraFieldPresentation {
+  const methods = lookup(EXTRA_FIELDS, providerId);
+  const fields = methods ? lookup(methods, methodId) : undefined;
+  const known = fields ? lookup(fields, field) : undefined;
+  if (known) return known;
+  return lookup(EXTRA_FIELD_FALLBACK, field) ?? { label: humanize(field), hint: "Required by this sign-in method.", inputType: "text" };
+}
+
+/** Note on the token's expiry rule, or null when the method has none. */
+export function tokenExpiryNote(expiry: string | undefined): string | null {
+  switch (expiry) {
+    case "mandatory":
+      return "This token must have an expiry date. Reconnect with a new token before it expires.";
+    case "optional":
+      return "An expiry date is optional but recommended.";
+    default:
+      return null;
   }
 }
 
@@ -268,7 +342,7 @@ const ISSUE_LABELS: Record<string, string> = {
   adapter_bug: "Unexpected response from the code host; please report it",
   partial_response: "The code host returned partial data",
   partial_data: "The code host returned partial data",
-  workspace_scope: "This token only covers one workspace",
+  workspace_scope: "Workspace not covered by this token",
   provider_unavailable: "The code host could not be reached",
   network_error: "The code host could not be reached",
   server_error: "The code host returned a server error",
@@ -279,6 +353,23 @@ const ISSUE_LABELS: Record<string, string> = {
 
 export function issueLabel(code: string): string {
   return lookup(ISSUE_LABELS, code) ?? humanize(code);
+}
+
+const ISSUE_HINTS: Record<string, Record<string, string>> = {
+  bitbucket: {
+    workspace_scope:
+      "Bitbucket did not list this workspace's repositories for this credential. The workspace may limit API access or your account may have lost access. Ask a workspace admin, or connect a credential that can read the workspace, then sync again.",
+  },
+};
+
+const GENERIC_ISSUE_HINTS: Record<string, string> = {
+  workspace_scope: "The credential cannot list this owner's repositories. Connect a credential that covers it, then sync again.",
+};
+
+/** Longer how-to-fix text for an issue code, provider-specific when known; null when there is none. */
+export function issueHint(providerId: string | null | undefined, code: string): string | null {
+  const own = providerId ? lookup(ISSUE_HINTS, providerId) : undefined;
+  return (own ? lookup(own, code) : undefined) ?? lookup(GENERIC_ISSUE_HINTS, code) ?? null;
 }
 
 const JOB_TYPES: Record<string, string> = {
@@ -401,4 +492,116 @@ const REVIEW_STATES: Record<string, string> = {
 
 export function reviewStateLabel(state: string): string {
   return lookup(REVIEW_STATES, state) ?? humanize(state.toLowerCase());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Capability page (P4): what a connection can collect, and opt-ins with their cost preview
+// ---------------------------------------------------------------------------------------------------------------
+
+const CAPABILITY_LABELS: Record<string, string> = {
+  repositories: "Repositories",
+  branches: "Branches",
+  commits: "Commits",
+  commitStats: "Line stats (lines added and deleted)",
+  prStats: "Pull request size",
+  pullRequests: "Pull requests",
+  reviews: "Reviews",
+  reviewComments: "Review comments",
+  languages: "Languages",
+  contributionCalendar: "Contribution calendar",
+  commitVerification: "Commit signature verification",
+};
+
+/** "commitStats" → "Line stats (lines added and deleted)"; unknown keys are humanized ("fooBar" → "Foo bar"). */
+export function capabilityLabel(key: string): string {
+  return lookup(CAPABILITY_LABELS, key) ?? humanize(key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase());
+}
+
+const SUPPORT_LABELS: Record<string, string> = {
+  native: "Supported",
+  computed: "Computed from other data",
+  partial: "Partly supported",
+  unavailable: "Not available",
+};
+
+export function supportLabel(support: string): string {
+  return lookup(SUPPORT_LABELS, support) ?? humanize(support);
+}
+
+const COST_HINTS: Record<string, string> = {
+  cheap: "Few requests",
+  per_item: "One request per item",
+  expensive: "Many requests (opt-in)",
+};
+
+export function costHintLabel(hint: string): string {
+  return lookup(COST_HINTS, hint) ?? humanize(hint);
+}
+
+const DATE_KINDS: Record<string, string> = {
+  author: "Author date",
+  committer: "Committer date",
+  unknown: "Unknown: the code host does not say which date it reports",
+};
+
+export function commitDateKindLabel(kind: string): string {
+  return lookup(DATE_KINDS, kind) ?? humanize(kind);
+}
+
+export interface OptInViewShape {
+  capability: string;
+  enabled: boolean;
+  pendingItems: number;
+  requestsPerItem: number;
+  requestsPerHour: number;
+  estimatedHours: number;
+}
+
+export interface OptInPresentation {
+  title: string;
+  description: string;
+  /** Label of the enable control, with the cost preview. */
+  ctaLabel: string;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+}
+
+function costSentence(v: OptInViewShape, item: string, items: string): string {
+  const waiting = v.pendingItems > 0 ? `${plural(v.pendingItems, item, items)} waiting` : `no ${items} waiting right now`;
+  return `It takes ${plural(v.requestsPerItem, "request", "requests")} per ${item}, with ${waiting}; at ${v.requestsPerHour.toLocaleString("en-US")} requests per hour that is about ${v.estimatedHours} hours.`;
+}
+
+const OPT_IN_DESCRIPTIONS: Record<string, Record<string, string>> = {
+  bitbucket: {
+    commitStats:
+      "Bitbucket's commit listing has no line counts, so each of your commits needs its own diffstat request. Merge commits are skipped. The sync stays within 80% of Bitbucket's hourly API limit, so other data keeps syncing.",
+  },
+};
+
+/** Title, description and enable label (with the cost preview) for one opt-in capability of a connection. */
+export function optInPresentation(providerId: string, capability: string, view: OptInViewShape): OptInPresentation {
+  const own = lookup(OPT_IN_DESCRIPTIONS, providerId);
+  const intro = own ? lookup(own, capability) : undefined;
+  if (capability === "commitStats") {
+    return {
+      title: "Line stats",
+      description: `${intro ?? "Counts the lines added and deleted by each of your commits."} ${costSentence(view, "commit", "commits")}`,
+      ctaLabel: `Enable line stats (~${view.estimatedHours} hours of API budget)`,
+    };
+  }
+  const title = capabilityLabel(capability);
+  return {
+    title,
+    description: `${intro ?? `${title} is collected only when you turn it on, because it takes many requests.`} ${costSentence(view, "item", "items")}`,
+    ctaLabel: `Enable ${title.charAt(0).toLowerCase()}${title.slice(1)} (~${view.estimatedHours} hours of API budget)`,
+  };
+}
+
+/** Status line of an enabled opt-in: what is still to fetch, or that everything is collected. */
+export function optInStatusText(view: OptInViewShape): string {
+  if (!view.enabled) return "Off.";
+  if (view.pendingItems <= 0) return "On. Everything is collected; new items are fetched by each sync.";
+  return `On. ${plural(view.pendingItems, "item", "items")} still to fetch, about ${view.estimatedHours} hours of API budget.`;
 }

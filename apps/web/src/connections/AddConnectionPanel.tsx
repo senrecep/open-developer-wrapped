@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { api, errorMessage, type AuthMethodView, type ConnectionView, type ProviderView } from "../api-client";
+import { api, errorMessage, type AuthMethodView, type ConnectionView, type ProviderView, type TokenExtraField } from "../api-client";
 import {
   authMethodPresentation,
   coverageScopeLabel,
+  extraFieldPresentation,
+  tokenExpiryNote,
   providerLabel,
   webFlowLabel,
   writeScopeAcknowledgement,
@@ -13,6 +15,7 @@ import { safeExternalUrl } from "../components/AppShell";
 import type { Async } from "../components/useAsync";
 import { ErrorText, onSubmit } from "../ui";
 import { DeviceFlow } from "./DeviceFlow";
+import { extraFieldValue, tokenConnectBody, tokenExtraFields } from "./token-body";
 
 type Connected = (connection: ConnectionView) => void;
 
@@ -138,6 +141,12 @@ function TokenForm({ provider, providerName, method, presentation, onConnected }
   const [error, setError] = useState<string | null>(null);
   const needsAck = method.access !== "read_only";
   const createUrl = safeExternalUrl(method.createUrl);
+  const fields = tokenExtraFields(method);
+  const fieldText = (f: TokenExtraField) => extraFieldPresentation(provider.id, method.id, f);
+  // Extra fields are plain account identifiers (not secrets), so they stay in state and survive a failed submit.
+  const [extra, setExtra] = useState<Partial<Record<TokenExtraField, string>>>({});
+  const extraValid = fields.every((f) => extraFieldValue(extra[f] ?? "", fieldText(f).inputType) !== null);
+  const expiryNote = tokenExpiryNote(method.expiry);
 
   // Clear on unmount too (e.g. switching provider), so a typed token never lingers in a detached node.
   useEffect(() => {
@@ -154,11 +163,16 @@ function TokenForm({ provider, providerName, method, presentation, onConnected }
     input.value = "";
     setHasToken(false);
     if (token === "" || (needsAck && !ack)) return;
+    const base = { provider: provider.id, authMethodId: method.id, token };
+    const body = tokenConnectBody(needsAck ? { ...base, acknowledgeWriteScope: true } : base, fields, extra, (f) => fieldText(f).inputType);
+    if (body === null) {
+      setError("Fill in every field above before connecting.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const body = { provider: provider.id, authMethodId: method.id, token };
-      const res = await api.connectToken(needsAck ? { ...body, acknowledgeWriteScope: true } : body);
+      const res = await api.connectToken(body);
       setAck(false);
       onConnected(res.connection);
     } catch (e) {
@@ -180,8 +194,9 @@ function TokenForm({ provider, providerName, method, presentation, onConnected }
           <a href={createUrl} target="_blank" rel="noopener noreferrer">Create a token on {providerName}</a>
         </p>
       )}
+      {expiryNote && <p className="muted">{expiryNote}</p>}
       <div className="field">
-        <label htmlFor={inputId}>Access token</label>
+        <label htmlFor={inputId}>{method.tokenLabel?.trim() || "Access token"}</label>
         <input
           id={inputId}
           ref={inputRef}
@@ -194,10 +209,40 @@ function TokenForm({ provider, providerName, method, presentation, onConnected }
           onChange={(e) => setHasToken(e.target.value.trim() !== "")}
         />
       </div>
+      {fields.map((f) => (
+        <ExtraField key={f} id={`${inputId}-${f}`} text={fieldText(f)} value={extra[f] ?? ""} onChange={(v) => setExtra((prev) => ({ ...prev, [f]: v }))} />
+      ))}
       {needsAck && <WriteAck providerId={provider.id} checked={ack} onChange={setAck} />}
       <ErrorText message={error} />
-      <button type="submit" className="btn" disabled={busy || !hasToken || (needsAck && !ack)}>{busy ? "Connecting..." : "Connect"}</button>
+      <button type="submit" className="btn" disabled={busy || !hasToken || !extraValid || (needsAck && !ack)}>{busy ? "Connecting..." : "Connect"}</button>
     </form>
+  );
+}
+
+function ExtraField({ id, text, value, onChange }: {
+  id: string;
+  text: { label: string; hint: string; inputType: "email" | "text" };
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="field">
+      <label htmlFor={id}>{text.label}</label>
+      <input
+        id={id}
+        type={text.inputType}
+        value={value}
+        maxLength={254}
+        required
+        autoComplete={text.inputType === "email" ? "email" : "username"}
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+        aria-describedby={`${id}-hint`}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <p id={`${id}-hint`} className="muted">{text.hint}</p>
+    </div>
   );
 }
 

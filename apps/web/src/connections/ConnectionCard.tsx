@@ -4,6 +4,7 @@ import type { AuthMethodView, ConnectionView } from "../api-client";
 import { authMethodLabel, writeScopeWarning } from "../capability-presentation";
 import { CONNECTION_STATUS_TONE, connectionStatusLabel, outcomeLabel, runProgress } from "../components/labels";
 import { formatDate, formatDateTime, formatTime, isFuture, relativeTime } from "../components/time";
+import { CapabilitiesSection } from "./CapabilitiesSection";
 import { CoverageSection } from "./CoverageSection";
 
 const EXPIRY_WARN_MS = 14 * 86_400_000;
@@ -17,7 +18,7 @@ function TokenExpiry({ iso }: { iso: string | null }) {
   return <span className={soon ? "warn-text" : undefined}>{formatDate(iso)} ({relativeTime(iso)})</span>;
 }
 
-export function ConnectionCard({ connection: c, method, providerName, busy, onSyncNow, onCancel, onDisconnect }: {
+export function ConnectionCard({ connection: c, method, providerName, busy, onSyncNow, onCancel, onDisconnect, onChanged }: {
   connection: ConnectionView;
   method: AuthMethodView | undefined;
   providerName: string;
@@ -25,6 +26,8 @@ export function ConnectionCard({ connection: c, method, providerName, busy, onSy
   onSyncNow: () => void;
   onCancel: () => void;
   onDisconnect: () => void;
+  /** Called after a change made inside the card (an opt-in toggled), so the parent reloads the connection list. */
+  onChanged: () => void;
 }) {
   const titleId = useId();
   const tone = Object.hasOwn(CONNECTION_STATUS_TONE, c.status) ? CONNECTION_STATUS_TONE[c.status] : "neutral";
@@ -84,6 +87,8 @@ export function ConnectionCard({ connection: c, method, providerName, busy, onSy
         <button type="button" className="btn danger" disabled={busy} onClick={onDisconnect}>Disconnect</button>
         <Link to={`/sync?connectionId=${encodeURIComponent(c.id)}`}>Sync details</Link>
       </div>
+
+      <CapabilitiesSection connection={c} onChanged={onChanged} />
 
       <CoverageSection key={coverageKey} connection={c} method={method} />
     </article>

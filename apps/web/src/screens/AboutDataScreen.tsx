@@ -170,6 +170,23 @@ export const ABOUT_SECTIONS: ReadonlyArray<{ id: AboutSectionId; title: string; 
       </p>
     ),
   },
+  {
+    id: "date-kind",
+    title: "Commit dates of unknown kind",
+    body: (
+      <>
+        <p>
+          A commit has two dates: when it was written (author date) and when it was last applied, for example by a rebase (committer date). Counts use the
+          author date when the code host provides it, otherwise the committer date.
+        </p>
+        <p>
+          Some code hosts report a single date per commit without saying which of the two it is. Those commits still count, on the day of that date, but
+          their day or hour can be off when the commit was rebased or applied later. The dashboard says how many commits this affects, and the weekday and
+          hour chart and the activity calendar carry the same note. Connections lists which date each code host reports.
+        </p>
+      </>
+    ),
+  },
 ];
 
 /** Scrolls the section a fragment points at into view and moves focus to its heading. */

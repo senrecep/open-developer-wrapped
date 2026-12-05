@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import { Navigate, useSearchParams } from "react-router";
 import { api, errorMessage, type ConnectionView, type Me, type RunView, type SyncOverview } from "../api-client";
-import { issueLabel, jobTypeLabel, providerLabel, rateLimitBucketLabel } from "../capability-presentation";
+import { issueHint, issueLabel, jobTypeLabel, providerLabel, rateLimitBucketLabel } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
 import { isRunActive, jobStateLabel, runProgress, runStatusLabel, triggerLabel } from "../components/labels";
 import { NoticeList, useNotices } from "../components/Notices";
@@ -193,7 +193,10 @@ function Sync({ me }: { me: Me }) {
                   <tbody>
                     {data.issues.map((i) => (
                       <tr key={`${i.connectionId}:${i.repoFullName ?? ""}:${i.stream}:${i.code}`}>
-                        <td>{issueLabel(i.code)}</td>
+                        <td>
+                          {issueLabel(i.code)}
+                          <IssueHint text={issueHint(connList.find((c) => c.id === i.connectionId)?.provider, i.code)} />
+                        </td>
                         <td>{connLabel(i.connectionId)}</td>
                         <td>{i.repoFullName ? <code>{i.repoFullName}</code> : ""}</td>
                         <td>{jobTypeLabel(i.stream)}</td>
@@ -235,4 +238,8 @@ function Sync({ me }: { me: Me }) {
       )}
     </div>
   );
+}
+
+function IssueHint({ text }: { text: string | null }) {
+  return text === null ? null : <p className="muted">{text}</p>;
 }

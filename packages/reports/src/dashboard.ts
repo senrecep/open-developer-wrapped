@@ -1,6 +1,6 @@
 // Dashboard view model builder (§10.9, §13.5): maps the analytics result onto tiles, sections and heatmaps.
 // Pure: time comes from params.now; strings are English and never name a provider.
-import { addDays, epochDay, type Availability, type CapabilityKey, type CivilDate, type ConnectionId, type InstantUtc, type Measured, type NotCollectedReason } from '@odw/domain';
+import { addDays, epochDay, type Availability, type CapabilityKey, type CivilDate, type ConnectionId, type InstantUtc, type Measured, type NotCollectedReason, type ProviderId } from '@odw/domain';
 import {
   computeAnalytics,
   selectedConnections,
@@ -58,8 +58,9 @@ export function notCollectedCta(reason: NotCollectedReason): { label: string; hr
     case 'not_synced_yet':
       return { label: 'Run a sync', href: '/sync' };
     case 'disabled_by_user':
-    case 'expensive_opt_in':
       return { label: 'Enable in connections', href: '/connections' };
+    case 'expensive_opt_in':
+      return { label: 'Enable line stats in Connections', href: '/connections' };
     case 'out_of_range':
       return { label: 'Outside the selected period', href: '' };
   }
@@ -149,6 +150,17 @@ export function staleDetail(lastSyncAt: InstantUtc | null): string {
   return lastSyncAt === null ? 'stale: never synced' : `stale: last sync ${lastSyncAt.slice(0, 10)} ${lastSyncAt.slice(11, 16)} UTC`;
 }
 
+/**
+ * Detail for a lines total that covers only some commits (for example a connection whose line stats are opt-in and
+ * off): 'line stats for 120 of 150 commits'. Null when every eligible commit has stats or the value is unavailable.
+ */
+export function linesCoverageDetail(added: Availability<Measured<number>>): string | null {
+  if (added.status !== 'available') return null;
+  const { available: n, total } = added.value.coverage;
+  if (total === 0 || n >= total) return null;
+  return `line stats for ${formatNumber(n)} of ${formatNumber(total)} commits`;
+}
+
 function kpis(ctx: Ctx, r: AnalyticsResult): TileModel[] {
   const values: Record<KpiId, Availability<number>> = {
     commits: map(r.commits.total, (m) => m.value),
@@ -169,7 +181,7 @@ function kpis(ctx: Ctx, r: AnalyticsResult): TileModel[] {
     active_repos: null,
     prs_merged: null,
     reviews_given: null,
-    lines_changed: null,
+    lines_changed: linesCoverageDetail(r.lines.added),
   };
   return KPI_ORDER.map((id) => ({ id, label: KPI_LABELS[id], state: tileState(ctx, id, values[id], r), detail: details[id], aboutHref: aboutHref(id) }));
 }
@@ -247,6 +259,30 @@ function contributionsHeatmap(ctx: Ctx, r: AnalyticsResult, params: AnalyticsPar
   return { source: 'contributions', calendarLabel: c.value.calendarLabel ?? 'Contributions', caveat: c.value.caveat, weeks: heatmapWeeks(r, params.weekStartsOn, daily) };
 }
 
+/** Shown when commits have a date of unknown kind and no selected connection supplies its own caveat. */
+export const GENERIC_DATE_KIND_CAVEAT = 'Some commits come from a provider that does not say which date it reports; their times may be off.';
+
+/** Non-null exactly when some counted commits have a date of unknown kind (author vs committer). */
+function dateKindCaveat(ctx: Ctx, r: AnalyticsResult): DashboardViewModel['dateKindCaveat'] {
+  const count = r.commits.unknownDateKindCount;
+  if (!(count > 0)) return null;
+  const providerIds: ProviderId[] = [];
+  let text: string | null = null;
+  for (const c of ctx.selected) {
+    const semantics = ctx.input.capabilities[c.connectionId]?.semantics;
+    if (semantics?.commitDateKind !== 'unknown') continue;
+    if (!providerIds.includes(c.providerId)) providerIds.push(c.providerId);
+    const own = semantics.dateCaveat?.trim();
+    if (text === null && own !== undefined && own !== '') text = own;
+  }
+  return { count, text: text ?? GENERIC_DATE_KIND_CAVEAT, providerIds };
+}
+
+/** A section that is unavailable without its own caveat takes `caveat`. */
+function withCaveat<T>(s: Section<T>, caveat: string | null): Section<T> {
+  return caveat !== null && s.state === 'unavailable' && s.caveat === null ? { ...s, caveat } : s;
+}
+
 function value<T>(a: Availability<T>, fallback: T): T {
   return a.status === 'available' ? a.value : fallback;
 }
@@ -290,6 +326,10 @@ export function buildDashboard(
   const selectedIds = new Set<ConnectionId>(selected.map((s) => s.connectionId));
   const syncAt = lastSync(selected);
   const pr = r.pullRequests;
+  const dateCaveat = dateKindCaveat(c, r);
+  const caveatText = dateCaveat?.text ?? null;
+  const activity = activityHeatmap(r, params);
+  if (activity.caveat === null && caveatText !== null) activity.caveat = caveatText;
 
   return {
     schemaVersion: 1,
@@ -304,7 +344,9 @@ export function buildDashboard(
       stale: syncAt === null || Date.parse(params.now) - Date.parse(syncAt) > STALE_MS,
     },
     kpis: kpis(c, r),
-    heatmap: { activity: activityHeatmap(r, params), contributions: contributionsHeatmap(c, r, params) },
+    // The provider's own contribution calendar is not built from commit dates, so only the activity heatmap gets the
+    // date-kind caveat.
+    heatmap: { activity, contributions: contributionsHeatmap(c, r, params) },
     monthly: section(
       c,
       'commits',
@@ -313,7 +355,7 @@ export function buildDashboard(
       'No commits in this period.',
       (ms): ChartPoint[] => ms.map((m) => ({ key: m.month, label: (MONTH_NAMES[Number(m.month.slice(5, 7)) - 1] ?? m.month).slice(0, 3), value: m.count })),
     ),
-    punchCard: section(
+    punchCard: withCaveat(section(
       c,
       'commits',
       r.commits.punchCard,
@@ -324,7 +366,7 @@ export function buildDashboard(
         const cells = order.map((d) => [...(rows[d] ?? [])]);
         return { weekdays: order.map((d) => WEEKDAY_NAMES[d] ?? String(d)), cells, max: Math.max(0, ...cells.flat()) };
       },
-    ),
+    ), caveatText),
     topRepos: section(
       c,
       'commits',
@@ -388,5 +430,6 @@ export function buildDashboard(
       failingRepos: r.coverage.failingRepos.map((f) => ({ fullName: f.fullName, reason: f.reason })),
     },
     syncIssues: ctx.syncIssues.map((s) => ({ code: s.code, fullName: s.fullName, count: s.count })),
+    dateKindCaveat: dateCaveat,
   };
 }

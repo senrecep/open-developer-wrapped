@@ -1,7 +1,8 @@
 // Dashboard view model: one test per tile state and section state, plus header, heatmap and streak-detail goldens.
 import { describe, expect, it } from 'vitest';
 import { FixtureBuilder, PROV_ALPHA, PROV_BETA, makeParams, yearParams } from '@odw/analytics/test-support';
-import { KPI_ORDER, buildDashboard, formatNumber, notCollectedCta, periodLabel, staleDetail, type DashboardViewModel, type KpiId, type TileModel } from './index.js';
+import { GENERIC_DATE_KIND_CAVEAT, KPI_ORDER, buildDashboard, formatNumber, linesCoverageDetail, notCollectedCta, periodLabel, staleDetail, type DashboardViewModel, type KpiId, type TileModel } from './index.js';
+import { asConnectionId, type CapabilitySemantics } from '@odw/domain';
 
 const CTX = { syncIssues: [], availableYears: [2025, 2026] };
 const NOW = '2026-12-05T12:00:00Z';
@@ -121,7 +122,7 @@ describe('kpi tiles', () => {
   it('maps every not-collected reason to its call to action', () => {
     expect(notCollectedCta('not_synced_yet')).toEqual({ label: 'Run a sync', href: '/sync' });
     expect(notCollectedCta('disabled_by_user')).toEqual({ label: 'Enable in connections', href: '/connections' });
-    expect(notCollectedCta('expensive_opt_in')).toEqual({ label: 'Enable in connections', href: '/connections' });
+    expect(notCollectedCta('expensive_opt_in')).toEqual({ label: 'Enable line stats in Connections', href: '/connections' });
     expect(notCollectedCta('out_of_range')).toEqual({ label: 'Outside the selected period', href: '' });
   });
 
@@ -343,5 +344,150 @@ describe('heatmaps', () => {
     expect(c.caveat).toBe('Includes private activity.');
     // The only non-zero day is the busiest: ceil(4·1/1) = level 4.
     expect(c.weeks.flat().find((d) => d?.date === '2026-03-02')).toEqual({ date: '2026-03-02', count: 4, level: 4 });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// P4: date-kind caveat and opt-in line stats
+// ---------------------------------------------------------------------------------------------------------------
+
+const ALL_MONTHS_2026 = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'];
+const OWN_CAVEAT = 'This code host reports one date per commit without saying whether it is the author or the committer date.';
+
+function semantics(f: FixtureBuilder, connection: string, patch: Partial<CapabilitySemantics>): void {
+  const caps = f.caps[asConnectionId(connection)];
+  if (caps === undefined) throw new Error(`unknown connection ${connection}`);
+  Object.assign(caps.semantics, patch);
+}
+
+/** A commit whose only date is the provider date of unknown kind. */
+function unknownKindCommit(f: FixtureBuilder, repo: string, at: string): void {
+  f.commit(repo, at, { authorAt: null, committerAt: null, providerDateKind: 'unknown' });
+}
+
+/** c1 (PROV_ALPHA): two author-dated commits; c2 (PROV_BETA, date kind unknown): `unknown` commits of unknown kind. */
+function mixed(unknown: number, o: { ownCaveat?: boolean; betaKindUnknown?: boolean } = {}): FixtureBuilder {
+  const f = new FixtureBuilder().connection('c1', PROV_ALPHA).connection('c2', PROV_BETA).repo('r1', 'c1').repo('r2', 'c2');
+  f.commit('r1', '2026-03-02T10:00:00Z');
+  f.commit('r1', '2026-03-03T10:00:00Z');
+  for (let i = 0; i < unknown; i += 1) unknownKindCommit(f, 'r2', `2026-04-${String(i + 1).padStart(2, '0')}T09:00:00Z`);
+  f.cells('r1', ALL_MONTHS_2026, 'synced').cells('r2', ALL_MONTHS_2026, 'synced');
+  if (o.betaKindUnknown !== false) semantics(f, 'c2', o.ownCaveat === true ? { commitDateKind: 'unknown', dateCaveat: OWN_CAVEAT } : { commitDateKind: 'unknown' });
+  return f;
+}
+
+describe('date-kind caveat', () => {
+  it('is null when no counted commit has a date of unknown kind', () => {
+    expect(buildDashboard(basic().build(), yearParams(2026, NOW), CTX).dateKindCaveat).toBeNull();
+    // An unknown-kind connection without such commits in the period still gives no caveat (the count decides).
+    const vm = buildDashboard(mixed(0).build(), yearParams(2026, NOW), CTX);
+    expect(vm.dateKindCaveat).toBeNull();
+    expect(vm.heatmap.activity.caveat).toBeNull();
+  });
+
+  it('counts the commits and names the providers that declare an unknown date kind (generic text)', () => {
+    const vm = buildDashboard(mixed(3).build(), yearParams(2026, NOW), CTX);
+    expect(vm.dateKindCaveat).toEqual({ count: 3, text: GENERIC_DATE_KIND_CAVEAT, providerIds: [PROV_BETA] });
+    expect(GENERIC_DATE_KIND_CAVEAT).toBe('Some commits come from a provider that does not say which date it reports; their times may be off.');
+    // The caveat follows the commits onto the activity heatmap; the commits still count.
+    expect(vm.heatmap.activity.caveat).toBe(GENERIC_DATE_KIND_CAVEAT);
+    expect(tile(vm, 'commits').state).toEqual({ kind: 'value', value: 5, display: '5' });
+  });
+
+  it("uses the first unknown-kind connection's own date caveat", () => {
+    const vm = buildDashboard(mixed(1, { ownCaveat: true }).build(), yearParams(2026, NOW), CTX);
+    expect(vm.dateKindCaveat).toEqual({ count: 1, text: OWN_CAVEAT, providerIds: [PROV_BETA] });
+    expect(vm.heatmap.activity.caveat).toBe(OWN_CAVEAT);
+  });
+
+  it('lists each provider once, in connection order', () => {
+    const f = mixed(2, { ownCaveat: true }).connection('c3', PROV_BETA).connection('c4', PROV_ALPHA).repo('r3', 'c3').repo('r4', 'c4');
+    unknownKindCommit(f, 'r3', '2026-05-04T09:00:00Z');
+    unknownKindCommit(f, 'r4', '2026-05-05T09:00:00Z');
+    f.cells('r3', ALL_MONTHS_2026, 'synced').cells('r4', ALL_MONTHS_2026, 'synced');
+    semantics(f, 'c3', { commitDateKind: 'unknown' });
+    semantics(f, 'c4', { commitDateKind: 'unknown', dateCaveat: 'Second caveat.' });
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    expect(vm.dateKindCaveat).toEqual({ count: 4, text: OWN_CAVEAT, providerIds: [PROV_BETA, PROV_ALPHA] });
+  });
+
+  it('only counts and names the selected connections', () => {
+    const f = mixed(2, { ownCaveat: true });
+    const alphaOnly = buildDashboard(f.build(), { ...yearParams(2026, NOW), connectionIds: [asConnectionId('c1')] }, CTX);
+    expect(alphaOnly.dateKindCaveat).toBeNull();
+    const betaOnly = buildDashboard(f.build(), { ...yearParams(2026, NOW), connectionIds: [asConnectionId('c2')] }, CTX);
+    expect(betaOnly.dateKindCaveat).toEqual({ count: 2, text: OWN_CAVEAT, providerIds: [PROV_BETA] });
+  });
+
+  it('falls back to the generic text with no provider when no connection declares an unknown date kind', () => {
+    // The commit itself has a date of unknown kind, but its connection's semantics say otherwise.
+    const vm = buildDashboard(mixed(1, { betaKindUnknown: false }).build(), yearParams(2026, NOW), CTX);
+    expect(vm.dateKindCaveat).toEqual({ count: 1, text: GENERIC_DATE_KIND_CAVEAT, providerIds: [] });
+  });
+
+  it('a ready punch card has no caveat slot; an unavailable one without its own caveat takes the date caveat', () => {
+    const ready = buildDashboard(mixed(1).build(), yearParams(2026, NOW), CTX);
+    expect(ready.schemaVersion).toBe(1);
+    expect(ready.punchCard.state).toBe('ready');
+
+    const f = mixed(2);
+    const beta = f.caps[asConnectionId('c2')];
+    const alpha = f.caps[asConnectionId('c1')];
+    if (beta === undefined || alpha === undefined) throw new Error('missing capabilities');
+    alpha.states.commits = { support: 'unavailable', reason: 'provider_does_not_support', display: { label: 'Commits' } };
+    beta.states.commits = { support: 'unavailable', reason: 'provider_does_not_support', display: { label: 'Commits' } };
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    // Unknown-kind commits still count toward the caveat even when the commit sections are gated off.
+    expect(vm.dateKindCaveat).toEqual({ count: 2, text: GENERIC_DATE_KIND_CAVEAT, providerIds: [PROV_BETA] });
+    expect(vm.punchCard).toEqual({ state: 'unavailable', reason: 'provider_does_not_support', caveat: GENERIC_DATE_KIND_CAVEAT });
+
+    const own = mixed(2);
+    const ownAlpha = own.caps[asConnectionId('c1')];
+    const ownBeta = own.caps[asConnectionId('c2')];
+    if (ownAlpha === undefined || ownBeta === undefined) throw new Error('missing capabilities');
+    ownAlpha.states.commits = { support: 'unavailable', reason: 'provider_does_not_support', display: { label: 'Commits', caveat: 'Own commit caveat.' } };
+    ownBeta.states.commits = { support: 'unavailable', reason: 'provider_does_not_support', display: { label: 'Commits', caveat: 'Own commit caveat.' } };
+    const kept = buildDashboard(own.build(), yearParams(2026, NOW), CTX);
+    expect(kept.punchCard).toEqual({ state: 'unavailable', reason: 'provider_does_not_support', caveat: 'Own commit caveat.' });
+  });
+});
+
+describe('opt-in line stats', () => {
+  it('lines tile is not_collected with the Connections call to action when every commit lacks stats', () => {
+    const f = new FixtureBuilder()
+      .connection('c1', PROV_BETA, {
+        capabilities: { states: { commitStats: { support: 'native', costHint: 'expensive', display: { label: 'Line stats' } } } },
+      })
+      .repo('r1', 'c1');
+    f.commit('r1', '2026-03-02T10:00:00Z', { additions: null, deletions: null });
+    f.commit('r1', '2026-03-03T10:00:00Z', { additions: null, deletions: null });
+    f.cells('r1', ALL_MONTHS_2026, 'synced');
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    expect(tile(vm, 'lines_changed').state).toEqual({
+      kind: 'not_collected',
+      reason: 'expensive_opt_in',
+      cta: { label: 'Enable line stats in Connections', href: '/connections' },
+    });
+    expect(tile(vm, 'lines_changed').detail).toBeNull();
+    // Commit counts do not depend on line stats.
+    expect(tile(vm, 'commits').state).toEqual({ kind: 'value', value: 2, display: '2' });
+  });
+
+  it('a lines total over only some commits says how many commits it covers', () => {
+    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).connection('c2', PROV_BETA).repo('r1', 'c1').repo('r2', 'c2');
+    f.commit('r1', '2026-03-02T10:00:00Z', { additions: 4, deletions: 1 });
+    f.commit('r2', '2026-03-03T10:00:00Z', { additions: null, deletions: null });
+    f.cells('r1', ALL_MONTHS_2026, 'synced').cells('r2', ALL_MONTHS_2026, 'synced');
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    expect(tile(vm, 'lines_changed').state).toEqual({ kind: 'value', value: 5, display: '5' });
+    expect(tile(vm, 'lines_changed').detail).toBe('line stats for 1 of 2 commits');
+    // Full coverage gives no detail.
+    expect(tile(buildDashboard(basic().build(), yearParams(2026, NOW), CTX), 'lines_changed').detail).toBeNull();
+  });
+
+  it('linesCoverageDetail formats large counts and ignores missing values', () => {
+    expect(linesCoverageDetail({ status: 'available', value: { value: 10, coverage: { available: 1200, total: 4500 } } })).toBe('line stats for 1,200 of 4,500 commits');
+    expect(linesCoverageDetail({ status: 'available', value: { value: 0, coverage: { available: 0, total: 0 } } })).toBeNull();
+    expect(linesCoverageDetail({ status: 'not_collected', reason: 'expensive_opt_in' })).toBeNull();
   });
 });

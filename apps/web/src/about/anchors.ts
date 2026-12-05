@@ -19,6 +19,7 @@ export const ABOUT_ANCHORS = [
   { id: "scope", aliases: [] },
   { id: "exclusions", aliases: [] },
   { id: "timezone", aliases: [] },
+  { id: "date-kind", aliases: [] },
 ] as const satisfies ReadonlyArray<{ id: string; aliases: readonly string[] }>;
 
 export type AboutSectionId = (typeof ABOUT_ANCHORS)[number]["id"];

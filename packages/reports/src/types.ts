@@ -28,4 +28,11 @@ export interface DashboardViewModel {
   providerSplit: Array<{ connectionId: ConnectionId; providerId: ProviderId; commits: number | null; prsMerged: number | null; reviewsGiven: number | null }>;
   coverage: { ratio: number | null; blocking: boolean; failingRepos: Array<{ fullName: string; reason: string }> };
   syncIssues: Array<{ code: string; fullName: string | null; count: number }>;
+  /**
+   * P4 (additive, schemaVersion stays 1): set exactly when some counted commits carry a date of unknown kind
+   * (author vs committer). `providerIds` are the selected connections' providers that declare
+   * `semantics.commitDateKind === 'unknown'`; `text` is the first such connection's `semantics.dateCaveat`, else a
+   * generic sentence. Consumers treat an absent field (older server) as null.
+   */
+  dateKindCaveat: { count: number; text: string; providerIds: ProviderId[] } | null;
 }

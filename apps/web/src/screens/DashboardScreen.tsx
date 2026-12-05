@@ -18,7 +18,7 @@ import { PunchCard } from "../components/charts/PunchCard";
 import { Tile } from "../components/Tile";
 import { formatDateTime, relativeTime } from "../components/time";
 import { useAsync } from "../components/useAsync";
-import { formatCount, formatHours, formatPercent, internalHref, readable } from "../dashboard/format";
+import { dateKindNoticeText, formatCount, formatHours, formatPercent, internalHref, readable } from "../dashboard/format";
 import { ratioFraction, shareFractions } from "../dashboard/layout";
 import { dashboardSearchParams, parseDashboardSearch, toDashboardQuery, toggleConnection, type DashboardSearch } from "../dashboard/query";
 import { Card } from "../ui";
@@ -227,6 +227,7 @@ function ReadyDashboard({
       </div>
 
       <CoverageBanner coverage={model.coverage} />
+      <DateKindNotice caveat={model.dateKindCaveat} />
 
       <section aria-labelledby={kpiId} className="stack">
         <h2 id={kpiId}>Highlights</h2>
@@ -270,7 +271,12 @@ function ReadyDashboard({
         </Panel>
         <Panel title="When you work" wide>
           <SectionView section={model.punchCard}>
-            {(p) => <PunchCard title="Activity by weekday and hour" weekdays={p.weekdays} cells={p.cells} max={p.max} />}
+            {(p) => (
+              <>
+                <PunchCard title="Activity by weekday and hour" weekdays={p.weekdays} cells={p.cells} max={p.max} />
+                {model.dateKindCaveat?.text && <p className="muted section-caption">{model.dateKindCaveat.text}</p>}
+              </>
+            )}
           </SectionView>
         </Panel>
         <Panel title="Languages">
@@ -443,6 +449,24 @@ function Languages({ shares, caption, approximate }: { shares: ReadonlyArray<{ l
 /** One slice of the language bar; its width is set through the CSSOM, which the style-src 'self' policy allows. */
 function LanguageSegment({ fraction, index }: { fraction: number; index: number }) {
   return <span className={`bg-cat-${(index % 4) + 1}`} style={{ width: `${(fraction * 100).toFixed(2)}%` }} />;
+}
+
+/**
+ * Derived from the model on every render (not pushed through useNotices, which would repeat it on each refetch); the
+ * link stays in the app. An older server without the field renders nothing.
+ */
+function DateKindNotice({ caveat }: { caveat: DashboardViewModel["dateKindCaveat"] | undefined }) {
+  const text = dateKindNoticeText(caveat);
+  if (text === null) return null;
+  return (
+    <div className="notices">
+      <div className="notice info" role="note">
+        <p>
+          {text} <Link to="/about-data#date-kind">Which dates are used</Link>
+        </p>
+      </div>
+    </div>
+  );
 }
 
 function CoverageBanner({ coverage }: { coverage: DashboardViewModel["coverage"] }) {

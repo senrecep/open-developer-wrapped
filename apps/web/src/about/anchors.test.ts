@@ -15,10 +15,10 @@ const KPI_IDS: Record<KpiId, true> = {
 };
 
 describe("about-data anchors", () => {
-  it("keeps the fifteen documented section ids", () => {
+  it("keeps the sixteen documented section ids", () => {
     expect(ABOUT_ANCHORS.map((a) => a.id)).toEqual([
       "commits", "active-days", "streaks", "current-streak", "repos", "pull-requests", "reviews", "lines",
-      "languages", "coverage", "contributions", "identity", "scope", "exclusions", "timezone",
+      "languages", "coverage", "contributions", "identity", "scope", "exclusions", "timezone", "date-kind",
     ]);
   });
 

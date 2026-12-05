@@ -1,4 +1,4 @@
-import type { TileModel } from "@odw/reports";
+import type { DashboardViewModel, TileModel } from "@odw/reports";
 import { notCollectedReasonLabel, providerListLabel, unavailableReasonLabel } from "../capability-presentation";
 
 // Text helpers for the dashboard. Pure: no DOM, no React.
@@ -66,4 +66,16 @@ export function tileDescription(tile: TileModel, displayNames?: ReadonlyMap<stri
 export function internalHref(href: string | null | undefined): string | null {
   if (!href || !href.startsWith("/") || href.startsWith("//")) return null;
   return href;
+}
+
+/**
+ * Notice text for commits whose date is of unknown kind (author vs committer), or null when there are none. An
+ * older server without the field gives undefined, treated as null.
+ */
+export function dateKindNoticeText(caveat: DashboardViewModel["dateKindCaveat"] | undefined, displayNames?: ReadonlyMap<string, string>): string | null {
+  if (caveat === null || caveat === undefined || !(caveat.count > 0)) return null;
+  const commits = `${formatCount(caveat.count)} ${caveat.count === 1 ? "commit" : "commits"}`;
+  const from = caveat.providerIds.length > 0 ? ` from ${providerListLabel(caveat.providerIds, displayNames)}` : "";
+  const text = caveat.text.trim();
+  return `${commits}${from} ${caveat.count === 1 ? "has" : "have"} a date of unknown kind. ${text}`.trim();
 }

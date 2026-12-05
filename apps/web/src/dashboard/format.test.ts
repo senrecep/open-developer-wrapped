@@ -1,6 +1,6 @@
 import type { TileModel, TileState } from "@odw/reports";
 import { describe, expect, it } from "vitest";
-import { formatHours, formatPercent, internalHref, readable, tileDescription } from "./format";
+import { dateKindNoticeText, formatHours, formatPercent, internalHref, readable, tileDescription } from "./format";
 
 function tile(state: TileState): TileModel {
   return { id: "reviews_given", label: "Reviews given", state, detail: null, aboutHref: "/about-data#reviews" };
@@ -72,5 +72,27 @@ describe("tileDescription", () => {
   it("humanizes unknown reason codes", () => {
     const text = tileDescription(tile({ kind: "unavailable", reason: "brand_new_reason", providerIds: [], caveat: null, aboutHref: "/about-data#reviews" }));
     expect(text).toBe("Reviews given: Not available on this code host. Brand new reason.");
+  });
+});
+
+describe("dateKindNoticeText", () => {
+  const text = "Some commits come from a provider that does not say which date it reports; their times may be off.";
+
+  it("is null without a caveat, including an older server that omits the field", () => {
+    expect(dateKindNoticeText(null)).toBeNull();
+    expect(dateKindNoticeText(undefined)).toBeNull();
+    expect(dateKindNoticeText({ count: 0, text, providerIds: [] })).toBeNull();
+  });
+
+  it("states the count, the providers and the caveat text", () => {
+    expect(dateKindNoticeText({ count: 1, text, providerIds: ["prov-alpha"] })).toBe(`1 commit from Prov alpha has a date of unknown kind. ${text}`);
+    const names = new Map([["prov-alpha", "Alpha Code"], ["prov-beta", "Beta Code"]]);
+    expect(dateKindNoticeText({ count: 2, text, providerIds: ["prov-alpha", "prov-beta"] }, names)).toBe(
+      `2 commits from Alpha Code and Beta Code have a date of unknown kind. ${text}`,
+    );
+  });
+
+  it("omits the provider list when no provider declared the unknown date kind", () => {
+    expect(dateKindNoticeText({ count: 3, text, providerIds: [] })).toBe(`3 commits have a date of unknown kind. ${text}`);
   });
 });

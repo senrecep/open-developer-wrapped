@@ -85,7 +85,15 @@ export interface AuthMethodView {
   createUrl?: string;
   requiredScopes: string[];
   available: boolean;
+  /** Token methods (P4): label of the secret input, extra plain fields the method needs, and the token expiry rule. */
+  tokenLabel?: string;
+  extraFields?: TokenExtraField[];
+  expiry?: TokenExpiryRule;
 }
+
+/** Extra plain (non-secret) fields a token method needs besides the token; sent in the token connect body. */
+export type TokenExtraField = "email" | "username";
+export type TokenExpiryRule = "mandatory" | "optional" | "none";
 
 export interface ProviderView { id: string; displayName: string; authMethods: AuthMethodView[] }
 export interface ProvidersResponse { providers: ProviderView[] }
@@ -121,11 +129,53 @@ export interface ConnectionView {
   createdAt: string;
   lastRun: RunView | null;
   activeRun: RunView | null;
+  /** Stored capability resolution (P4); null before the first check, absent on older servers. */
+  capabilities?: CapabilitiesView | null;
 }
+
+// Capability wire shapes (report §7.1), re-declared so the web app does not depend on the server's packages (R5).
+export type CapabilitySupportView = "native" | "computed" | "partial" | "unavailable";
+export interface CapabilityOptInView { requestsPerItem: number; requestsPerHour: number; skipMergeCommits: boolean }
+export interface CapabilityStateView {
+  support: CapabilitySupportView | (string & {});
+  reason?: string;
+  costHint?: "cheap" | "per_item" | "expensive" | (string & {});
+  display: { label: string; caveat?: string };
+  optIn?: CapabilityOptInView;
+}
+export interface CapabilitySemanticsView {
+  commitDateKind: "author" | "committer" | "unknown" | (string & {});
+  commitWalk?: string;
+  prListing?: string;
+  languageMeasure?: string;
+  calendarLabel?: string;
+  calendarCaveat?: string;
+  dateCaveat?: string;
+}
+export interface CapabilitiesView { states: Record<string, CapabilityStateView>; semantics: CapabilitySemanticsView }
+
+/** One opt-in capability of a connection with its cost preview (GET/PUT /api/connections/:id/opt-ins). */
+export interface OptInView {
+  capability: string;
+  enabled: boolean;
+  pendingItems: number;
+  requestsPerItem: number;
+  requestsPerHour: number;
+  estimatedHours: number;
+}
+export interface OptInsResponse { optIns: OptInView[] }
 
 export interface ConnectionsResponse { connections: ConnectionView[] }
 
-export interface TokenConnectRequest { provider: string; authMethodId: string; token: string; acknowledgeWriteScope?: boolean }
+export interface TokenConnectRequest {
+  provider: string;
+  authMethodId: string;
+  token: string;
+  acknowledgeWriteScope?: boolean;
+  /** Sent exactly when the method's `extraFields` lists the field (the server rejects the others). */
+  username?: string;
+  email?: string;
+}
 
 export interface DeviceStartResponse { flowId: string; userCode: string; verificationUri: string; expiresAt: string; intervalSec: number }
 export type DevicePollResponse =
@@ -260,6 +310,10 @@ export const api = {
   cancelRun: (runId: string) => request<CancelRunResponse>("POST", `/api/sync/runs/${enc(runId)}/cancel`),
   sync: (connectionId?: string) => request<SyncOverview>("GET", connectionId ? `/api/sync?connectionId=${enc(connectionId)}` : "/api/sync"),
   coverage: (id: string) => request<CoverageReport>("GET", `/api/connections/${enc(id)}/coverage`),
+  getOptIns: (connectionId: string) => request<OptInsResponse>("GET", `/api/connections/${enc(connectionId)}/opt-ins`),
+  /** Enabling also requests a sync of the connection (server side). */
+  setOptIn: (connectionId: string, capability: string, enabled: boolean) =>
+    request<OptInView>("PUT", `/api/connections/${enc(connectionId)}/opt-ins/${enc(capability)}`, { enabled }),
   aliases: () => request<AliasesResponse>("GET", "/api/identity/aliases"),
   confirmAlias: (id: string) => request<IdentityMutationResponse>("POST", `/api/identity/aliases/${enc(id)}/confirm`),
   rejectAlias: (id: string) => request<IdentityMutationResponse>("POST", `/api/identity/aliases/${enc(id)}/reject`),
@@ -301,6 +355,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   state_mismatch: "The sign-in response did not match this browser session. Start again.",
   invalid_state: "The sign-in response did not match this browser session. Start again.",
   oauth_failed: "Signing in with the code host failed. Try again.",
+  missing_field: "A required field is missing or invalid. Check every field of this method and try again.",
+  not_opt_in: "This data has no opt-in setting on this connection. Reload the page.",
   // Sync.
   run_not_found: "That sync run no longer exists.",
   connection_not_found: "That connection no longer exists.",

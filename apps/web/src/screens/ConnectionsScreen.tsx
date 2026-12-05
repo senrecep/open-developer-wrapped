@@ -114,6 +114,7 @@ function Connections({ me }: { me: Me }) {
             onSyncNow={() => void syncNow(c)}
             onCancel={() => void cancel(c)}
             onDisconnect={() => setDisconnecting(c)}
+            onChanged={reload}
           />
         ))}
       </section>
