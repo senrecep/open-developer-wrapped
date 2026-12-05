@@ -116,6 +116,51 @@ describe('reattribute', () => {
     expect(sql(h, 'SELECT id, finished_at, outcome FROM sync_run ORDER BY id')).toEqual(runs);
   });
 
+  it('promotes a row whose only date is the provider date of unknown kind, never as a committer date', async () => {
+    // Bitbucket-shaped commits: no author or committer date, one provider date of unknown kind.
+    const undated = (c: CommitDTO): CommitDTO =>
+      ({
+        ...c,
+        authorDate: { status: 'unavailable', reason: 'provider_does_not_support' },
+        committerDate: { status: 'unavailable', reason: 'provider_does_not_support' },
+        providerDateKind: 'unknown',
+      }) as CommitDTO;
+    const x = createHarness({
+      repos: [repo(1)],
+      graphs: new Map([
+        [
+          'r1',
+          {
+            branches: [{ name: 'main', tipSha: sha(2) }],
+            commits: [undated(commit(1, [], 'ext-k1')), undated(by(2, [1], 'someone-2', 'late@example.test'))],
+          },
+        ],
+      ]),
+      stats: new Map([1, 2].map((n) => [sha(n), [10 * n, n, 1] as [number, number, number]])),
+    });
+    h = x;
+    x.addConnection('k1');
+    await sync(x);
+    expect(observed(x)).toEqual([sha(1)]);
+    expect(sql(x, 'SELECT provider_date_kind, committer_date FROM repo_seen_sha WHERE sha = ?', sha(2))).toEqual([
+      { provider_date_kind: 'unknown', committer_date: null },
+    ]);
+    x.handle.sqlite
+      .prepare(
+        `INSERT INTO identity_alias (id, developer_id, kind, email_norm, status, source, confirmed_at)
+         VALUES ('alias-late', 'dev-1', 'email', 'late@example.test', 'confirmed', 'manual', '2026-06-01T00:00:00.000Z')`,
+      )
+      .run();
+    expect(x.engine.reattribute()).toMatchObject({ promoted: 1 });
+    expect(attributed(x)).toEqual([sha(1), sha(2)]);
+    const [row] = sql(
+      x,
+      'SELECT o.provider_date_kind, o.committer_date_status, o.author_date_status, o.provider_date = s.provider_date AS same FROM commit_observation o JOIN repo_seen_sha s ON s.repository_id = o.repository_id AND s.sha = o.sha WHERE o.sha = ?',
+      sha(2),
+    );
+    expect(row).toEqual({ provider_date_kind: 'unknown', committer_date_status: 'unavailable', author_date_status: 'unavailable', same: 1 });
+  });
+
   it('(iii) rejected → confirmed promotes the stored row', async () => {
     h = setup();
     await sync(h);

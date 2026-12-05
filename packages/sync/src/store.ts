@@ -163,16 +163,25 @@ export interface IssueInput {
   detail?: IssueDetail;
 }
 
-/** Records (or refreshes) an open SyncIssue; one row per (connection, repository, stream, code). */
+/** The per-owner key of a connection-level issue (`detail.owner`, '' when absent); mirrors `sync_issue_conn_uq`. */
+const OWNER_KEY = `coalesce(json_extract(detail_json, '$.owner'), '')`;
+
+/**
+ * Records (or refreshes) an open SyncIssue; one row per (connection, repository, stream, code), and for a
+ * connection-level issue (repository null) also per `detail.owner` (e.g. one `workspace_scope` issue per owner).
+ */
 export function recordIssue(store: Store, i: IssueInput, now: string): void {
   const detail = JSON.stringify(i.detail ?? {});
+  const owner = i.detail?.['owner'];
   const existing =
     i.repositoryId === null
       ? store.get<{ id: string }>(
-          'SELECT id FROM sync_issue WHERE connection_id = ? AND repository_id IS NULL AND stream = ? AND code = ?',
+          `SELECT id FROM sync_issue WHERE connection_id = ? AND repository_id IS NULL AND stream = ? AND code = ?
+             AND ${OWNER_KEY} = ?`,
           i.connectionId,
           i.stream,
           i.code,
+          typeof owner === 'string' ? owner : '',
         )
       : store.get<{ id: string }>(
           'SELECT id FROM sync_issue WHERE connection_id = ? AND repository_id = ? AND stream = ? AND code = ?',
@@ -206,7 +215,10 @@ export function recordIssue(store: Store, i: IssueInput, now: string): void {
   );
 }
 
-/** Marks open issues resolved; `codes` empty means every code of the stream. */
+/**
+ * Marks open issues resolved; `codes` empty means every code of the stream. `exceptOwners` keeps the issues whose
+ * `detail.owner` is listed open (per-owner issues such as `workspace_scope`).
+ */
 export function resolveIssues(
   store: Store,
   q: {
@@ -214,6 +226,7 @@ export function resolveIssues(
     repositoryId: string | null;
     stream: string;
     codes?: readonly string[];
+    exceptOwners?: readonly string[];
   },
   now: string,
 ): void {
@@ -225,6 +238,10 @@ export function resolveIssues(
   if (q.codes !== undefined && q.codes.length > 0) {
     codeClause = ` AND code IN (${q.codes.map(() => '?').join(',')})`;
     params.push(...q.codes);
+  }
+  if (q.exceptOwners !== undefined && q.exceptOwners.length > 0) {
+    codeClause += ` AND ${OWNER_KEY} NOT IN (${q.exceptOwners.map(() => '?').join(',')})`;
+    params.push(...q.exceptOwners);
   }
   store.run(
     `UPDATE sync_issue SET resolved_at = ? WHERE connection_id = ? AND ${repoClause} AND stream = ?${codeClause} AND resolved_at IS NULL`,

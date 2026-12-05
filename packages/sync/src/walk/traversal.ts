@@ -1,6 +1,7 @@
 // Frontier traversal of one branch walk (§12.4). Pure: it reads stored rows through `RowSource` and never writes.
 //
-// - A row is old when committer_date < rangeStart − 30 d (a missing committer date is not old).
+// - A row is old when its walk date < rangeStart − 30 d: the committer date, else the provider date (Bitbucket);
+//   a row with neither is not old.
 // - old_run is 0 at the walk tip and at every non-old row, otherwise 1 + the minimum over the row's children on the
 //   traversal. Labels are corrected downwards until they reach a fixpoint (label-correcting search).
 // - A row is a boundary when it is old and old_run ≥ K; its parents are not followed.
@@ -12,6 +13,7 @@
 
 export interface WalkRow {
   parents: readonly string[];
+  /** The walk date: the committer date, else the provider date when the provider has no committer date. */
   committerDate: string | null;
   closed: boolean;
   oldRun: number | null;

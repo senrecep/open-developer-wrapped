@@ -294,6 +294,15 @@ export async function discoverContributed(ctx: HandlerContext): Promise<HandlerR
   return result;
 }
 
+/** Issue code (and `Page.partial.reason`) for owners a repository listing could not cover. */
+export const WORKSPACE_SCOPE = 'workspace_scope';
+
+/** The distinct non-empty owners of a 'workspace_scope' partial; [] for any other page. */
+function workspaceScopeOwners(partial: { reason: string; affected?: string[] } | undefined): string[] {
+  if (partial === undefined || partial.reason !== WORKSPACE_SCOPE || partial.affected === undefined) return [];
+  return [...new Set(partial.affected.filter((o) => o.length > 0))];
+}
+
 export async function discover(ctx: HandlerContext): Promise<HandlerResult> {
   const { store, conn, adapter, signal } = ctx;
   let result: HandlerResult = 'succeeded';
@@ -307,9 +316,22 @@ export async function discover(ctx: HandlerContext): Promise<HandlerResult> {
     ctx.now(),
     conn.id,
   );
+  // Owners a 'workspace_scope' partial named during this walk (contract 1.1.0 convention, see listRepositories).
+  const scopeAffected = new Set<string>();
   for await (const page of adapter.listRepositories({}, signal)) {
     for (const r of page.items) upsertRepository(ctx, r, 'membership');
-    if (page.partial !== undefined) {
+    const owners = workspaceScopeOwners(page.partial);
+    if (owners.length > 0) {
+      result = 'partial';
+      for (const owner of owners) {
+        scopeAffected.add(owner);
+        recordIssue(
+          store,
+          { connectionId: conn.id, repositoryId: null, runId: ctx.runId, stream: 'repositories', code: WORKSPACE_SCOPE, detail: { owner } },
+          ctx.now(),
+        );
+      }
+    } else if (page.partial !== undefined) {
       result = 'partial';
       recordIssue(
         store,
@@ -325,6 +347,12 @@ export async function discover(ctx: HandlerContext): Promise<HandlerResult> {
       );
     }
   }
+  // The listing walked to its end: every owner it no longer names as out of scope is covered again.
+  resolveIssues(
+    store,
+    { connectionId: conn.id, repositoryId: null, stream: 'repositories', codes: [WORKSPACE_SCOPE], exceptOwners: [...scopeAffected] },
+    ctx.now(),
+  );
   if ((await discoverContributed(ctx)) === 'partial') result = 'partial';
   const tz = developerTimeZone(store, conn.developerId);
   const today = toLocalDate(ctx.clockNow(), tz);

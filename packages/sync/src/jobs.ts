@@ -6,6 +6,7 @@ export const JOB_TYPES = [
   'coverage.check',
   'repo.commits',
   'commit.stats',
+  'commit.detail',
   'prs',
   'pr.details',
   'repo.languages',
@@ -15,20 +16,24 @@ export type JobType = (typeof JOB_TYPES)[number];
 
 const repoPayload = z.object({ repositoryId: z.string().min(1) }).strict();
 
+/** A batch of at most 100 full SHAs of one repository; the batch id is its first SHA (dedupe). */
+const shaBatchPayload = z
+  .object({
+    repositoryId: z.string().min(1),
+    batch: z.string().min(1),
+    shas: z
+      .array(z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/))
+      .min(1)
+      .max(100),
+  })
+  .strict();
+
 export const PAYLOAD_SCHEMAS = {
   'connection.discover': z.object({}).strict(),
   'coverage.check': z.object({}).strict(),
   'repo.commits': repoPayload,
-  'commit.stats': z
-    .object({
-      repositoryId: z.string().min(1),
-      batch: z.string().min(1),
-      shas: z
-        .array(z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/))
-        .min(1)
-        .max(100),
-    })
-    .strict(),
+  'commit.stats': shaBatchPayload,
+  'commit.detail': shaBatchPayload,
   prs: z.object({}).strict(),
   'pr.details': z.object({ pullRequestId: z.string().min(1) }).strict(),
   'repo.languages': repoPayload,
@@ -49,6 +54,7 @@ export const JOB_PRIORITY: Record<JobType, number> = {
   prs: 60,
   'pr.details': 70,
   'commit.stats': 80,
+  'commit.detail': 80,
   'repo.languages': 90,
   'connection.calendar': 90,
 };
@@ -67,6 +73,8 @@ export function dedupeKey(connectionId: string, spec: JobSpec): string {
       return `commits:${spec.payload.repositoryId}`;
     case 'commit.stats':
       return `stats:${spec.payload.repositoryId}:${spec.payload.batch}`;
+    case 'commit.detail':
+      return `detail:${spec.payload.repositoryId}:${spec.payload.batch}`;
     case 'prs':
       return `prs:${connectionId}`;
     case 'pr.details':

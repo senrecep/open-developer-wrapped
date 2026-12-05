@@ -8,9 +8,10 @@ import { discover } from './handlers/discover.js';
 import { connectionCalendar } from './handlers/calendar.js';
 import { repoLanguages } from './handlers/languages.js';
 import { pullRequestDetails, pullRequests } from './handlers/prs.js';
+import { commitDetail } from './handlers/detail.js';
 import { commitStats } from './handlers/stats.js';
 import { JOB_PRIORITY, dedupeKey, isJobType, parsePayload, type JobSpec, type JobType } from './jobs.js';
-import { reattribute } from './reattribute.js';
+import { reattribute, type AdapterMethods } from './reattribute.js';
 import { id, recordIssue, Store } from './store.js';
 import { addMs, iso } from './time.js';
 import {
@@ -44,6 +45,7 @@ const HANDLERS: Partial<Record<JobType, Handler>> = {
   'coverage.check': (ctx) => coverageCheck(ctx),
   'repo.commits': (ctx, payload) => repoCommits(ctx, payload as { repositoryId: string }),
   'commit.stats': (ctx, payload) => commitStats(ctx, payload as { repositoryId: string; batch: string; shas: string[] }),
+  'commit.detail': (ctx, payload) => commitDetail(ctx, payload as { repositoryId: string; batch: string; shas: string[] }),
   prs: (ctx) => pullRequests(ctx),
   'pr.details': (ctx, payload) => pullRequestDetails(ctx, payload as { pullRequestId: string }),
   'repo.languages': (ctx, payload) => repoLanguages(ctx, payload as { repositoryId: string }),
@@ -88,6 +90,8 @@ class Engine implements TestableSyncEngine {
   private stopped = false;
   private timer: AbortController | null = null;
   private waiters: Array<() => void> = [];
+  /** Optional adapter methods per connection, learnt whenever a handler builds the connection's adapter. */
+  private readonly adapterMethods = new Map<string, AdapterMethods>();
 
   constructor(private readonly deps: SyncEngineDeps) {
     this.store = new Store(deps.db.$client);
@@ -236,7 +240,12 @@ class Engine implements TestableSyncEngine {
   }
 
   reattribute(): ReattributeResult {
-    const result = reattribute(this.store, this.nowMs(), (connectionId, spec) => !this.enqueue(connectionId, null, spec).reused);
+    const result = reattribute(
+      this.store,
+      this.nowMs(),
+      (connectionId, spec) => !this.enqueue(connectionId, null, spec).reused,
+      (connectionId) => this.adapterMethods.get(connectionId),
+    );
     this.pump();
     return result;
   }
@@ -399,6 +408,10 @@ class Engine implements TestableSyncEngine {
       authMethodId: conn.authMethodId,
       externalAccountId: conn.externalAccountId,
       credentialScopeKey: conn.credentialScopeKey,
+    });
+    this.adapterMethods.set(conn.id, {
+      commitStats: adapter.getCommitStats !== undefined,
+      commitDetails: adapter.getCommitDetails !== undefined,
     });
     const ctx: HandlerContext = {
       store: this.store,

@@ -41,6 +41,8 @@ export {
   createGovernorStore,
   developersRepo,
   disconnectConnection,
+  getConnectionOptIns,
+  setConnectionOptIn,
   type AliasRow,
   type AliasStatus,
   type BucketKey,

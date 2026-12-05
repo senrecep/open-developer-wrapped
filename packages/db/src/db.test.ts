@@ -106,7 +106,7 @@ describe('migrations', () => {
     }
     expect(() => runMigrations(handle.db)).not.toThrow();
     const applied = handle.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number };
-    expect(applied.n).toBe(2);
+    expect(applied.n).toBe(4);
   });
 
   it('resolves the migrations folder next to the package', () => {

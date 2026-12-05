@@ -383,6 +383,11 @@ export const providerConnection = sqliteTable(
     scopesJson: text('scopes_json').default('[]').notNull(),
     /** Migration 0001: 1 when the credential can write (opt-in full-coverage mode); 0 otherwise. */
     writeCapable: integer('write_capable', { mode: 'boolean' }).default(false).notNull(),
+    /**
+     * Migration 0002: JSON `Record<capabilityKey, boolean>` of the per-connection opt-ins for capabilities whose
+     * resolved state carries `optIn` (e.g. per-commit line stats). Absent key = not enabled.
+     */
+    optInsJson: text('opt_ins_json').default('{}').notNull(),
   },
   (t) => [
     check('provider_connection_status_check', inList(t.status, CONNECTION_STATUSES)),
@@ -717,6 +722,12 @@ export const repoSeenSha = sqliteTable(
     authorEmailNorm: text('author_email_norm'),
     authorDate: text('author_date'),
     committerDate: text('committer_date'),
+    /**
+     * The provider's own date for the commit and its kind (Bitbucket's single `date` is kind 'unknown'). The walk
+     * falls back to it when no committer date is available; it is never reported as a committer date.
+     */
+    providerDate: text('provider_date'),
+    providerDateKind: text('provider_date_kind'),
     closed: integer('closed', { mode: 'boolean' }).default(false).notNull(),
     /** NULL until a completion transaction computes it. */
     oldRun: integer('old_run'),
@@ -1154,8 +1165,10 @@ export const syncIssue = sqliteTable(
     uniqueIndex('sync_issue_repo_uq')
       .on(t.connectionId, t.repositoryId, t.stream, t.code)
       .where(sql`${t.repositoryId} IS NOT NULL`),
+    // Migration 0002: connection-level issues are also keyed by `detail.owner`, so a listing that could not cover
+    // several owners (workspace_scope) keeps one open issue per owner; rows without an owner key exactly as before.
     uniqueIndex('sync_issue_conn_uq')
-      .on(t.connectionId, t.stream, t.code)
+      .on(t.connectionId, t.stream, t.code, sql`coalesce(json_extract(${t.detailJson}, '$.owner'), '')`)
       .where(sql`${t.repositoryId} IS NULL`),
     instantCheck('sync_issue_instants_check', [t.firstSeenAt, t.lastSeenAt, t.resolvedAt]),
   ],

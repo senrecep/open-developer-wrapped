@@ -8,6 +8,8 @@ import {
   ProviderFailure,
   type BranchDTO,
   type CommitDTO,
+  type CommitDetailDTO,
+  type CommitDetailEntryDTO,
   type CommitStatsDTO,
   type ContributionCalendarDTO,
   type ContributedRepositoryDTO,
@@ -118,6 +120,16 @@ export interface Script {
   contributedCalls?: string[];
   /** When set, records the name of every adapter method called, on any connection. */
   adapterCalls?: string[];
+  /** Pages served by listRepositories instead of the single `repos` page (e.g. a 'workspace_scope' partial). */
+  repoPages?: Array<Page<RepositoryDTO>>;
+  /** Records the SHAs of every getCommitStats batch. */
+  statsRequests?: string[][];
+  /** getCommitDetails exists only when set: SHA -> detail (a SHA without an entry is omitted from the answer). */
+  details?: Map<string, CommitDetailDTO>;
+  /** Records the SHAs of every getCommitDetails batch. */
+  detailRequests?: string[][];
+  /** getCommitDetails answers its page with this partial while set. */
+  detailPartial?: { reason: string; affected?: string[] };
 }
 
 export function adapterFor(script: Script, connectionId: string): ProviderAdapter {
@@ -139,6 +151,10 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
       };
     },
     listRepositories: async function* () {
+      if (script.repoPages !== undefined) {
+        yield* script.repoPages;
+        return;
+      }
       yield { items: script.repos };
     },
     listBranches: async function* (repoRef: RepoRef) {
@@ -284,6 +300,7 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
   if (stats !== undefined) {
     Object.assign(adapter, {
       getCommitStats: async function* (r: RepoRef, shas: string[], signal: AbortSignal): AsyncIterable<Page<CommitStatsDTO>> {
+        script.statsRequests?.push([...shas]);
         await script.beforeStats?.(shas, signal);
         const items: CommitStatsDTO[] = [];
         for (const s of shas) {
@@ -310,6 +327,20 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
           });
         }
         yield { items };
+      },
+    });
+  }
+  const commitDetails = script.details;
+  if (commitDetails !== undefined) {
+    Object.assign(adapter, {
+      getCommitDetails: async function* (_r: RepoRef, shas: string[]): AsyncIterable<Page<CommitDetailEntryDTO>> {
+        script.detailRequests?.push([...shas]);
+        const items: CommitDetailEntryDTO[] = [];
+        for (const s of shas) {
+          const detail = commitDetails.get(s);
+          if (detail !== undefined) items.push({ sha: s as CommitDetailEntryDTO['sha'], detail });
+        }
+        yield { items, ...(script.detailPartial !== undefined ? { partial: script.detailPartial } : {}) };
       },
     });
   }

@@ -306,6 +306,70 @@ export const connectionsRepo = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
+// per-connection capability opt-ins (migration 0002)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Longest accepted capability key in an opt-in (keys are short camelCase capability names). */
+const MAX_OPT_IN_KEY_LENGTH = 64;
+
+/** Parses `opt_ins_json`; anything that is not a JSON object of booleans degrades to the boolean entries (or `{}`). */
+function parseOptIns(json: string): Record<string, boolean> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return {};
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (typeof v === 'boolean') Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
+
+/**
+ * The connection's opt-in flags, keyed by capability (e.g. `{ commitStats: true }`). An unknown connection, or a
+ * capability never toggled, is simply absent: `{}`.
+ */
+export function getConnectionOptIns(db: DbExecutor, connectionId: ConnectionId): Record<string, boolean> {
+  const row = db
+    .select({ optInsJson: providerConnection.optInsJson })
+    .from(providerConnection)
+    .where(eq(providerConnection.id, connectionId))
+    .get();
+  return row ? parseOptIns(row.optInsJson) : {};
+}
+
+/**
+ * Sets one opt-in flag of a connection, keeping the others, and bumps `updated_at` to `now`. Returns false when the
+ * connection does not exist (nothing written). Throws RangeError for an empty or over-long capability key.
+ */
+export function setConnectionOptIn(
+  db: DbExecutor,
+  connectionId: ConnectionId,
+  capability: string,
+  enabled: boolean,
+  now: InstantUtc | string | Date,
+): boolean {
+  if (capability.length === 0 || capability.length > MAX_OPT_IN_KEY_LENGTH) throw new RangeError('invalid opt-in capability key');
+  const at = now instanceof Date ? now.toISOString() : now;
+  const row = db
+    .select({ optInsJson: providerConnection.optInsJson })
+    .from(providerConnection)
+    .where(eq(providerConnection.id, connectionId))
+    .get();
+  if (!row) return false;
+  const next = parseOptIns(row.optInsJson);
+  Object.defineProperty(next, capability, { value: enabled, enumerable: true, writable: true, configurable: true });
+  db.update(providerConnection)
+    .set({ optInsJson: JSON.stringify(next), updatedAt: at })
+    .where(eq(providerConnection.id, connectionId))
+    .run();
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // identity aliases
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -667,7 +731,8 @@ function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$i
   n += tx.delete(reviewComment).where(eq(reviewComment.connectionId, id)).run().changes;
   n += tx.delete(pullRequest).where(eq(pullRequest.connectionId, id)).run().changes;
 
-  // Commits.
+  // Commits. A canonical commit another connection still observes is first rebuilt from those observations alone.
+  rebuildSharedCanonicalCommits(tx, id);
   n += tx.delete(commitObservation).where(eq(commitObservation.connectionId, id)).run().changes;
   if (repoIds.length > 0) {
     n += tx.delete(repoSeenSha).where(inArray(repoSeenSha.repositoryId, repoIds)).run().changes;
@@ -742,6 +807,48 @@ function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$i
       .run().changes;
   }
   return n;
+}
+
+/**
+ * Rebuilds every canonical commit that the connection `id` observes and another connection also observes, from the
+ * other connections' observations only, as those would have written it on their own (§8: `writeObservation` inserts
+ * the activity instant and the sums an observation holds; a stats read copies its result). So nothing only the
+ * deleted connection supplied (line and file sums, an author date) stays on a shared row. When several observations
+ * survive, the one with the best activity instant (author, then committer, then the provider's date) and the earliest
+ * fetch is used; sums come from a surviving observation that holds them, and disagreeing sums set `stats_conflict`.
+ * Rebuilt rows are not deleted rows, so they are not counted in `deletedRows`.
+ */
+function rebuildSharedCanonicalCommits(tx: DbExecutor, id: string): void {
+  const survivors = sql`SELECT * FROM commit_observation s WHERE s.sha = canonical_commit.sha AND s.connection_id <> ${id}`;
+  const best = sql`(${survivors}
+      ORDER BY (s.author_date_status = 'available') DESC, (s.committer_date_status = 'available') DESC, s.fetched_at, s.id LIMIT 1)`;
+  const lines = sql`(${survivors}
+      ORDER BY (s.lines_status = 'available') DESC, (s.lines_status = 'unavailable') DESC, s.fetched_at, s.id LIMIT 1)`;
+  const files = sql`(${survivors}
+      ORDER BY (s.files_status = 'available') DESC, (s.files_status = 'unavailable') DESC, s.fetched_at, s.id LIMIT 1)`;
+  tx.run(sql`
+    UPDATE canonical_commit SET
+      is_merge = (SELECT MAX(json_array_length(s.parent_shas_json) > 1) FROM (${survivors}) s),
+      activity_at = (SELECT CASE WHEN b.author_date_status = 'available' AND b.author_date IS NOT NULL THEN b.author_date
+          WHEN b.committer_date_status = 'available' AND b.committer_date IS NOT NULL THEN b.committer_date
+          ELSE b.provider_date END FROM ${best} b),
+      activity_at_kind = (SELECT CASE WHEN b.author_date_status = 'available' AND b.author_date IS NOT NULL THEN 'author'
+          WHEN b.committer_date_status = 'available' AND b.committer_date IS NOT NULL THEN 'committer'
+          ELSE b.provider_date_kind END FROM ${best} b),
+      stats_lines_status = (SELECT CASE WHEN l.lines_status IN ('available', 'unavailable') THEN l.lines_status
+          ELSE 'not_collected' END FROM ${lines} l),
+      stats_lines_reason = (SELECT CASE WHEN l.lines_status = 'unavailable' THEN l.lines_reason ELSE NULL END FROM ${lines} l),
+      stats_additions = (SELECT CASE WHEN l.lines_status = 'available' THEN l.additions ELSE NULL END FROM ${lines} l),
+      stats_deletions = (SELECT CASE WHEN l.lines_status = 'available' THEN l.deletions ELSE NULL END FROM ${lines} l),
+      stats_files_status = (SELECT CASE WHEN f.files_status IN ('available', 'unavailable') THEN f.files_status
+          ELSE 'not_collected' END FROM ${files} f),
+      stats_files_reason = (SELECT CASE WHEN f.files_status = 'unavailable' THEN f.files_reason ELSE NULL END FROM ${files} f),
+      stats_changed_files = (SELECT CASE WHEN f.files_status = 'available' THEN f.changed_files ELSE NULL END FROM ${files} f),
+      stats_conflict = (SELECT COUNT(DISTINCT s.additions || ',' || s.deletions) > 1 FROM (${survivors}) s
+          WHERE s.lines_status = 'available')
+    WHERE sha IN (SELECT o.sha FROM commit_observation o WHERE o.connection_id = ${id})
+      AND EXISTS (SELECT 1 FROM commit_observation s WHERE s.sha = canonical_commit.sha AND s.connection_id <> ${id})
+  `);
 }
 
 /** Deletes canonical rows that no connection-owned row references any more. Returns the number of rows deleted. */

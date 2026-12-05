@@ -2,15 +2,31 @@
 // (§12.4 "PRs and reviews"). The prs job also walks pull requests opened by others that the viewer reviewed (review
 // contributions, §3.9), when the adapter lists them; for those only the viewer's own reviews and review comments are
 // kept, and no commit list is read. Titles follow the prTitle setting (§11.4); bodies are never requested.
+//
+// How pull requests are listed follows the connection's resolved `semantics.prListing`:
+// - 'viewer_authored': one connection-wide walk of the viewer's pull requests (plus the reviewed walk above);
+// - 'per_repo': one walk per tracked repository over every state, newest-updated first. Only pull requests the viewer
+//   opened (read in full) or took part in (read like reviewed ones) are stored; everyone else's are dropped unread.
+// A merge instant the listing cannot say ('not_collected') is read in pr.details through `getPullRequestMergeInfo`,
+// and an available merge instant is never replaced by a later listing that does not carry one.
 import { createHash } from 'node:crypto';
-import { normalizeEmail, toSensitiveText, type Availability, type InstantUtc } from '@odw/domain';
+import {
+  normalizeEmail,
+  toSensitiveText,
+  type Availability,
+  type CapabilitySemantics,
+  type InstantUtc,
+  type PullRequestState,
+} from '@odw/domain';
 import {
   isProviderFailure,
   isRetryableProviderError,
   type Cursor,
   type PullRequestDTO,
+  type PullRequestMergeInfoDTO,
   type PullRequestQuery,
   type PullRequestRef,
+  type RepoRef,
   type ReviewCommentDTO,
   type ReviewDTO,
 } from '@odw/provider-sdk';
@@ -33,6 +49,30 @@ const STREAM = 'prs';
 /** Checkpoint and source stream of pull requests found through the viewer's review contributions. */
 const REVIEWED_STREAM = 'reviewed_prs';
 
+/** Every pull request state; per-repo listings ask for all of them explicitly (some providers default to open only). */
+const PR_STATES: Record<PullRequestState, true> = { open: true, merged: true, closed: true };
+const ALL_PR_STATES = Object.keys(PR_STATES) as PullRequestState[];
+
+/**
+ * SQL condition, inside an upsert's DO UPDATE, that keeps the stored merge instant of table alias `t`: the stored row
+ * has an available merge date and the incoming one is not available (a listing that cannot say it). An available
+ * null (an open pull request) is not kept, so a pull request that merges later can still get its date.
+ */
+const keepStoredMerge = (t: string): string =>
+  `excluded.merged_at_status <> 'available' AND ${t}.merged_at_status = 'available' AND ${t}.merged_at IS NOT NULL`;
+const mergeColumn = (t: string, col: string): string =>
+  `${col} = CASE WHEN ${keepStoredMerge(t)} THEN ${t}.${col} ELSE excluded.${col} END`;
+
+/**
+ * A commit count pr.details derived from a complete commit list (a provider whose listing has no count, such as
+ * Bitbucket) survives a later listing that carries none; a listing that does carry a count always wins.
+ */
+const COUNT_FROM_KEY = 'commitCountFrom';
+const COUNT_FROM_COMMITS = 'commits';
+const countColumn = (col: string): string =>
+  `${col} = CASE WHEN excluded.commit_count_status <> 'available' AND pull_request.commit_count_status = 'available'
+     THEN pull_request.${col} ELSE excluded.${col} END`;
+
 function statusOf(a: Availability<unknown>): [string, string | null] {
   if (a.status === 'unavailable') return ['unavailable', a.reason];
   if (a.status === 'not_collected') return ['not_collected', a.reason ?? null];
@@ -49,7 +89,9 @@ function hashKey(parts: readonly unknown[]): string {
 
 /**
  * Upserts a pull request row. `stream` is the walk that found it; a row the viewer's own walk ('prs') stored keeps that
- * source when the reviewed walk sees it again, so pr.details keeps reading it in full.
+ * source when the reviewed walk sees it again, so pr.details keeps reading it in full. A stored available merge
+ * instant (and its method) survives an incoming listing that does not carry one, on both the row and the canonical
+ * pull request.
  */
 function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRequestDTO, stream: string = STREAM): string {
   const { store, conn } = ctx;
@@ -59,8 +101,8 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
     `INSERT INTO canonical_pull_request (id, provider, instance_base_url, external_repository_id, number, state, created_at,
        merged_at_status, merged_at_reason, merged_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (provider, instance_base_url, external_repository_id, number) DO UPDATE SET state = excluded.state,
-       created_at = excluded.created_at, merged_at_status = excluded.merged_at_status,
-       merged_at_reason = excluded.merged_at_reason, merged_at = excluded.merged_at`,
+       created_at = excluded.created_at, ${mergeColumn('canonical_pull_request', 'merged_at_status')},
+       ${mergeColumn('canonical_pull_request', 'merged_at_reason')}, ${mergeColumn('canonical_pull_request', 'merged_at')}`,
     id(ctx.nowMs()),
     conn.provider,
     conn.instanceBaseUrl,
@@ -100,10 +142,11 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
        state = excluded.state, original_state = excluded.original_state, draft_status = excluded.draft_status,
        draft_reason = excluded.draft_reason, draft = excluded.draft, created_at = excluded.created_at,
        updated_at = excluded.updated_at, closed_at_status = excluded.closed_at_status, closed_at_reason = excluded.closed_at_reason,
-       closed_at = excluded.closed_at, commit_count_status = excluded.commit_count_status,
-       commit_count_reason = excluded.commit_count_reason, commit_count = excluded.commit_count,
-       merged_at_status = excluded.merged_at_status, merged_at_reason = excluded.merged_at_reason,
-       merged_at = excluded.merged_at, merged_at_method = excluded.merged_at_method, title_mode = excluded.title_mode,
+       closed_at = excluded.closed_at, ${countColumn('commit_count_status')}, ${countColumn('commit_count_reason')},
+       ${countColumn('commit_count')},
+       ${mergeColumn('pull_request', 'merged_at_status')}, ${mergeColumn('pull_request', 'merged_at_reason')},
+       ${mergeColumn('pull_request', 'merged_at')}, ${mergeColumn('pull_request', 'merged_at_method')},
+       title_mode = excluded.title_mode,
        title_text = excluded.title_text, lines_status = excluded.lines_status, lines_reason = excluded.lines_reason,
        additions = excluded.additions, deletions = excluded.deletions, files_status = excluded.files_status,
        files_reason = excluded.files_reason, changed_files = excluded.changed_files,
@@ -157,11 +200,28 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
   ).id;
 }
 
+/** The connection's stored `semantics.prListing`; 'viewer_authored' when capabilities are missing or malformed. */
+function prListing(ctx: HandlerContext): CapabilitySemantics['prListing'] {
+  const row = ctx.store.get<{ capabilities_json: string | null }>(
+    'SELECT capabilities_json FROM provider_connection WHERE id = ?',
+    ctx.conn.id,
+  );
+  if (row?.capabilities_json == null) return 'viewer_authored';
+  try {
+    const caps = JSON.parse(row.capabilities_json) as { semantics?: { prListing?: unknown } } | null;
+    return caps?.semantics?.prListing === 'per_repo' ? 'per_repo' : 'viewer_authored';
+  } catch {
+    return 'viewer_authored';
+  }
+}
+
 /**
- * prs: the initial walk reads newest-created first down to rangeStart; later walks read newest-updated first down to
- * the high watermark minus the overlap. A page's rows and the resume cursor commit in one transaction.
+ * prs: with 'per_repo' listing semantics, one walk per tracked repository (`perRepoPullRequests`). Otherwise the
+ * viewer's walk: the initial walk reads newest-created first down to rangeStart; later walks read newest-updated first
+ * down to the high watermark minus the overlap. A page's rows and the resume cursor commit in one transaction.
  */
 export async function pullRequests(ctx: HandlerContext): Promise<HandlerResult> {
+  if (prListing(ctx) === 'per_repo') return perRepoPullRequests(ctx);
   const { store, conn, adapter } = ctx;
   const key = { connectionId: conn.id, repositoryId: null, stream: STREAM };
   const cp = getCheckpoint(store, conn.id, null, STREAM);
@@ -239,6 +299,129 @@ export async function pullRequests(ctx: HandlerContext): Promise<HandlerResult> 
   );
   const reviewed = await reviewedPullRequests(ctx);
   return result === 'partial' || reviewed === 'partial' ? 'partial' : 'succeeded';
+}
+
+interface TrackedRepoRow {
+  id: string;
+  ext: string;
+  full_name: string;
+  default_branch: string | null;
+}
+
+/**
+ * Per-repo listing (semantics.prListing 'per_repo'): every accessible, non-excluded repository of the connection, in
+ * id order, each with its own checkpoint. The job is partial when any repository's listing was.
+ */
+async function perRepoPullRequests(ctx: HandlerContext): Promise<HandlerResult> {
+  const repos = ctx.store.all<TrackedRepoRow>(
+    `SELECT id, external_repository_id AS ext, full_name, default_branch FROM repository
+     WHERE connection_id = ? AND access_state = 'accessible' AND excluded_by_user = 0 ORDER BY id`,
+    ctx.conn.id,
+  );
+  let result: HandlerResult = 'succeeded';
+  for (const repo of repos) {
+    if ((await repoPullRequests(ctx, repo)) === 'partial') result = 'partial';
+  }
+  return result;
+}
+
+/** How a listed pull request relates to the viewer: opened it, took part in it, or neither (not stored). */
+function viewerRole(ctx: HandlerContext, pr: PullRequestDTO): 'authored' | 'participated' | null {
+  const me = ctx.conn.externalAccountId;
+  // Strict: on a shared repository an author without a provider id could be anyone.
+  if (pr.author.externalUserId !== undefined && pr.author.externalUserId === me) return 'authored';
+  if (pr.participants?.some((p) => p.user.externalUserId !== undefined && p.user.externalUserId === me)) return 'participated';
+  return null;
+}
+
+/**
+ * One repository's pull requests, newest-updated first, from the checkpoint's high watermark minus the overlap (the
+ * range start on the first walk), every state asked for explicitly. Paging stops at the first item updated before that
+ * bound. The viewer's own pull requests are stored and read in full by pr.details; those the viewer took part in are
+ * stored under the reviewed stream, so pr.details keeps only the viewer's own reviews and comments on them; all others
+ * are dropped. Every page commits its rows and the resume cursor together; the watermark moves only when the
+ * repository's listing completes without a partial page. A repository answering NotFound or Forbidden records an
+ * `access_lost` issue and the walk goes on with the next one.
+ */
+async function repoPullRequests(ctx: HandlerContext, repo: TrackedRepoRow): Promise<HandlerResult> {
+  const { store, conn, adapter } = ctx;
+  const key = { connectionId: conn.id, repositoryId: repo.id, stream: STREAM };
+  const cp = getCheckpoint(store, conn.id, repo.id, STREAM);
+  const rangeStart: InstantUtc = (cp?.rangeStart as InstantUtc | undefined) ?? initialRangeStart(ctx.clockNow(), developerTimeZone(store, conn.developerId));
+  const watermark = cp?.highWatermark ?? null;
+  const since: InstantUtc = watermark !== null ? addMs(watermark, -PR_OVERLAP_MS) : rangeStart;
+  const queryHash = hashKey([STREAM, 'per_repo', since]);
+  const resume = cp !== undefined && cp.status === 'in_progress' && cp.queryHash === queryHash ? cp.cursor : null;
+  const ref: RepoRef = {
+    externalRepositoryId: repo.ext,
+    fullName: repo.full_name,
+    ...(repo.default_branch ? { defaultBranch: repo.default_branch } : {}),
+  };
+  const q: PullRequestQuery = {
+    scope: { repo: ref },
+    states: [...ALL_PR_STATES],
+    order: 'updated_desc',
+    updatedSince: since,
+    ...(resume !== null ? { cursor: resume as Cursor } : {}),
+  };
+  upsertCheckpoint(store, key, { queryHash, rangeStart, status: 'in_progress', ...(resume === null ? { cursor: null } : {}) }, ctx.now());
+  // Newest update stamp listed in the window (anyone's pull request), so a busy repository's next walk starts recent.
+  let maxSeen = cp?.maxObservedDate ?? null;
+  let partial = false;
+  const details: string[] = [];
+  try {
+    for await (const page of adapter.listPullRequests(q, ctx.signal)) {
+      const reachedBound = store.tx(() => {
+        let older = false;
+        for (const pr of page.items) {
+          const stamp = pr.updatedAt ?? pr.createdAt;
+          if (stamp < since) {
+            older = true;
+            continue;
+          }
+          // A conforming adapter lists only the queried repository; anything else is not this repository's row.
+          if (pr.repo.externalRepositoryId !== repo.ext) continue;
+          if (maxSeen === null || stamp > maxSeen) maxSeen = stamp;
+          const role = viewerRole(ctx, pr);
+          if (role === null) continue;
+          details.push(upsertPullRequest(ctx, repo.id, pr, role === 'authored' ? STREAM : REVIEWED_STREAM));
+        }
+        upsertCheckpoint(
+          store,
+          key,
+          { cursor: older ? null : (page.next ?? null), ...(maxSeen !== null ? { maxObservedDate: maxSeen } : {}) },
+          ctx.now(),
+        );
+        return older;
+      });
+      if (page.partial !== undefined) {
+        partial = true;
+        recordIssue(store, { ...key, runId: ctx.runId, code: 'partial_listing', detail: { reason: page.partial.reason } }, ctx.now());
+      }
+      for (const prId of details.splice(0)) ctx.enqueue({ type: 'pr.details', payload: { pullRequestId: prId } });
+      if (reachedBound) break;
+    }
+  } catch (e) {
+    if (!isProviderFailure(e) || (e.error.kind !== 'NotFound' && e.error.kind !== 'Forbidden')) throw e;
+    // The repository is gone or no longer readable: this walk records it and moves on; the watermark stays put.
+    recordIssue(store, { ...key, runId: ctx.runId, code: 'access_lost', detail: { kind: e.error.kind } }, ctx.now());
+    upsertCheckpoint(store, key, { cursor: null, status: 'failed' }, ctx.now());
+    return 'partial';
+  }
+  resolveIssues(store, { ...key, codes: partial ? ['access_lost'] : ['access_lost', 'partial_listing'] }, ctx.now());
+  upsertCheckpoint(
+    store,
+    key,
+    {
+      cursor: null,
+      status: partial ? 'partial' : 'idle',
+      lastCompletedAt: ctx.now(),
+      // A partial listing keeps the previous watermark (or none), so the next walk reads the same range again.
+      ...(partial ? {} : { highWatermark: maxSeen ?? ctx.now() }),
+    },
+    ctx.now(),
+  );
+  return partial ? 'partial' : 'succeeded';
 }
 
 /** Resume state of the reviewed walk: the range end it started with and the provider cursor. */
@@ -355,9 +538,42 @@ interface PrRow {
   stream: string | null;
   external_id: string;
   canonical_pull_request_id: string;
+  state: PullRequestState;
+  merged_at_status: string;
+  merged_at: string | null;
   repo_ext: string;
   full_name: string;
   default_branch: string | null;
+}
+
+/**
+ * Writes a merge instant read through `getPullRequestMergeInfo` onto the pull request row and its canonical pull
+ * request. What the provider answers is stored as is (an unavailable answer stays unavailable, never filled in from
+ * another date), except that an available merge date already stored is not replaced by a non-available answer.
+ */
+function storeMergeInfo(ctx: HandlerContext, pr: PrRow, info: PullRequestMergeInfoDTO): void {
+  const [status, reason] = statusOf(info.mergedAt);
+  const mergedAt = value(info.mergedAt);
+  const method = mergedAt !== null ? (info.mergedAtMethod ?? null) : null;
+  const keep = `? <> 'available' AND merged_at_status = 'available' AND merged_at IS NOT NULL`;
+  ctx.store.run(
+    `UPDATE pull_request SET merged_at_status = ?, merged_at_reason = ?, merged_at = ?, merged_at_method = ?
+     WHERE id = ? AND NOT (${keep})`,
+    status,
+    reason,
+    mergedAt,
+    method,
+    pr.id,
+    status,
+  );
+  ctx.store.run(
+    `UPDATE canonical_pull_request SET merged_at_status = ?, merged_at_reason = ?, merged_at = ? WHERE id = ? AND NOT (${keep})`,
+    status,
+    reason,
+    mergedAt,
+    pr.canonical_pull_request_id,
+    status,
+  );
 }
 
 function reviewKey(r: ReviewDTO): { key: string; kind: 'native' | 'derived' } {
@@ -467,12 +683,16 @@ async function collect<T>(
   return { items, partial };
 }
 
-/** pr.details: replaces a pull request's commit list, reviews and review comments with what the provider lists now. */
+/**
+ * pr.details: replaces a pull request's commit list, reviews and review comments with what the provider lists now, and
+ * reads the merge instant of a merged pull request that has none yet when the adapter can.
+ */
 export async function pullRequestDetails(ctx: HandlerContext, payload: { pullRequestId: string }): Promise<HandlerResult> {
   const { store, conn, adapter, signal } = ctx;
   const pr = store.get<PrRow>(
     `SELECT p.id, p.number, json_extract(p.source_json, '$.stream') AS stream, p.external_id, p.canonical_pull_request_id,
-       r.external_repository_id AS repo_ext, r.full_name, r.default_branch FROM pull_request p JOIN repository r ON r.id = p.repository_id
+       p.state, p.merged_at_status, p.merged_at, r.external_repository_id AS repo_ext, r.full_name, r.default_branch
+     FROM pull_request p JOIN repository r ON r.id = p.repository_id
      WHERE p.id = ? AND p.connection_id = ? AND r.access_state = 'accessible' AND r.excluded_by_user = 0`,
     payload.pullRequestId,
     conn.id,
@@ -497,16 +717,34 @@ export async function pullRequestDetails(ctx: HandlerContext, payload: { pullReq
     adapter.listPullRequestCommits && !reviewedOnly ? await collect(adapter.listPullRequestCommits(ref, {}, signal)) : null;
   const reviews = adapter.listReviews ? await collect(adapter.listReviews(ref, signal)) : null;
   const comments = adapter.listReviewComments ? await collect(adapter.listReviewComments(ref, signal)) : null;
+  // A merged pull request whose listing could not say when it merged: one read for its merge instant. Only pull
+  // requests sync kept get here, so this never fans out over a shared repository's other pull requests.
+  const lacksMergeDate = pr.state === 'merged' && !(pr.merged_at_status === 'available' && pr.merged_at !== null);
+  const mergeInfo =
+    adapter.getPullRequestMergeInfo !== undefined && lacksMergeDate ? await adapter.getPullRequestMergeInfo(ref, signal) : null;
   if (reviewedOnly) {
     if (reviews !== null) reviews.items = reviews.items.filter((r) => mine(r.reviewer));
     if (comments !== null) comments.items = comments.items.filter((c) => mine(c.author));
   }
   store.tx(() => {
+    if (mergeInfo !== null) storeMergeInfo(ctx, pr, mergeInfo);
     if (shas !== null) {
       if (shas.partial !== null) partials.push(`commits:${shas.partial}`);
       else store.run('DELETE FROM pr_commit WHERE pull_request_id = ?', pr.id);
-      for (const s of new Set(shas.items)) {
+      const listed = new Set(shas.items);
+      for (const s of listed) {
         store.run('INSERT INTO pr_commit (pull_request_id, sha) VALUES (?, ?) ON CONFLICT DO NOTHING', pr.id, s);
+      }
+      // A listing without a commit count (Bitbucket) gets it from the complete commit list, refreshed on every later
+      // pr.details; a count the listing supplied is never replaced, and a partial list is not a count.
+      if (shas.partial === null) {
+        store.run(
+          `UPDATE pull_request SET commit_count_status = 'available', commit_count_reason = NULL, commit_count = ?,
+             source_json = json_set(source_json, '$.${COUNT_FROM_KEY}', '${COUNT_FROM_COMMITS}')
+           WHERE id = ? AND (commit_count_status <> 'available' OR json_extract(source_json, '$.${COUNT_FROM_KEY}') = '${COUNT_FROM_COMMITS}')`,
+          listed.size,
+          pr.id,
+        );
       }
     }
     if (reviews !== null) {

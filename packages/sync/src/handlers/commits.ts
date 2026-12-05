@@ -16,7 +16,8 @@ import { Frontier, type RowSource, type TraversalOptions, type WalkRow } from '.
 import { developerTimeZone, primarySource, upsertCoverageItem } from '../store.js';
 import { recomputeAttributionAll } from './attribution.js';
 import type { HandlerContext, HandlerResult } from './context.js';
-import { shasMissingStats, statsBatches } from './stats.js';
+import { detailBatches, shasMissingDetail } from './detail.js';
+import { shasMissingStats, statsBatches, statsGate } from './stats.js';
 
 export const DEFAULT_BOUNDARY_K = 100;
 
@@ -37,18 +38,20 @@ class DbRows implements RowSource {
     const r = this.store.get<{
       parents_json: string;
       committer_date: string | null;
+      provider_date: string | null;
       closed: number;
       old_run: number | null;
       is_boundary: number;
     }>(
-      'SELECT parents_json, committer_date, closed, old_run, is_boundary FROM repo_seen_sha WHERE repository_id = ? AND sha = ?',
+      'SELECT parents_json, committer_date, provider_date, closed, old_run, is_boundary FROM repo_seen_sha WHERE repository_id = ? AND sha = ?',
       this.repoId,
       sha,
     );
     if (r === undefined) return undefined;
     return {
       parents: JSON.parse(r.parents_json) as string[],
-      committerDate: r.committer_date,
+      // The walk date: the committer date, else the provider's own date (Bitbucket has no committer date).
+      committerDate: r.committer_date ?? r.provider_date,
       closed: r.closed === 1,
       oldRun: r.old_run,
       isBoundary: r.is_boundary === 1,
@@ -97,8 +100,9 @@ function authorEmail(c: CommitDTO): string | null {
 function storePage(ctx: HandlerContext, repoId: string, page: CommitDTO[]): void {
   for (const c of page) {
     ctx.store.run(
-      `INSERT INTO repo_seen_sha (repository_id, sha, parents_json, author_user_id, author_email_norm, author_date, committer_date, seen_run_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO repo_seen_sha (repository_id, sha, parents_json, author_user_id, author_email_norm, author_date, committer_date,
+                                  provider_date, provider_date_kind, seen_run_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (repository_id, sha) DO UPDATE SET seen_run_id = excluded.seen_run_id`,
       repoId,
       c.sha,
@@ -107,6 +111,8 @@ function storePage(ctx: HandlerContext, repoId: string, page: CommitDTO[]): void
       authorEmail(c),
       avail(c.authorDate),
       avail(c.committerDate),
+      c.providerDate,
+      c.providerDateKind,
       ctx.runId,
     );
   }
@@ -689,9 +695,16 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
       );
     }
     recomputeAttributionAll(store, conn.developerId, ctx.now());
-    if (ctx.adapter.getCommitStats !== undefined && conn.developerId !== null) {
-      for (const b of statsBatches(shasMissingStats(store, conn.id, conn.developerId, repo.id))) {
+    const gate = statsGate(store, conn, ctx.adapter);
+    if (gate.enabled && conn.developerId !== null) {
+      for (const b of statsBatches(shasMissingStats(store, conn.id, conn.developerId, repo.id, gate.optIn))) {
         ctx.enqueue({ type: 'commit.stats', payload: { repositoryId: repo.id, batch: b.batch, shas: b.shas } });
+      }
+    }
+    // Promoted observations of this repository still lacking their detail (independent of the stats gate).
+    if (ctx.adapter.getCommitDetails !== undefined) {
+      for (const b of detailBatches(shasMissingDetail(store, conn.id, repo.id))) {
+        ctx.enqueue({ type: 'commit.detail', payload: { repositoryId: repo.id, batch: b.batch, shas: b.shas } });
       }
     }
     upsertCheckpoint(
