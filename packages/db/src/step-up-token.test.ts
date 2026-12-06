@@ -41,10 +41,49 @@ function database(): DatabaseHandle {
   return h;
 }
 
-function second(): DatabaseHandle {
-  const h = openDatabase(join(dir, 'odw.db'));
+function second(busyTimeoutMs?: number): DatabaseHandle {
+  const h = openDatabase(join(dir, 'odw.db'), busyTimeoutMs === undefined ? {} : { busyTimeoutMs });
   open.push(h);
   return h;
+}
+
+type Sqlite = DatabaseHandle['sqlite'];
+type Statement = ReturnType<Sqlite['prepare']>;
+const EXECUTING = new Set<PropertyKey>(['get', 'run', 'all', 'iterate']);
+
+/**
+ * `handle`'s connection, wrapped so that `between` runs after every statement executed through it (prepared statement
+ * or `exec`). A test uses it to place a competing operation, on another connection, at each point between the
+ * statements of the function under test: the interleaving two processes could produce.
+ */
+function interleaved(handle: DatabaseHandle, between: () => void): Pick<DatabaseHandle, 'sqlite'> {
+  const statement = (st: Statement): Statement => {
+    const proxy: Statement = new Proxy(st, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          const result: unknown = Reflect.apply(value, target, args);
+          if (EXECUTING.has(key)) between();
+          return result === target ? proxy : result;
+        };
+      },
+    });
+    return proxy;
+  };
+  const sqlite: Sqlite = new Proxy(handle.sqlite, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      if (key === 'prepare') return (source: string) => statement(target.prepare(source));
+      return (...args: unknown[]) => {
+        const result: unknown = Reflect.apply(value, target, args);
+        if (key === 'exec') between();
+        return result === target ? sqlite : result;
+      };
+    },
+  });
+  return { sqlite };
 }
 
 const row = (c: string, sessionId = 's1', expiresAt = NOW + 300_000) => ({ tokenHash: hash(c), sessionId, purpose: 'passkey-register', data: `data-${c}`, expiresAt });
@@ -83,13 +122,37 @@ describe('migration 0007_acc_step_up_token', () => {
 });
 
 describe('step-up token helpers', () => {
-  it('takeStepUpToken returns the row once and deletes it, on whichever connection asks first', () => {
+  it('takeStepUpToken returns the row once and deletes it, on whichever connection asks first (one after the other)', () => {
     const h = database();
     const other = second();
     insertStepUpToken(h, row('a'), NOW, 32);
     expect(takeStepUpToken(other, hash('a'))).toEqual({ sessionId: 's1', purpose: 'passkey-register', data: 'data-a', expiresAt: NOW + 300_000 });
     expect(takeStepUpToken(h, hash('a'))).toBeNull();
     expect(takeStepUpToken(other, hash('a'))).toBeNull();
+  });
+
+  it('takeStepUpToken is atomic: a redemption on another connection between any two of its statements finds nothing', () => {
+    const h = database();
+    // Without a wait, the competing connection reports SQLITE_BUSY instead of blocking on a lock held by this thread.
+    const other = second(0);
+    insertStepUpToken(h, row('a'), NOW, 32);
+    const competing: Array<ReturnType<typeof takeStepUpToken> | 'busy'> = [];
+    const mine = takeStepUpToken(
+      interleaved(h, () => {
+        try {
+          competing.push(takeStepUpToken(other, hash('a')));
+        } catch (err) {
+          if (!String((err as { code?: unknown }).code).startsWith('SQLITE_BUSY')) throw err;
+          competing.push('busy');
+        }
+      }),
+      hash('a'),
+    );
+    // The competitor ran at least once, after the statement that took the row, and got nothing.
+    expect(competing.length).toBeGreaterThan(0);
+    const redeemed = [mine, ...competing].filter((r) => r !== null && r !== 'busy');
+    expect(redeemed).toEqual([{ sessionId: 's1', purpose: 'passkey-register', data: 'data-a', expiresAt: NOW + 300_000 }]);
+    expect(hashes(h)).toEqual([]);
   });
 
   it('insertStepUpToken drops expired rows, then the oldest live rows down to the cap, in one transaction', () => {

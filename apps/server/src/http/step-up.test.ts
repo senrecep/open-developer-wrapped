@@ -1,5 +1,6 @@
 import { openDatabase, type DatabaseHandle } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
+import { busyAsValue, interleaved } from '../test-support/interleave.js';
 import { tempDatabase } from '../test-support/seed.js';
 import { STEP_UP_TTL_MS, StepUpStore, stepUpTokenHash } from './step-up.js';
 
@@ -24,8 +25,8 @@ function database() {
 }
 
 /** A second connection to the same database file, as another process or a restarted server would open it. */
-function reopen(db: DatabaseHandle): DatabaseHandle {
-  const other = openDatabase(db.sqlite.name);
+function reopen(db: DatabaseHandle, busyTimeoutMs?: number): DatabaseHandle {
+  const other = openDatabase(db.sqlite.name, busyTimeoutMs === undefined ? {} : { busyTimeoutMs });
   cleanups.push(() => other.close());
   return other;
 }
@@ -116,7 +117,7 @@ describe('StepUpStore', () => {
     expect(s.consume(token, 'session-a', 'passkey-register')).toBeNull();
   });
 
-  it('redeems a token at most once across two connections, whichever asks first', () => {
+  it('redeems a token at most once across two connections, whichever asks first (one after the other)', () => {
     const { db, s, clock } = store();
     const other = new StepUpStore(reopen(db), clock);
     for (const [first, second] of [
@@ -127,6 +128,25 @@ describe('StepUpStore', () => {
       const results = [first.consume(token, 'session-a', 'passkey-register'), second.consume(token, 'session-a', 'passkey-register')];
       expect(results).toEqual(['data', null]);
     }
+  });
+
+  it('redeems a token at most once when another connection redeems it between any two statements of the redemption', () => {
+    const { db, s, clock } = store();
+    // No busy wait: a competitor meeting a lock held by this thread reports SQLITE_BUSY instead of waiting for it.
+    const other = new StepUpStore(reopen(db, 0), clock);
+    const token = s.mint('session-a', 'passkey-register', 'data');
+    const competing: Array<string | null> = [];
+    const racing = new StepUpStore(
+      interleaved(db, () => {
+        const r = busyAsValue(() => other.consume(token, 'session-a', 'passkey-register'));
+        competing.push(r === 'busy' ? null : r);
+      }),
+      clock,
+    );
+    const mine = racing.consume(token, 'session-a', 'passkey-register');
+    expect(competing.length).toBeGreaterThan(0);
+    expect([mine, ...competing].filter((r) => r !== null)).toEqual(['data']);
+    expect(rows(db)).toEqual([]);
   });
 
   it('expires after five minutes on another connection as well (expiry is stored, not kept in memory)', () => {
