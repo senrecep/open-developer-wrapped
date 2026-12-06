@@ -402,7 +402,7 @@ describe('sessions and Better Auth', () => {
     expect(res.headers.getSetCookie().some((c) => c.startsWith('odw.session_token='))).toBe(true);
   });
 
-  it('never returns session tokens in JSON bodies (sign-in, get-session, list-sessions)', async () => {
+  it('never returns session tokens in JSON bodies (sign-in, get-session) and does not expose list-sessions', async () => {
     const h = makeHarness();
     await post(h, '/api/setup/admin', { setupToken: h.token, ...ADMIN });
     const signIn = await post(h, '/api/auth/sign-in/email', { email: ADMIN.email, password: PASSWORD });
@@ -428,27 +428,20 @@ describe('sessions and Better Auth', () => {
     expect(sessionJson.user.email).toBe('admin@example.com');
 
     const list = await get(h, '/api/auth/list-sessions', { cookie });
-    expect(list.status).toBe(200);
-    const listBody = await list.text();
-    expect(listBody).not.toContain(tokenValue);
-    const sessions = JSON.parse(listBody) as Record<string, unknown>[];
-    expect(sessions.length).toBeGreaterThan(0);
-    for (const entry of sessions) expect(entry).not.toHaveProperty('token');
+    expect(list.status).toBe(404);
+    expect(await list.text()).not.toContain(tokenValue);
   });
 
-  it('keeps the admin name bounds on Better Auth update-user', async () => {
+  it('does not expose Better Auth update-user (outside the /api/auth allow-list)', async () => {
     const h = makeHarness();
     const cookie = await createAdminAndSignIn(h);
-    for (const name of ['x'.repeat(101), '   ', '']) {
+    for (const name of ['x'.repeat(101), 'New Name']) {
       const res = await post(h, '/api/auth/update-user', { name }, { cookie });
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: 'not_found' });
     }
     const me = (await (await get(h, '/api/me', { cookie })).json()) as { user: { name: string } };
     expect(me.user.name).toBe('Admin Person');
-    const ok = await post(h, '/api/auth/update-user', { name: '  New Name  ' }, { cookie });
-    expect(ok.status).toBe(200);
-    const after = (await (await get(h, '/api/me', { cookie })).json()) as { user: { name: string } };
-    expect(after.user.name).toBe('New Name');
   });
 });
 
@@ -686,10 +679,10 @@ describe('client address behind a trusted proxy (ODW_TRUSTED_PROXIES)', () => {
 });
 
 describe('passkey endpoints without a session', () => {
-  it('requires a session for registration options and writes no row', async () => {
+  it('does not expose registration options (outside the /api/auth allow-list) and writes no row', async () => {
     const h = makeHarness();
     const res = await get(h, '/api/auth/passkey/generate-register-options');
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(404);
     const n = h.handle.sqlite.prepare('SELECT count(*) AS n FROM verification').get() as { n: number };
     expect(n.n).toBe(0);
   });

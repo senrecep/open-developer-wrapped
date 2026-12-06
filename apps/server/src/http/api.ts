@@ -4,7 +4,15 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
-import { authCookieNames, CLIENT_IP_HEADER, PASSKEY_AUTH_OPTIONS_PATH, SIGN_IN_PATHS, type OdwAuth } from '../auth.js';
+import {
+  AUTH_ALLOWED_ROUTES,
+  AUTH_BASE_PATH,
+  authCookieNames,
+  CLIENT_IP_HEADER,
+  PASSKEY_AUTH_OPTIONS_PATH,
+  SIGN_IN_PATHS,
+  type OdwAuth,
+} from '../auth.js';
 import { resolveClientIp, throttleKey, type Cidr } from '../client-ip.js';
 import { MaintenanceLock } from '../jobs/maintenance-lock.js';
 import type { Logger } from '../logger.js';
@@ -139,7 +147,7 @@ function dropToken(value: unknown): boolean {
 
 /**
  * Session tokens live in the httpOnly cookie only. Better Auth also returns them in JSON bodies (sign-in `token`,
- * get-session and passkey `session.token`, list-sessions `[].token`), where any script on the origin could read
+ * get-session and passkey `session.token`), where any script on the origin could read
  * them. They are removed here for every `/api/auth/*` response; Set-Cookie headers are kept unchanged.
  */
 async function stripSessionTokens(res: Response): Promise<Response> {
@@ -224,6 +232,15 @@ export function createApi(deps: ApiDeps): Hono<Env> {
 
   // --- Better Auth -------------------------------------------------------------------------------------------
   api.on(['GET', 'POST'], '/auth/*', async (c) => {
+    // Allow-list . The path is the WHATWG-parsed pathname of the request URL, the same value Better Auth
+    // routes on (dot segments already resolved, query excluded); it must equal an allowed path exactly, so case,
+    // trailing slash, `//`, `;` and percent-encoded spellings never match and answer like the API catch-all.
+    const pathname = new URL(c.req.raw.url).pathname;
+    const path = pathname.startsWith(`${AUTH_BASE_PATH}/`) ? pathname.slice(AUTH_BASE_PATH.length) : '';
+    if (!AUTH_ALLOWED_ROUTES.some((r) => r.method === c.req.method && r.path === path)) {
+      return c.json({ error: 'not_found' }, 404);
+    }
+
     // Better Auth's rate limiter and the login throttle key on the same client address: the TCP peer, or the
     // X-Forwarded-For client when the peer is a trusted proxy (client-ip.ts). A client-sent copy of the header is
     // always discarded.
@@ -234,7 +251,6 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     const request = new Request(c.req.raw, { headers });
 
     // Login throttle (§11.7). Unknown client addresses share one bucket; they are never exempt.
-    const path = c.req.path.slice(c.req.path.indexOf('/auth') + '/auth'.length);
     const client = ip === undefined ? 'unknown' : throttleKey(ip);
     const tooMany = (retryAfterSeconds: number) => {
       c.header('Retry-After', String(retryAfterSeconds));

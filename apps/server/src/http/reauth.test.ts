@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { DISABLED_AUTH_PATHS } from '../auth.js';
 import { ADMIN, createLifecycleHarness, type LifecycleHarness } from '../test-support/lifecycle.js';
 import { LOGIN_MAX_FAILURES, LOGIN_WINDOW_MS } from './login-throttle.js';
 import { REAUTH_BODY_MAX_BYTES } from './reauth.js';
@@ -92,6 +93,32 @@ describe('re-authentication', () => {
     const signIn = await b.h.signInExisting();
     expect(signIn.status).toBe(429);
     expect(Number(signIn.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
+  it('keeps every Better Auth password-checking endpoint switched off, so a session cannot guess the password outside the lockout', async () => {
+    const { h } = setup();
+    const cookie = await h.signIn();
+    const probes: Array<{ path: string; body: (password: string) => Record<string, unknown> }> = [
+      { path: '/api/auth/change-password', body: (currentPassword) => ({ currentPassword, newPassword: 'attacker chosen password 1', revokeOtherSessions: true }) },
+      { path: '/api/auth/verify-password', body: (password) => ({ password }) },
+      { path: '/api/auth/delete-user', body: (password) => ({ password }) },
+    ];
+    expect(DISABLED_AUTH_PATHS).toEqual(expect.arrayContaining(probes.map((p) => p.path.replace('/api/auth', ''))));
+    // More guesses than the lockout allows: none may answer 400 vs 200 (an oracle) or count as a sign-in attempt.
+    for (const probe of probes) {
+      for (const password of [...Array<string>(LOGIN_MAX_FAILURES + 2).fill(WRONG), ADMIN.password]) {
+        const res = await h.post(probe.path, probe.body(password), cookie);
+        expect(res.status).toBe(404);
+        await res.text();
+      }
+    }
+    // The password is unchanged and the session and user still work.
+    const signIn = await h.signInExisting();
+    expect(signIn.status).toBe(200);
+    await signIn.text();
+    const ok = await exportWith(h, cookie, { password: ADMIN.password });
+    expect(ok.status).toBe(200);
+    await ok.text();
   });
 
   it('refuses with 401 when the user has no password account', async () => {

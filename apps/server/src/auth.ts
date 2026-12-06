@@ -36,8 +36,41 @@ export function authCookieNames(secure: boolean): Record<(typeof AUTH_COOKIE_NAM
   >;
 }
 
+/**
+ * The only Better Auth routes reachable over HTTP : exactly what the web app calls (get-session, email and
+ * passkey sign-in, sign-out). The HTTP layer answers every other method + path under `/api/auth` with 404 before
+ * Better Auth sees it. Server code calls `auth.api.*` directly and is unaffected. Passkey registration and management
+ * have no route in v1.0: a fresh session alone must never be able to enroll a credential.
+ */
+/** Where Better Auth is mounted. */
+export const AUTH_BASE_PATH = '/api/auth';
+export const AUTH_ALLOWED_ROUTES = [
+  { method: 'GET', path: '/get-session' },
+  { method: 'POST', path: '/sign-in/email' },
+  { method: 'GET', path: '/passkey/generate-authenticate-options' },
+  { method: 'POST', path: '/passkey/verify-authentication' },
+  { method: 'POST', path: '/sign-out' },
+] as const;
 /** Better Auth paths that verify a credential; the HTTP layer's login throttle counts their failures (§11.7). */
 export const SIGN_IN_PATHS = ['/sign-in/email', '/passkey/verify-authentication'] as const;
+/**
+ * Better Auth endpoints that check the account password for a signed-in session, outside the login throttle (§11.7).
+ * The product uses none of them, and each would let a stolen session guess the password, so they answer 404 (P6-A13):
+ * `/change-password` and `/verify-password` (400 on a wrong password, 200 on the right one), and `/delete-user`
+ * (off unless `user.deleteUser.enabled`, listed so enabling it later cannot reopen the oracle). The passkey
+ * registration and management endpoints are listed too . Both lists are defense in depth behind the HTTP
+ * allow-list (AUTH_ALLOWED_ROUTES), which already refuses all of them.
+ */
+export const DISABLED_AUTH_PATHS = [
+  '/change-password',
+  '/verify-password',
+  '/delete-user',
+  '/passkey/generate-register-options',
+  '/passkey/verify-registration',
+  '/passkey/list-user-passkeys',
+  '/passkey/delete-passkey',
+  '/passkey/update-passkey',
+] as const;
 /** Unauthenticated passkey sign-in step that writes a challenge row; refused while the client is locked out. */
 export const PASSKEY_AUTH_OPTIONS_PATH = '/passkey/generate-authenticate-options';
 
@@ -58,6 +91,8 @@ export interface OdwAuth {
   handler(request: Request): Promise<Response>;
   /** Resolves the session from request headers (cookie); null when signed out or expired. */
   getSession(headers: Headers): Promise<AuthSession | null>;
+  /** Paths of every Better Auth endpoint in this configuration (relative to `/api/auth`), for the allow-list tests. */
+  readonly endpointPaths: readonly string[];
 }
 
 export interface CreateAuthOptions {
@@ -86,7 +121,7 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
   const auth = betterAuth({
     appName: 'Open Developer Wrapped',
     baseURL: publicOrigin,
-    basePath: '/api/auth',
+    basePath: AUTH_BASE_PATH,
     secret: options.secret,
     trustedOrigins: [publicOrigin],
     database: drizzleAdapter(options.db, { provider: 'sqlite', schema: authSchema }),
@@ -107,6 +142,10 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
         role: { type: 'string', required: false, input: false, defaultValue: 'admin' },
       },
     },
+    // Better Auth's password-checking session endpoints sit outside the login throttle, so a stolen session could use
+    // them as a password oracle and then take the account over; passkey registration would let it keep access after
+    // revocation. The web app uses none of them (P6-A13, P8); the HTTP allow-list refuses them first.
+    disabledPaths: [...DISABLED_AUTH_PATHS],
     rateLimit: {
       enabled: true,
       storage: 'memory',
@@ -184,6 +223,7 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
 
   return {
     handler: (request) => auth.handler(request),
+    endpointPaths: Object.values(auth.api as Record<string, { path?: unknown }>).flatMap((e) => (typeof e.path === 'string' ? [e.path] : [])),
     async getSession(headers) {
       // Always read the session row: a cached session_data cookie must not outlive a deleted session or user
       // ("Delete everything" empties both tables while old browsers still hold their cookies).
