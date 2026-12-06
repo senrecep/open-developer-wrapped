@@ -69,7 +69,7 @@ describe('startServer', () => {
     const health = await get(server.port, '/healthz');
     expect(health).toEqual({ status: 200, body: '{"status":"ok"}' });
     const status = await get(server.port, '/api/setup/status');
-    expect(JSON.parse(status.body)).toEqual({ adminExists: false, setupComplete: false, keyBackupConfirmed: false });
+    expect(JSON.parse(status.body)).toEqual({ adminExists: false, setupComplete: false, keyBackupConfirmed: false, passkeyAvailable: false });
 
     expect(statSync(config.keyFile).mode & 0o777).toBe(0o600);
     const token = readFileSync(config.setupTokenPath, 'utf8').trim();

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
 import type { Hono } from 'hono';
 import { createApp } from '../app.js';
-import { createAuth } from '../auth.js';
+import { createAuth, type OdwAuth } from '../auth.js';
 import { loadConfig, type ServerConfig } from '../config.js';
 import { MaintenanceLock } from '../jobs/maintenance-lock.js';
 import { createLogger, type Logger } from '../logger.js';
@@ -33,6 +33,8 @@ export interface LifecycleHarnessOptions {
 export interface LifecycleHarness {
   app: Hono;
   handle: DatabaseHandle;
+  /** The Better Auth instance behind `app` (server-side `auth.account.*` calls in tests). */
+  auth: OdwAuth;
   dir: string;
   dataDir: string;
   /** ODW_BACKUP_DIR of this harness, or null. */
@@ -108,6 +110,7 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
   return {
     app,
     handle,
+    auth,
     dir,
     dataDir,
     backupDir,

@@ -6,6 +6,7 @@ import type { DashboardViewModel, RepoScope, WrappedViewModel } from "@odw/repor
 import type { ShareOptions, ShareResponse } from "@odw/reports/share";
 import { attachmentFilename, exportFallbackFilename, retryAfterSeconds } from "./download";
 import { shareQueryString } from "./share-query";
+import type { CreationOptionsJSON, RegistrationResponseJSON } from "../account/webauthn";
 
 export type { DashboardViewModel, RepoScope, ShareOptions, ShareResponse, WrappedViewModel };
 
@@ -79,7 +80,8 @@ async function requestAttachment(path: string, body: unknown, fallbackName: stri
   return { blob, filename: attachmentFilename(res.headers.get("content-disposition"), fallbackName) };
 }
 
-export interface SetupStatus { adminExists: boolean; setupComplete: boolean; keyBackupConfirmed: boolean }
+/** `passkeyAvailable`: at least one passkey is enrolled (a deliberate one-bit disclosure; docs/security.md). */
+export interface SetupStatus { adminExists: boolean; setupComplete: boolean; keyBackupConfirmed: boolean; passkeyAvailable: boolean }
 export interface KeyInfo { keyId: string; source: "file" | "env"; path: string | null; backupConfirmed: boolean }
 export interface Me { user: { id: string; name: string; email: string }; timezone: string | null }
 
@@ -337,6 +339,12 @@ export interface MonthlyReportResponse { view: WrappedViewModel }
 export const DELETE_EVERYTHING_PHRASE = "DELETE EVERYTHING";
 export interface DeleteEverythingResponse { status: "deleted"; backupsRemain: boolean }
 
+// Account security (/settings/security). Every change sends the password in the POST body; enrollment's second step
+// sends the single-use step-up token the first step returned.
+export interface PasskeySummary { id: string; name: string; createdAt: string | null }
+export interface AccountSecurity { passkeys: PasskeySummary[]; otherSessions: number }
+export interface PasskeyOptionsResponse { options: CreationOptionsJSON; stepUpToken: string; expiresInSeconds: number }
+
 const enc = encodeURIComponent;
 
 export const api = {
@@ -369,6 +377,15 @@ export const api = {
     exportData: (password: string) => requestAttachment("/api/account/export", { password }, exportFallbackFilename(new Date())),
     deleteEverything: (password: string) =>
       request<DeleteEverythingResponse>("POST", "/api/account/delete-everything", { password, confirm: DELETE_EVERYTHING_PHRASE }),
+    security: () => request<AccountSecurity>("GET", "/api/account/security"),
+    /** Signs out every other session; the server answers with a fresh cookie for this browser. */
+    changePassword: (currentPassword: string, newPassword: string) =>
+      request<{ ok: true }>("POST", "/api/account/password", { currentPassword, newPassword }),
+    revokeOtherSessions: (password: string) => request<{ revoked: number }>("POST", "/api/account/sessions/revoke-others", { password }),
+    passkeyOptions: (password: string) => request<PasskeyOptionsResponse>("POST", "/api/account/passkeys/options", { password }),
+    registerPasskey: (b: { stepUpToken: string; name: string; response: RegistrationResponseJSON }) =>
+      request<{ passkey: PasskeySummary }>("POST", "/api/account/passkeys", b),
+    deletePasskey: (id: string, password: string) => request<{ ok: true }>("POST", "/api/account/passkeys/delete", { id, password }),
   },
 
   providers: () => request<ProvidersResponse>("GET", "/api/providers"),
@@ -466,6 +483,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   sync_running: "A sync is running. Wait for it to finish, or cancel it on the Sync screen, then try again.",
   maintenance_running: "A backup or maintenance task is running. Try again in a few minutes.",
   export_running: "An export is still downloading. Wait for it to finish, or cancel the download, then try again.",
+  // Account security (1.0 settings).
+  password_unchanged: "The new password must differ from the current one.",
+  password_change_failed: "The password could not be changed. Try again.",
+  step_up_required: "The confirmation expired or was already used. Enter your password and try again.",
+  passkey_registration_failed: "The server could not verify this passkey. Try again.",
   wipe_incomplete:
     "All data was deleted, but another process still had the database open, so the file could not be fully rewritten. Restart the server to finish erasing.",
 };

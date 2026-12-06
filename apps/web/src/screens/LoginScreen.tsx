@@ -13,6 +13,8 @@ export function LoginScreen() {
   const [busy, setBusy] = useState(false);
 
   if (status.status === "ok" && !status.value.setupComplete) return <Navigate to="/setup" replace />;
+  // Offered only once a passkey is enrolled (GET /api/setup/status says so; a one-bit disclosure, docs/security.md).
+  const passkeyAvailable = status.status === "ok" && status.value.passkeyAvailable === true;
 
   async function signIn() {
     setBusy(true);
@@ -53,7 +55,9 @@ export function LoginScreen() {
           <ErrorText message={error} />
           <button type="submit" className="btn" disabled={busy}>Sign in</button>
         </form>
-        <button type="button" className="btn secondary" disabled={busy} onClick={() => void passkey()}>Sign in with a passkey</button>
+        {passkeyAvailable ? (
+          <button type="button" className="btn secondary" disabled={busy} onClick={() => void passkey()}>Sign in with a passkey</button>
+        ) : null}
       </Card>
     </div>
   );

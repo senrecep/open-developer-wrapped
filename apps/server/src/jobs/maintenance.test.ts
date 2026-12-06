@@ -88,6 +88,24 @@ describe('maintenance job', () => {
     expect(readdirSync(t.dir)).not.toContain('backups');
   });
 
+  it('prunes expired passkey challenge rows and keeps unexpired ones (millisecond expiry)', () => {
+    const t = setup({ backupDir: null });
+    const nowMs = new Date('2026-07-01T03:30:00.000Z').getTime();
+    const insert = t.db.sqlite.prepare('INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('v-expired', 'challenge-1', '{"type":"authentication"}', nowMs - 1, nowMs - 300_001, nowMs - 300_001);
+    insert.run('v-long-expired', 'challenge-2', '{"type":"registration"}', nowMs - 86_400_000, nowMs - 86_700_000, nowMs - 86_700_000);
+    insert.run('v-live', 'challenge-3', '{"type":"registration"}', nowMs + 1, nowMs - 299_999, nowMs - 299_999);
+    const r = t.m.run();
+    expect(r.prunedVerifications).toBe(2);
+    expect((t.db.sqlite.prepare('SELECT id FROM verification').all() as Array<{ id: string }>).map((x) => x.id)).toEqual(['v-live']);
+    expect(t.events().find((e) => e['event'] === 'maintenance.verifications_pruned')).toMatchObject({ count: 2 });
+    expect(t.events().find((e) => e['event'] === 'maintenance.completed')).toMatchObject({ prunedVerifications: 2 });
+    // A second run finds nothing to delete and logs no prune event for it.
+    t.lines.length = 0;
+    expect(t.m.run().prunedVerifications).toBe(0);
+    expect(t.events().some((e) => e['event'] === 'maintenance.verifications_pruned')).toBe(false);
+  });
+
   it('warns when the database exceeds ODW_DB_SIZE_WARN_MB and stays quiet at 0', () => {
     const t = setup({ backupDir: null, sizeWarnMb: 1 });
     const insert = t.db.sqlite.prepare('INSERT INTO developer (id, display_name) VALUES (?, ?)');

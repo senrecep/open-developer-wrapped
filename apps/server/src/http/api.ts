@@ -1,5 +1,5 @@
 import { getConnInfo } from '@hono/node-server/conninfo';
-import { ping, setupState, users, type DatabaseHandle } from '@odw/db';
+import { anyPasskeyEnrolled, ping, setupState, users, type DatabaseHandle } from '@odw/db';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -24,6 +24,8 @@ import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createReauthVerifier } from './reauth.js';
 import { accountRoutes } from './routes/account.js';
+import { accountSecurityRoutes } from './routes/account-security.js';
+import { StepUpStore } from './step-up.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
 import type { WrappedBuilder, WrappedDigester } from '../read-model/wrapped.js';
 import { connectionRoutes } from './routes/connections.js';
@@ -281,11 +283,14 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   });
 
   // --- Setup (no session) ------------------------------------------------------------------------------------
+  // `passkeyAvailable` tells the login screen whether to offer passkey sign-in. It discloses one bit to anyone who can
+  // reach the instance: whether at least one passkey is enrolled (docs/security.md).
   api.get('/setup/status', (c) =>
     c.json({
       adminExists: users.countAll(db) > 0,
       setupComplete: setupState.get(db).setupComplete,
       keyBackupConfirmed: backupConfirmed(),
+      passkeyAvailable: anyPasskeyEnrolled(handle),
     }),
   );
 
@@ -380,15 +385,29 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   api.use('/repos/*', requireSession, requireAdmin);
   api.route('/repos', repoRoutes(db, requireAdmin));
 
-  // --- Account data: export and delete everything (admin only, password re-entered) --------------------------
+  // --- Account data and security (admin only, password re-entered) -------------------------------------------
+  // One verifier for every password check: it shares the sign-in throttle's counters and lockout (§11.7).
   const lifecycle = deps.lifecycle ?? {};
   const secureCookies = lifecycle.secureCookies ?? false;
+  const verifyReauth = createReauthVerifier({ handle, throttle: loginThrottle, clientKey, logger });
   api.use('/account/*', requireSession, requireAdmin);
+  api.route(
+    '/account',
+    accountSecurityRoutes({
+      handle,
+      account: auth.account,
+      verifyReauth,
+      stepUps: new StepUpStore(deps.clock ?? Date.now),
+      logger,
+      // Better Auth writes session expiry with the system clock, so other sessions are counted against it too.
+      now: () => new Date(),
+    }),
+  );
   api.route(
     '/account',
     accountRoutes({
       handle,
-      verifyReauth: createReauthVerifier({ handle, throttle: loginThrottle, clientKey, logger }),
+      verifyReauth,
       setupToken,
       authCookieNames: Object.values(authCookieNames(secureCookies)).map((n) => n.name),
       secureCookies,

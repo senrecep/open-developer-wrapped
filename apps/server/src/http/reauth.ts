@@ -32,15 +32,15 @@ export interface ReauthDeps {
 export type VerifyReauth = (c: Context<ApiEnv>, password: string) => Promise<'ok' | ReauthFailure>;
 
 /**
- * Reads a small JSON object body for a re-auth route: at most {@link REAUTH_BODY_MAX_BYTES}, JSON content type,
- * an object with `password` of 1-128 characters. Returns the parsed object or the 400 failure.
+ * Reads a JSON object body of at most `maxBytes` with a JSON content type. Returns `{ value }` (wrapped, so a body
+ * shaped like a failure cannot pass for one), or the 400 failure for anything else (wrong content type, empty, too large, invalid UTF-8 or JSON, not an object).
  */
-export async function readReauthBody(c: Context<ApiEnv>): Promise<{ password: string; body: Record<string, unknown> } | ReauthFailure> {
+export async function readBoundedJsonObject(c: Context<ApiEnv>, maxBytes: number): Promise<{ value: Record<string, unknown> } | ReauthFailure> {
   if (!isJson(c)) return INVALID_BODY;
   const declared = c.req.header('content-length');
-  if (declared !== undefined && /^\d+$/.test(declared.trim()) && Number(declared) > REAUTH_BODY_MAX_BYTES) return INVALID_BODY;
+  if (declared !== undefined && /^\d+$/.test(declared.trim()) && Number(declared) > maxBytes) return INVALID_BODY;
   const buf = await c.req.arrayBuffer();
-  if (buf.byteLength === 0 || buf.byteLength > REAUTH_BODY_MAX_BYTES) return INVALID_BODY;
+  if (buf.byteLength === 0 || buf.byteLength > maxBytes) return INVALID_BODY;
   let body: unknown;
   try {
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf)) as unknown;
@@ -48,9 +48,24 @@ export async function readReauthBody(c: Context<ApiEnv>): Promise<{ password: st
     return INVALID_BODY;
   }
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return INVALID_BODY;
-  const password = (body as { password?: unknown }).password;
-  if (typeof password !== 'string' || password.length < 1 || password.length > PASSWORD_MAX_LENGTH) return INVALID_BODY;
-  return { password, body: body as Record<string, unknown> };
+  return { value: body as Record<string, unknown> };
+}
+
+/** True for a password field value the re-auth check accepts: a string of 1-128 characters. */
+export function isPasswordInput(v: unknown): v is string {
+  return typeof v === 'string' && v.length >= 1 && v.length <= PASSWORD_MAX_LENGTH;
+}
+
+/**
+ * Reads a small JSON object body for a re-auth route: at most {@link REAUTH_BODY_MAX_BYTES}, JSON content type,
+ * an object with `password` of 1-128 characters. Returns the parsed object or the 400 failure.
+ */
+export async function readReauthBody(c: Context<ApiEnv>): Promise<{ password: string; body: Record<string, unknown> } | ReauthFailure> {
+  const read = await readBoundedJsonObject(c, REAUTH_BODY_MAX_BYTES);
+  if (isReauthFailure(read)) return read;
+  const password = read.value['password'];
+  if (!isPasswordInput(password)) return INVALID_BODY;
+  return { password, body: read.value };
 }
 
 export function isReauthFailure(v: unknown): v is ReauthFailure {

@@ -1,6 +1,7 @@
 // `/api/auth/*` is an allow-list : only the five Better Auth routes the web app calls reach the handler; every
 // other endpoint, method or path spelling answers 404. Before this, a stolen fresh session could enroll its own
 // passkey (generate-register-options + verify-registration) and keep signing in after every session was revoked.
+// Enrollment now goes through /api/account/passkeys/*, which requires the password (routes/account-security.test.ts).
 import { createHash, createSign, generateKeyPairSync } from 'node:crypto';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -234,8 +235,8 @@ describe('/api/auth allow-list', () => {
   );
 });
 
-// docs/security.md "Known limitations in 1.0": with no session-revocation route, a new SESSION_SECRET is the documented
-// way to end every session at once.
+// docs/security.md "Known limitations": "Sign out other sessions" (/api/account/sessions/revoke-others) keeps the
+// caller's session; a new SESSION_SECRET stays the documented way to end every session at once, the caller's included.
 describe('session secret rotation', () => {
   it('a new session secret invalidates every existing sign-in cookie', async () => {
     const h = makeHarness();

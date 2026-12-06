@@ -187,7 +187,7 @@ describe('setup token and admin creation', () => {
   it('reports status without secrets', async () => {
     const h = makeHarness();
     const res = await get(h, '/api/setup/status');
-    expect(await res.json()).toEqual({ adminExists: false, setupComplete: false, keyBackupConfirmed: false });
+    expect(await res.json()).toEqual({ adminExists: false, setupComplete: false, keyBackupConfirmed: false, passkeyAvailable: false });
   });
 
   it('writes the token file with mode 0600', () => {
@@ -721,7 +721,7 @@ describe('key backup and setup completion', () => {
     const done = await post(h, '/api/setup/complete', { timezone: 'Europe/Istanbul' }, { cookie });
     expect(done.status).toBe(200);
 
-    expect(await (await get(h, '/api/setup/status')).json()).toEqual({ adminExists: true, setupComplete: true, keyBackupConfirmed: true });
+    expect(await (await get(h, '/api/setup/status')).json()).toEqual({ adminExists: true, setupComplete: true, keyBackupConfirmed: true, passkeyAvailable: false });
     expect(((await (await get(h, '/api/me', { cookie })).json()) as { timezone: string }).timezone).toBe('Europe/Istanbul');
   });
 

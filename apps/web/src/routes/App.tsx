@@ -6,6 +6,7 @@ import { DashboardScreen } from "../screens/DashboardScreen";
 import { IdentityScreen } from "../screens/IdentityScreen";
 import { LoginScreen } from "../screens/LoginScreen";
 import { ReposScreen } from "../screens/ReposScreen";
+import { SecuritySettingsScreen } from "../screens/SecuritySettingsScreen";
 import { SetupScreen } from "../screens/SetupScreen";
 import { SyncScreen } from "../screens/SyncScreen";
 import { ShareScreen } from "../share/ShareScreen";
@@ -24,6 +25,7 @@ export function App() {
         <Route path="/identity" element={<IdentityScreen />} />
         <Route path="/about-data" element={<AboutDataScreen />} />
         <Route path="/settings/data" element={<DataSettingsScreen />} />
+        <Route path="/settings/security" element={<SecuritySettingsScreen />} />
         <Route path="/wrapped" element={<WrappedListScreen />} />
         <Route path="/wrapped/:reportId" element={<WrappedReportScreen />} />
         <Route path="/wrapped/:reportId/share" element={<ShareScreen />} />

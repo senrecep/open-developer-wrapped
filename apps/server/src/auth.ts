@@ -36,14 +36,16 @@ export function authCookieNames(secure: boolean): Record<(typeof AUTH_COOKIE_NAM
   >;
 }
 
-/**
- * The only Better Auth routes reachable over HTTP : exactly what the web app calls (get-session, email and
- * passkey sign-in, sign-out). The HTTP layer answers every other method + path under `/api/auth` with 404 before
- * Better Auth sees it. Server code calls `auth.api.*` directly and is unaffected. Passkey registration and management
- * have no route in v1.0: a fresh session alone must never be able to enroll a credential.
- */
 /** Where Better Auth is mounted. */
 export const AUTH_BASE_PATH = '/api/auth';
+/**
+ * The only Better Auth routes reachable over HTTP: exactly what the web app calls (get-session, email and
+ * passkey sign-in, sign-out). The HTTP layer answers every other method + path under `/api/auth` with 404 before
+ * Better Auth sees it. Server code calls `auth.api.*` directly and is unaffected: password change, session revocation
+ * and passkey registration and management are served by `/api/account/*` (http/routes/account-security.ts), which
+ * checks the password through the sign-in throttle before it calls Better Auth. A session alone never enrolls a
+ * credential.
+ */
 export const AUTH_ALLOWED_ROUTES = [
   { method: 'GET', path: '/get-session' },
   { method: 'POST', path: '/sign-in/email' },
@@ -55,11 +57,13 @@ export const AUTH_ALLOWED_ROUTES = [
 export const SIGN_IN_PATHS = ['/sign-in/email', '/passkey/verify-authentication'] as const;
 /**
  * Better Auth endpoints that check the account password for a signed-in session, outside the login throttle (§11.7).
- * The product uses none of them, and each would let a stolen session guess the password, so they answer 404 (P6-A13):
- * `/change-password` and `/verify-password` (400 on a wrong password, 200 on the right one), and `/delete-user`
- * (off unless `user.deleteUser.enabled`, listed so enabling it later cannot reopen the oracle). The passkey
- * registration and management endpoints are listed too . Both lists are defense in depth behind the HTTP
- * allow-list (AUTH_ALLOWED_ROUTES), which already refuses all of them.
+ * Over HTTP each would let a stolen session guess the password, so they answer 404 (P6-A13): `/change-password` and
+ * `/verify-password` (400 on a wrong password, 200 on the right one), and `/delete-user` (off unless
+ * `user.deleteUser.enabled`, listed so enabling it later cannot reopen the oracle). The passkey registration and
+ * management endpoints are listed too, so a session alone cannot enroll or remove a credential. Server code still
+ * calls some of them through `auth.api.*` (OdwAccountApi), behind `/api/account/*`'s own password check;
+ * `disabledPaths` only applies to HTTP requests. Both lists are defense in depth behind the HTTP allow-list
+ * (AUTH_ALLOWED_ROUTES), which already refuses all of them.
  */
 export const DISABLED_AUTH_PATHS = [
   '/change-password',
@@ -83,6 +87,53 @@ export interface AuthSessionUser {
 
 export interface AuthSession {
   user: AuthSessionUser;
+  /**
+   * Id of the session row (not the cookie token). Binds step-up tokens to one session; never logged or returned.
+   */
+  sessionId: string;
+}
+
+/** A passkey as the account security routes show it: no key material, no credential id. */
+export interface PasskeySummary {
+  id: string;
+  name: string;
+  createdAt: string | null;
+}
+
+/** A Better Auth API error reduced to its HTTP status and error code. */
+export class AuthCallError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(`auth call failed: ${code}`);
+    this.name = 'AuthCallError';
+  }
+}
+
+/**
+ * Server-side account actions (Better Auth `auth.api.*`). They are not reachable under `/api/auth`; the callers
+ * (`/api/account/*`) check the password through the sign-in throttle first. `headers` is the signed-in request's
+ * headers (session cookie). Better Auth errors are thrown as {@link AuthCallError}.
+ */
+export interface OdwAccountApi {
+  /**
+   * WebAuthn registration options for the session's user, plus the signed challenge cookie value. The cookie value is
+   * kept by the server (step-up record) and never sent to the browser.
+   */
+  passkeyRegistrationOptions(headers: Headers): Promise<{ options: unknown; challengeCookie: string }>;
+  /** Verifies a registration response against the challenge cookie value from {@link passkeyRegistrationOptions}. */
+  verifyPasskeyRegistration(headers: Headers, challengeCookie: string, response: unknown, name: string): Promise<PasskeySummary>;
+  listPasskeys(headers: Headers): Promise<PasskeySummary[]>;
+  /** Deletes one of the session user's passkeys; 404 `PASSKEY_NOT_FOUND` when it does not exist or is not theirs. */
+  deletePasskey(headers: Headers, id: string): Promise<void>;
+  /** Deletes every unexpired session of the user except the current one. */
+  revokeOtherSessions(headers: Headers): Promise<void>;
+  /**
+   * Sets a new password and deletes every session of the user, then opens a new session for the caller. Returns the
+   * Set-Cookie headers of the new session.
+   */
+  changePassword(headers: Headers, currentPassword: string, newPassword: string): Promise<{ setCookies: string[] }>;
 }
 
 /** The slice of Better Auth the HTTP layer uses. Kept narrow so route code does not depend on Better Auth's types. */
@@ -93,6 +144,50 @@ export interface OdwAuth {
   getSession(headers: Headers): Promise<AuthSession | null>;
   /** Paths of every Better Auth endpoint in this configuration (relative to `/api/auth`), for the allow-list tests. */
   readonly endpointPaths: readonly string[];
+  readonly account: OdwAccountApi;
+}
+
+/**
+ * Replaces any passkey challenge cookie in `headers` with `name=value`; every other header is kept. The server pair goes
+ * first, and better-call's cookie parser keeps the first occurrence of a name, so no client spelling (whitespace around
+ * the name, quoting, repeats) can take its place. Client pairs whose name, trimmed as that parser trims it, mentions
+ * the passkey cookie are dropped as well, so the guarantee does not rest on parser order alone.
+ */
+function withChallengeCookie(headers: Headers, name: string, value: string): Headers {
+  const out = new Headers(headers);
+  const kept = (headers.get('cookie') ?? '')
+    .split(';')
+    .map((p) => p.trim())
+    .filter((p) => {
+      if (p === '') return false;
+      const eq = p.indexOf('=');
+      return !(eq === -1 ? p : p.slice(0, eq)).trim().toLowerCase().includes('better-auth-passkey');
+    });
+  out.set('cookie', [`${name}=${value}`, ...kept].join('; '));
+  return out;
+}
+
+function toPasskeySummary(p: { id: string; name?: string | null; createdAt?: Date | string | null }): PasskeySummary {
+  const created = p.createdAt === undefined || p.createdAt === null ? null : new Date(p.createdAt);
+  return {
+    id: p.id,
+    name: typeof p.name === 'string' && p.name !== '' ? p.name : 'Passkey',
+    createdAt: created !== null && !Number.isNaN(created.getTime()) ? created.toISOString() : null,
+  };
+}
+
+/** Runs a Better Auth API call and rethrows its APIError as an {@link AuthCallError}. */
+async function call<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof APIError) {
+      const body = err.body as { code?: unknown } | undefined;
+      const code = typeof body?.code === 'string' ? body.code : String(err.status);
+      throw new AuthCallError(err.statusCode, code);
+    }
+    throw err;
+  }
 }
 
 export interface CreateAuthOptions {
@@ -136,6 +231,11 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
     session: {
       expiresIn: SESSION_TTL_SECONDS,
       updateAge: SESSION_UPDATE_AGE_SECONDS,
+      // Session age never authorizes anything: every endpoint Better Auth guards with "fresh session" is refused over
+      // HTTP (AUTH_ALLOWED_ROUTES, DISABLED_AUTH_PATHS), and `/api/account/*` requires the password in the request or a
+      // password-minted step-up token instead. 0 turns the freshness check off for those server-side calls, so a
+      // session older than a day can still enroll a passkey after the password check.
+      freshAge: 0,
     },
     user: {
       additionalFields: {
@@ -144,7 +244,8 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
     },
     // Better Auth's password-checking session endpoints sit outside the login throttle, so a stolen session could use
     // them as a password oracle and then take the account over; passkey registration would let it keep access after
-    // revocation. The web app uses none of them (P6-A13, P8); the HTTP allow-list refuses them first.
+    // revocation. None is served over HTTP (P6-A13, P8); the HTTP allow-list refuses them first. `disabledPaths` only
+    // applies to HTTP requests, so `/api/account/*` still calls them server-side after its own password check.
     disabledPaths: [...DISABLED_AUTH_PATHS],
     rateLimit: {
       enabled: true,
@@ -173,7 +274,8 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
         rpID: url.hostname,
         rpName: 'Open Developer Wrapped',
         origin: publicOrigin,
-        // Registration options need a signed-in, fresh session (the plugin default, pinned here).
+        // Registration needs a signed-in session (the plugin default, pinned here); `/api/account/passkeys/*` adds the
+        // password step-up.
         registration: { requireSession: true },
       }),
     ],
@@ -221,7 +323,45 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
     },
   });
 
+  const challengeCookieName = authCookieNames(secure)['better-auth-passkey'].name;
+  const account: OdwAccountApi = {
+    async passkeyRegistrationOptions(headers) {
+      const res = await call(() => auth.api.generatePasskeyRegistrationOptions({ headers, returnHeaders: true }));
+      const prefix = `${challengeCookieName}=`;
+      const setCookie = res.headers.getSetCookie().find((h) => h.startsWith(prefix));
+      const challengeCookie = setCookie?.slice(prefix.length).split(';')[0];
+      if (challengeCookie === undefined || challengeCookie === '') throw new Error('passkey registration challenge cookie missing');
+      return { options: res.response, challengeCookie };
+    },
+    async verifyPasskeyRegistration(headers, challengeCookie, response, name) {
+      const passkey = await call(() =>
+        auth.api.verifyPasskeyRegistration({
+          headers: withChallengeCookie(headers, challengeCookieName, challengeCookie),
+          body: { response: response as Record<string, unknown>, name },
+        }),
+      );
+      return toPasskeySummary(passkey as { id: string; name?: string | null; createdAt?: Date | null });
+    },
+    async listPasskeys(headers) {
+      const rows = await call(() => auth.api.listPasskeys({ headers }));
+      return rows.map((p) => toPasskeySummary(p as { id: string; name?: string | null; createdAt?: Date | null }));
+    },
+    async deletePasskey(headers, id) {
+      await call(() => auth.api.deletePasskey({ headers, body: { id } }));
+    },
+    async revokeOtherSessions(headers) {
+      await call(() => auth.api.revokeOtherSessions({ headers }));
+    },
+    async changePassword(headers, currentPassword, newPassword) {
+      const res = await call(() =>
+        auth.api.changePassword({ headers, body: { currentPassword, newPassword, revokeOtherSessions: true }, returnHeaders: true }),
+      );
+      return { setCookies: res.headers.getSetCookie() };
+    },
+  };
+
   return {
+    account,
     handler: (request) => auth.handler(request),
     endpointPaths: Object.values(auth.api as Record<string, { path?: unknown }>).flatMap((e) => (typeof e.path === 'string' ? [e.path] : [])),
     async getSession(headers) {
@@ -230,7 +370,10 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       const s = await auth.api.getSession({ headers, query: { disableCookieCache: true } });
       if (!s) return null;
       const u = s.user as { id: string; name: string; email: string; role?: unknown };
-      return { user: { id: u.id, name: u.name, email: u.email, role: typeof u.role === 'string' ? u.role : 'admin' } };
+      return {
+        user: { id: u.id, name: u.name, email: u.email, role: typeof u.role === 'string' ? u.role : 'admin' },
+        sessionId: s.session.id,
+      };
     },
   };
 }

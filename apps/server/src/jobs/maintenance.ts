@@ -1,8 +1,8 @@
-// Daily maintenance (report §11.6): VACUUM INTO backup with retention, pruning of finished sync jobs, and a database
-// size warning. Scheduled with croner like the sync scheduler; each run holds the MaintenanceLock so it never overlaps
+// Daily maintenance (report §11.6): VACUUM INTO backup with retention, pruning of finished sync jobs and expired
+// sign-in/registration challenges, and a database size warning. Scheduled with croner like the sync scheduler; each run holds the MaintenanceLock so it never overlaps
 // "Delete everything".
 import { basename } from 'node:path';
-import { backupTo, pruneBackups, pruneFinishedSyncJobs, type DatabaseHandle } from '@odw/db';
+import { backupTo, pruneBackups, pruneExpiredVerifications, pruneFinishedSyncJobs, type DatabaseHandle } from '@odw/db';
 import type { RedactingLogger } from '@odw/provider-sdk';
 import { Cron } from 'croner';
 import type { MaintenanceLock } from './maintenance-lock.js';
@@ -34,6 +34,8 @@ export interface MaintenanceRunResult {
   backup: { file: string; bytes: number } | null;
   prunedBackups: string[];
   prunedSyncJobs: number;
+  /** Expired passkey challenge rows (`verification`) deleted. */
+  prunedVerifications: number;
   dbBytes: number;
   sizeWarning: boolean;
 }
@@ -55,7 +57,7 @@ export function databaseBytes(handle: Pick<DatabaseHandle, 'sqlite'>): number {
 
 export function createMaintenance(o: MaintenanceOptions): Maintenance {
   function run(): MaintenanceRunResult {
-    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, dbBytes: 0, sizeWarning: false };
+    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, prunedVerifications: 0, dbBytes: 0, sizeWarning: false };
     const release = o.lock.tryAcquire('maintenance');
     if (release === null) {
       o.logger.info({ event: 'maintenance.skipped', reason: o.lock.holder() ?? 'locked' }, 'maintenance skipped: another maintenance task is running');
@@ -84,12 +86,20 @@ export function createMaintenance(o: MaintenanceOptions): Maintenance {
       } catch (err) {
         o.logger.error({ event: 'maintenance.prune_failed', err }, 'pruning finished sync jobs failed');
       }
+      try {
+        result.prunedVerifications = pruneExpiredVerifications(o.handle, now);
+        if (result.prunedVerifications > 0) {
+          o.logger.info({ event: 'maintenance.verifications_pruned', count: result.prunedVerifications }, 'expired auth challenges pruned');
+        }
+      } catch (err) {
+        o.logger.error({ event: 'maintenance.verification_prune_failed', err }, 'pruning expired auth challenges failed');
+      }
       result.dbBytes = databaseBytes(o.handle);
       if (o.sizeWarnMb > 0 && result.dbBytes > o.sizeWarnMb * 1024 * 1024) {
         result.sizeWarning = true;
         o.logger.warn({ event: 'db.size_warning', bytes: result.dbBytes, thresholdMb: o.sizeWarnMb }, 'the database is larger than ODW_DB_SIZE_WARN_MB');
       }
-      o.logger.info({ event: 'maintenance.completed', backup: result.backup !== null, prunedSyncJobs: result.prunedSyncJobs }, 'maintenance run finished');
+      o.logger.info({ event: 'maintenance.completed', backup: result.backup !== null, prunedSyncJobs: result.prunedSyncJobs, prunedVerifications: result.prunedVerifications }, 'maintenance run finished');
       return result;
     } finally {
       release();

@@ -23,6 +23,7 @@ export {
   type SetupState,
 } from './repositories.js';
 export { newId } from './ids.js';
+export { anyPasskeyEnrolled, countOtherSessions, pruneExpiredVerifications } from './auth-records.js';
 export {
   NON_TERMINAL_JOB_STATES,
   TERMINAL_JOB_STATES,
