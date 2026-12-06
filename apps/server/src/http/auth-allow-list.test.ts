@@ -233,3 +233,16 @@ describe('/api/auth allow-list', () => {
     },
   );
 });
+
+// docs/security.md "Known limitations in 1.0": with no session-revocation route, a new SESSION_SECRET is the documented
+// way to end every session at once.
+describe('session secret rotation', () => {
+  it('a new session secret invalidates every existing sign-in cookie', async () => {
+    const h = makeHarness();
+    const cookie = await h.signIn();
+    const make = (secret: string) => createAuth({ db: h.handle.db, publicOrigin: h.origin, secret, logger: h.logger });
+    const headers = new Headers({ cookie });
+    expect(await make('test-session-secret-with-enough-length-0123').getSession(headers)).not.toBeNull();
+    expect(await make('rotated-session-secret-with-enough-length-9876').getSession(headers)).toBeNull();
+  });
+});

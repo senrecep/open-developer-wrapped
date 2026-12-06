@@ -183,6 +183,18 @@ Details and the full redaction table: [sharing.md](sharing.md).
 | Telemetry: none; no outbound calls except to configured providers | Done (P1-A11: no global `fetch` outside the provider HTTP client) | `scripts/check-no-fetch.mjs`, `apps/server/src/read-e2e/zero-outbound.test.ts`, `apps/server/src/read-e2e/wrapped-zero-outbound.test.ts`, `apps/web/e2e/15-wrapped-no-external.spec.ts` |
 | Logs: typed serializers (`serializeProviderError`, `serializeJob`, `serializeRequest`); deep `redact` paths as a backstop; a test seeds tokens at depth 3 or more | Done | `apps/server/src/logger.ts`, `apps/server/src/logger.test.ts`, `apps/server/src/connections/leak.test.ts` |
 
+## Known limitations in 1.0
+
+`/api/auth/*` is an allow-list (§11.1, row E), so some account actions have no supported route in 1.0:
+
+- **Passkeys cannot be enrolled.** The login screen offers "Sign in with a passkey", but it only works for a passkey
+  that is already stored, and 1.0 has no way to add one. Sign in with the password.
+- **The password cannot be changed** from the web app or over HTTP.
+- **Sessions cannot be listed or revoked one by one.** A session ends at sign-out or after 7 days. To end every
+  session at once, for example after a suspected session theft, set a new `SESSION_SECRET` (32 characters or more) in
+  `docker/.env` and restart the container: every existing sign-in cookie stops being valid
+  ([env-reference.md](env-reference.md)).
+
 ## Operator checklist
 
 - Keep the default `127.0.0.1` binding, or put a TLS reverse proxy in front ([reverse-proxy.md](reverse-proxy.md)).

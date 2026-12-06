@@ -21,6 +21,12 @@ Wrapped snapshots created before 1.0 whose period had a tie for the busiest mont
 figures were unavailable, report as changed (`data_changed`) once after the upgrade, because the summary text for
 those cases was corrected (P6-A25). Create a fresh Wrapped for the period; the old snapshot can be deleted.
 
+### Known limitations
+
+- Passkeys cannot be enrolled, the password cannot be changed, and sessions cannot be listed or revoked one by one:
+  `/api/auth/*` exposes only sign-in, session read and sign-out. Setting a new `SESSION_SECRET` and restarting ends
+  every session ([docs/security.md](docs/security.md), "Known limitations in 1.0").
+
 ### Added
 
 #### P1: Foundations
