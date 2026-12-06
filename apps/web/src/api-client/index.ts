@@ -275,7 +275,7 @@ export interface CoverageReport {
   connectionId: string;
   authMethodId: string;
   writeCapable: boolean;
-  generatedAt: string;
+  generatedAt: string | null;
   reachableCount: number;
   excludedCount: number;
   unreachable: { fullName: string; reason: string; source: string }[];

@@ -272,8 +272,13 @@ export class MockApi {
     if (method === "POST" && path === "/api/connections/device/start") return { json: this.deviceStart() };
     if (method === "POST" && path === "/api/connections/device/poll") return { json: { status: "pending" } };
     if (method === "GET" && (m = /^\/api\/connections\/([^/]+)\/coverage$/.exec(path))) {
-      const report = this.coverage[decodeURIComponent(m[1] ?? "")];
-      return report ? { json: report } : err(404, "not_found");
+      const id = decodeURIComponent(m[1] ?? "");
+      const report = this.coverage[id];
+      if (report) return { json: report };
+      const conn = this.connections.find((c) => c.id === id);
+      if (!conn) return err(404, "not_found");
+      // Like the server: a connection whose coverage was never checked gets an empty report with no check time.
+      return { json: { connectionId: id, authMethodId: conn.authMethodId, writeCapable: conn.writeCapable, generatedAt: null, reachableCount: 0, excludedCount: 0, unreachable: [], restricted: [] } };
     }
     if (method === "POST" && (m = /^\/api\/connections\/([^/]+)\/sync$/.exec(path))) return this.syncNow(decodeURIComponent(m[1] ?? ""));
     if (method === "PATCH" && (m = /^\/api\/connections\/([^/]+)$/.exec(path))) return this.rename(decodeURIComponent(m[1] ?? ""), req.body);

@@ -98,7 +98,8 @@ export function ConnectionCard({ connection: c, title, detail, method, providerN
   const tone = Object.hasOwn(CONNECTION_STATUS_TONE, c.status) ? CONNECTION_STATUS_TONE[c.status] : "neutral";
   const run = c.activeRun;
   const progress = run ? runProgress(run) : null;
-  const coverageKey = `${c.id}:${c.lastRun?.runId ?? ""}:${c.lastRun?.finishedAt ?? ""}`;
+  // The coverage check runs inside a sync, so a running sync also reloads the report as its jobs finish.
+  const coverageKey = `${c.id}:${c.lastRun?.runId ?? ""}:${c.lastRun?.finishedAt ?? ""}:${run?.runId ?? ""}:${progress?.done ?? ""}`;
 
   return (
     <article className="card stack connection" data-connection-id={c.id} aria-labelledby={titleId}>

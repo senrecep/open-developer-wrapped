@@ -372,7 +372,9 @@ test("coverage report lists unreachable repositories with reasons", async ({ pag
   await expect(card.getByRole("list", { name: `Restricted contributions for ${activeConn.login}` })).toHaveText("2026: 42");
   await expect(card).toContainText("How to raise coverage:");
 
+  // The server sends an empty report (no check time) before the first coverage check; it must not read as "0 reachable".
   await expect(connectionCard(page, idleConn.id)).toContainText("No coverage report yet.");
+  await expect(connectionCard(page, idleConn.id)).not.toContainText("repositories reachable");
   expect(mock.callsTo("GET", `/api/connections/${idleConn.id}/coverage`).length).toBeGreaterThan(0);
 });
 

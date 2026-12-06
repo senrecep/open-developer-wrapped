@@ -17,7 +17,9 @@ export function CoverageSection({ connection, method }: { connection: Connection
   const headingId = useId();
   const state = useAsync(async () => {
     try {
-      return await api.coverage(connection.id);
+      const report = await api.coverage(connection.id);
+      // The server answers with an empty report (no check time) until the first coverage check has run.
+      return report.generatedAt === null ? null : report;
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) return null;
       throw e;
@@ -32,7 +34,7 @@ export function CoverageSection({ connection, method }: { connection: Connection
       {state.status === "loading" && <p role="status" className="muted">Loading coverage...</p>}
       {state.status === "error" && <p role="alert" className="error">{errorMessage(state.error)}</p>}
       {state.status === "ok" && state.value === null && (
-        <p className="muted">No coverage report yet. It is created by the first sync.</p>
+        <p className="muted">No coverage report yet. The first sync creates it.</p>
       )}
       {state.status === "ok" && state.value !== null && (
         <>
