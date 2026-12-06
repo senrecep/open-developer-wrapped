@@ -735,6 +735,13 @@ export const repoSeenSha = sqliteTable(
     reachable: integer('reachable', { mode: 'boolean' }).default(true).notNull(),
     onDefaultBranch: integer('on_default_branch', { mode: 'boolean' }).default(false).notNull(),
     seenRunId: text('seen_run_id').references(() => syncRun.id, { onDelete: 'set null' }),
+    /**
+     * Co-authors the provider reported for the commit (`CommitDTO.coAuthors`): a JSON array of at most 20
+     * `{"e": string | null, "u": string | null}` objects (normalised email, provider account id). '[]' means the
+     * provider parsed the commit and found none; NULL means no information. Commit messages are never stored here;
+     * page upserts never overwrite parsed data with NULL.
+     */
+    coAuthorsJson: text('co_authors_json'),
   },
   (t) => [
     primaryKey({ columns: [t.repositoryId, t.sha] }),

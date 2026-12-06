@@ -1,11 +1,13 @@
-// Retroactive attribution after alias changes (§10.4, §12.4 step 4): no re-walk and no provider call.
-import type { DateKind } from '@odw/domain';
+// Retroactive attribution after alias changes (§10.4, §12.4 step 4): no provider call. The only re-walks are of
+// filtered repositories (§12.4 filtered mode): one that is no longer eligible leaves the mode (its next run walks
+// unfiltered), and one whose author filter changed gets a targeted repo.commits.
 import { recomputeAttributionAll } from './handlers/attribution.js';
+import { eligibleFilter, exitFilteredMode, updateFilterHash } from './handlers/commits-filtered.js';
 import { detailBatches, shasMissingDetail } from './handlers/detail.js';
 import { shasMissingStats, statsBatches, statsGate } from './handlers/stats.js';
 import type { JobSpec } from './jobs.js';
-import { writeObservation } from './observation.js';
-import { id, type Store } from './store.js';
+import { promoteSeenRow, type PromotableSeenRow } from './observation.js';
+import type { Store } from './store.js';
 import { iso } from './time.js';
 import type { ReattributeResult } from './types.js';
 
@@ -20,19 +22,6 @@ export interface AdapterMethods {
 
 /** The known optional methods of a connection's adapter; `undefined` when no adapter of it was built yet. */
 export type AdapterMethodsLookup = (connectionId: string) => AdapterMethods | undefined;
-
-interface SeenRow {
-  connection_id: string;
-  repository_id: string;
-  sha: string;
-  parents_json: string;
-  author_user_id: string | null;
-  author_email_norm: string | null;
-  author_date: string | null;
-  committer_date: string | null;
-  provider_date: string | null;
-  provider_date_kind: string | null;
-}
 
 /**
  * Reachable stored rows of the developer's connections authored by a non-rejected alias that have no observation
@@ -54,54 +43,54 @@ const PROMOTABLE = `
         OR (a.kind = 'email' AND s.author_email_norm IS NOT NULL AND a.email_norm = s.author_email_norm)))
    ORDER BY s.repository_id, s.sha`;
 
-/** A stored provider date kind; anything unrecognised is 'unknown', never upgraded to a committer date. */
-function storedDateKind(kind: string | null): DateKind {
-  return kind === 'author' || kind === 'committer' ? kind : 'unknown';
-}
-
-function promote(store: Store, row: SeenRow, nowMs: number, now: string): void {
-  const date = (value: string | null) =>
-    value === null
-      ? { status: 'unavailable' as const, reason: 'not_provided', value: null }
-      : { status: 'available' as const, reason: null, value };
-  const providerDate = (row.committer_date ?? row.author_date ?? row.provider_date) as string;
-  const providerDateKind: DateKind =
-    row.committer_date !== null ? 'committer' : row.author_date !== null ? 'author' : storedDateKind(row.provider_date_kind);
-  writeObservation(store, {
-    id: id(nowMs),
-    connectionId: row.connection_id,
-    repositoryId: row.repository_id,
-    sha: row.sha,
-    authorName: null,
-    authorEmailNorm: row.author_email_norm,
-    authorUserId: row.author_user_id,
-    authorLogin: null,
-    authorDisplayName: null,
-    authorIsBot: null,
-    committerUserId: null,
-    committerEmailNorm: null,
-    authorDate: date(row.author_date),
-    // The graph row keeps no raw author date; the stats batch the promotion enqueues fills it (§12.4 step 4).
-    authorDateRaw: null,
-    committerDate: date(row.committer_date),
-    providerDate,
-    providerDateKind,
-    parentShas: JSON.parse(row.parents_json) as string[],
-    message: { mode: 'not_collected', text: null, len: 0, conventionalType: null },
-    coAuthors: { status: 'not_collected', reason: null, json: null },
-    lines: { status: 'not_collected', reason: null, additions: null, deletions: null },
-    files: { status: 'not_collected', reason: null, changedFiles: null },
-    verification: { status: 'not_collected', reason: null, verified: null, verifiedReason: null },
-    source: { origin: 'promoted_from_seen', fields: 'graph' },
-    fetchedAt: now,
-  });
+/**
+ * Filtered repositories of the developer's connections: an ineligible one leaves filtered mode; an eligible one whose
+ * filter hash changed records the new hash and, when a run would walk it (enabled connection, accessible and not
+ * excluded), gets a targeted `repo.commits` (branches walked under the old hash are re-walked from rangeStart - 30 d).
+ */
+function revisitFilteredRepositories(store: Store, developerId: string, now: string, enqueue: EnqueueDetached): void {
+  for (const r of store.all<{
+    repository_id: string;
+    author_filter_hash: string;
+    id: string;
+    developer_id: string;
+    provider: string;
+    instance_base_url: string;
+    external_account_id: string;
+    walkable: number;
+  }>(
+    `SELECT k.repository_id, k.author_filter_hash, c.id, c.developer_id, c.provider, c.instance_base_url, c.external_account_id,
+            (c.status <> 'disabled' AND r.access_state = 'accessible' AND r.excluded_by_user = 0) AS walkable
+       FROM sync_checkpoint k
+       JOIN provider_connection c ON c.id = k.connection_id
+       JOIN repository r ON r.id = k.repository_id
+      WHERE c.developer_id = ? AND k.stream = 'commits' AND k.author_filter_hash IS NOT NULL
+      ORDER BY k.repository_id`,
+    developerId,
+  )) {
+    const filter = eligibleFilter(store, {
+      id: r.id,
+      developerId: r.developer_id,
+      provider: r.provider,
+      instanceBaseUrl: r.instance_base_url,
+      externalAccountId: r.external_account_id,
+    });
+    if (filter === undefined) {
+      exitFilteredMode(store, r.id, r.repository_id, now);
+    } else if (filter.hash !== r.author_filter_hash) {
+      updateFilterHash(store, r.id, r.repository_id, filter.hash, now);
+      // Only a repository a run would walk gets the targeted walk now; any other one re-walks when it is walked again.
+      if (r.walkable === 1) enqueue(r.id, { type: 'repo.commits', payload: { repositoryId: r.repository_id } });
+    }
+  }
 }
 
 /**
  * One transaction: (i) promote, (ii) recompute attribution store-wide, (iii) enqueue `commit.stats` batches (run_id
  * NULL) for attributed SHAs whose stats are missing, when the stats gate is enabled, and (iv) enqueue `commit.detail`
  * batches for promoted observations lacking their detail, when the connection's adapter is known to implement
- * `getCommitDetails` (otherwise the next `repo.commits` of the repository enqueues them). Every developer is processed.
+ * `getCommitDetails` (otherwise the next `repo.commits` of the repository enqueues them). Before that, filtered
+ * repositories are revisited (exit or targeted re-walk). Every developer is processed.
  */
 export function reattribute(
   store: Store,
@@ -113,8 +102,9 @@ export function reattribute(
   return store.tx(() => {
     const result: ReattributeResult = { attributed: 0, unattributed: 0, promoted: 0, statsJobsEnqueued: 0 };
     for (const dev of store.all<{ id: string }>('SELECT id FROM developer ORDER BY id')) {
-      for (const row of store.all<SeenRow>(PROMOTABLE, dev.id)) {
-        promote(store, row, nowMs, now);
+      revisitFilteredRepositories(store, dev.id, now, enqueue);
+      for (const row of store.all<PromotableSeenRow>(PROMOTABLE, dev.id)) {
+        promoteSeenRow(store, row, nowMs, now);
         result.promoted++;
       }
       const delta = recomputeAttributionAll(store, dev.id, now);

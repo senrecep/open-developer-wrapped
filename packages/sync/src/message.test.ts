@@ -17,6 +17,25 @@ describe('parseCommitMessage', () => {
   });
 });
 
+describe('parseCommitMessage co-author trailers (SEC-P8-1)', () => {
+  it('parses pathological trailers in linear time', () => {
+    const n = 200_000;
+    for (const m of [
+      `subject\n\nCo-authored-by: x${' '.repeat(n)}y <x@example.com>`,
+      `subject\n\nCo-authored-by: <${'a@'.repeat(n / 2)}`,
+    ]) {
+      const started = performance.now();
+      parseCommitMessage(m);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+  });
+
+  it('keeps more than 20 co-authors (no adapter cap here)', () => {
+    const trailers = Array.from({ length: 25 }, (_, i) => `Co-authored-by: U${i} <u${i}@example.com>`).join('\n');
+    expect(parseCommitMessage(`feat: x\n\n${trailers}`).coAuthors).toHaveLength(25);
+  });
+});
+
 describe('time', () => {
   it('starts the initial range on 1 January of the previous local year', () => {
     expect(initialRangeStart(new Date('2026-06-01T00:00:00.000Z'), 'UTC')).toBe('2025-01-01T00:00:00.000Z');

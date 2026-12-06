@@ -246,7 +246,7 @@ describe('backups', () => {
     expect(inspectBackup(path)).toEqual({ integrity: 'ok', migrationCount: bundledMigrationCount(), keyIds: ['key-one'] });
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(readdirSync(backupDir())).toEqual(['odw-2026-07-04.db']);
-    expect(bundledMigrationCount()).toBe(5);
+    expect(bundledMigrationCount()).toBe(6);
   });
 
   it('refuses a missing file and reports a damaged one', () => {

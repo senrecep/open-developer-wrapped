@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MIGRATIONS_FOLDER,
+  bundledMigrationCount,
   connectionsRepo,
   disconnectConnection,
   getConnectionOptIns,
@@ -110,7 +111,7 @@ describe('migration 0002', () => {
       `);
       runMigrations(p2.db);
       const applied = p2.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number };
-      expect(applied.n).toBe(5);
+      expect(applied.n).toBe(bundledMigrationCount());
       expect(columns(p2)).toContain('opt_ins_json');
       expect(p2.sqlite.prepare(`select opt_ins_json as o from provider_connection where id = 'c1'`).get()).toEqual({ o: '{}' });
       expect(getConnectionOptIns(p2.db, asConnectionId('c1'))).toEqual({});
@@ -118,7 +119,7 @@ describe('migration 0002', () => {
       expect(p2.sqlite.pragma('foreign_key_check')).toEqual([]);
       // Idempotent: a second run applies nothing.
       runMigrations(p2.db);
-      expect((p2.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number }).n).toBe(5);
+      expect((p2.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number }).n).toBe(bundledMigrationCount());
     } finally {
       p2.close();
     }

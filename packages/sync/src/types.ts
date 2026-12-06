@@ -34,8 +34,13 @@ export interface SyncEngineDeps {
   clock: Clock;
   logger: RedactingLogger;
   limits?: { maxParallel?: number; maxPerConnection?: number };
-  /** Commit-walk tuning; the boundary threshold K defaults to 100 (§12.4 step 3). Tests lower it. */
-  commitWalk?: { boundaryK?: number };
+  /**
+   * Commit-walk tuning (§12.4). `boundaryK`: the boundary threshold K, default 100 (step 3); tests lower it.
+   * `maxPagesOverride`: graph-walk pages per repository per run, replacing the provider's `walkCostCap.defaultMaxPages`;
+   * it has no effect for providers that declare no cost cap (§9.5). `filteredThresholdPerYear`: an eligible repository
+   * with more stored commits than this in the last 365 days switches to the author-filtered walk, default 20,000.
+   */
+  commitWalk?: { boundaryK?: number; maxPagesOverride?: number; filteredThresholdPerYear?: number };
 }
 
 export interface RunView {

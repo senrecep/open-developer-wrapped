@@ -9,6 +9,7 @@ import {
   DuplicateConnectionError,
   MIGRATIONS_FOLDER,
   aliasesRepo,
+  bundledMigrationCount,
   analyticsSettings,
   canonicalCommit,
   canonicalPullRequest,
@@ -116,7 +117,7 @@ describe('migration 0001', () => {
 
       runMigrations(p1.db);
       const applied = p1.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number };
-      expect(applied.n).toBe(5);
+      expect(applied.n).toBe(bundledMigrationCount());
       const conn = connectionsRepo.get(p1.db, asConnectionId('c1'));
       expect(conn).toMatchObject({ login: '', scopes: [], writeCapable: false, status: 'active' });
       const alias = p1.db.select().from(identityAlias).where(eq(identityAlias.id, 'al1')).get();

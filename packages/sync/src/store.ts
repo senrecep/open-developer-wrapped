@@ -258,11 +258,15 @@ export interface Checkpoint {
   stream: string;
   cursor: string | null;
   queryHash: string;
+  /** Filtered commit walk (§12.4): sha256 of the author filter; non-NULL on the 'commits' checkpoint while filtered. */
+  authorFilterHash: string | null;
   highWatermark: string | null;
   maxObservedDate: string | null;
   lastTipSha: string | null;
   rangeStart: string;
   lastCompletedAt: string | null;
+  /** Filtered commit walk (§12.4): when the last weekly reachability re-walk completed. */
+  lastReconciledAt: string | null;
   status: 'idle' | 'in_progress' | 'partial' | 'failed';
   walkMode: 'default' | 'excluded' | 'include_only' | null;
   restartCount: number;
@@ -270,8 +274,10 @@ export interface Checkpoint {
 }
 
 const CHECKPOINT_COLS = `id, connection_id AS connectionId, repository_id AS repositoryId, stream, cursor, query_hash AS queryHash,
-  high_watermark AS highWatermark, max_observed_date AS maxObservedDate, last_tip_sha AS lastTipSha, range_start AS rangeStart,
-  last_completed_at AS lastCompletedAt, status, walk_mode AS walkMode, restart_count AS restartCount, incomplete_runs AS incompleteRuns`;
+  author_filter_hash AS authorFilterHash, high_watermark AS highWatermark, max_observed_date AS maxObservedDate,
+  last_tip_sha AS lastTipSha, range_start AS rangeStart, last_completed_at AS lastCompletedAt,
+  last_reconciled_at AS lastReconciledAt, status, walk_mode AS walkMode, restart_count AS restartCount,
+  incomplete_runs AS incompleteRuns`;
 
 export function getCheckpoint(
   store: Store,
@@ -306,18 +312,23 @@ export type CheckpointPatch = Partial<Omit<Checkpoint, 'id' | 'connectionId' | '
 const PATCH_COLUMNS: Record<keyof CheckpointPatch, string> = {
   cursor: 'cursor',
   queryHash: 'query_hash',
+  authorFilterHash: 'author_filter_hash',
   highWatermark: 'high_watermark',
   maxObservedDate: 'max_observed_date',
   lastTipSha: 'last_tip_sha',
   rangeStart: 'range_start',
   lastCompletedAt: 'last_completed_at',
+  lastReconciledAt: 'last_reconciled_at',
   status: 'status',
   walkMode: 'walk_mode',
   restartCount: 'restart_count',
   incompleteRuns: 'incomplete_runs',
 };
 
-/** Creates the checkpoint (rangeStart and queryHash required then) or applies `patch` to it. */
+/**
+ * Creates the checkpoint (rangeStart and queryHash required then) or applies `patch` to it. An undefined patch field is
+ * left as it is; null clears a nullable column.
+ */
 export function upsertCheckpoint(
   store: Store,
   key: { connectionId: string; repositoryId: string | null; stream: string },
@@ -328,20 +339,23 @@ export function upsertCheckpoint(
   if (existing === undefined) {
     if (patch.rangeStart === undefined) throw new Error('a new checkpoint needs rangeStart');
     store.run(
-      `INSERT INTO sync_checkpoint (id, connection_id, repository_id, stream, cursor, query_hash, high_watermark, max_observed_date,
-         last_tip_sha, range_start, last_completed_at, status, walk_mode, restart_count, incomplete_runs, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO sync_checkpoint (id, connection_id, repository_id, stream, cursor, query_hash, author_filter_hash, high_watermark,
+         max_observed_date, last_tip_sha, range_start, last_completed_at, last_reconciled_at, status, walk_mode, restart_count,
+         incomplete_runs, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id(Date.parse(now)),
       key.connectionId,
       key.repositoryId,
       key.stream,
       patch.cursor ?? null,
       patch.queryHash ?? '',
+      patch.authorFilterHash ?? null,
       patch.highWatermark ?? null,
       patch.maxObservedDate ?? null,
       patch.lastTipSha ?? null,
       patch.rangeStart,
       patch.lastCompletedAt ?? null,
+      patch.lastReconciledAt ?? null,
       patch.status ?? 'idle',
       patch.walkMode ?? null,
       patch.restartCount ?? 0,

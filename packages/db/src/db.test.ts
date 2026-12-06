@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MIGRATIONS_FOLDER,
+  bundledMigrationCount,
   credentials,
   developer,
   openDatabase,
@@ -106,7 +107,7 @@ describe('migrations', () => {
     }
     expect(() => runMigrations(handle.db)).not.toThrow();
     const applied = handle.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number };
-    expect(applied.n).toBe(5);
+    expect(applied.n).toBe(bundledMigrationCount());
   });
 
   it('resolves the migrations folder next to the package', () => {

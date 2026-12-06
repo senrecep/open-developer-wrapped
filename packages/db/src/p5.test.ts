@@ -85,10 +85,13 @@ const snap = (o: Partial<NewReportSnapshot> = {}): NewReportSnapshot => ({
 });
 
 describe('migration 0004', () => {
-  it('is the last journal entry, and the journal matches the SQL files', () => {
+  it('is journal entry 4, sorts before 0005, and the journal matches the SQL files', () => {
     const j = journal();
     expect(j.entries.map((e) => e.idx)).toEqual(j.entries.map((_, i) => i));
-    expect(j.entries.at(-1)?.tag).toBe('0004_p5_report_snapshot');
+    const tags = j.entries.map((e) => e.tag);
+    expect(tags[4]).toBe('0004_p5_report_snapshot');
+    expect(tags.indexOf('0004_p5_report_snapshot')).toBeLessThan(tags.indexOf('0005_p8_hardening'));
+    expect([...tags].sort()).toEqual(tags);
     for (const e of j.entries) expect(readFileSync(join(MIGRATIONS_FOLDER, `${e.tag}.sql`), 'utf8').length).toBeGreaterThan(0);
     const meta = JSON.parse(readFileSync(join(MIGRATIONS_FOLDER, 'meta', '0004_snapshot.json'), 'utf8')) as {
       prevId: string;

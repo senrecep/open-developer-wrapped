@@ -2,7 +2,8 @@
 // promotion of stored repo_seen_sha rows (§10.4), so both keep the same column/CHECK combinations. The canonical row is
 // recomputed from every observation of its SHA in provider priority order (connection created_at, connection id, then
 // repository id; the order analytics `buildCanonical` uses), so it never depends on which connection wrote first.
-import type { Store } from './store.js';
+import type { DateKind } from '@odw/domain';
+import { id, type Store } from './store.js';
 
 /** A facet stored as `<facet>_status` + `<facet>_reason` (+ value columns). */
 export interface Facet {
@@ -255,4 +256,66 @@ export function repairCanonicalCommits(store: Store): number {
   );
   for (const r of shas) recomputeCanonical(store, r.sha);
   return shas.length;
+}
+
+/** A stored `repo_seen_sha` row with its repository's connection, as promotion reads it. */
+export interface PromotableSeenRow {
+  connection_id: string;
+  repository_id: string;
+  sha: string;
+  parents_json: string;
+  author_user_id: string | null;
+  author_email_norm: string | null;
+  author_date: string | null;
+  committer_date: string | null;
+  provider_date: string | null;
+  provider_date_kind: string | null;
+}
+
+/** A stored provider date kind; anything unrecognised is 'unknown', never upgraded to a committer date. */
+function storedDateKind(kind: string | null): DateKind {
+  return kind === 'author' || kind === 'committer' ? kind : 'unknown';
+}
+
+/**
+ * Writes the observation of a stored graph row (§10.4, §12.4 step 4): identity and dates from the row, every other
+ * facet `not_collected`, `source.origin = 'promoted_from_seen'`. The row must carry at least one date. The message,
+ * verification and raw author date come later from `commit.detail` (or a stats batch).
+ */
+export function promoteSeenRow(store: Store, row: PromotableSeenRow, nowMs: number, now: string): void {
+  const date = (value: string | null) =>
+    value === null
+      ? { status: 'unavailable' as const, reason: 'not_provided', value: null }
+      : { status: 'available' as const, reason: null, value };
+  const providerDate = (row.committer_date ?? row.author_date ?? row.provider_date) as string;
+  const providerDateKind: DateKind =
+    row.committer_date !== null ? 'committer' : row.author_date !== null ? 'author' : storedDateKind(row.provider_date_kind);
+  writeObservation(store, {
+    id: id(nowMs),
+    connectionId: row.connection_id,
+    repositoryId: row.repository_id,
+    sha: row.sha,
+    authorName: null,
+    authorEmailNorm: row.author_email_norm,
+    authorUserId: row.author_user_id,
+    authorLogin: null,
+    authorDisplayName: null,
+    authorIsBot: null,
+    committerUserId: null,
+    committerEmailNorm: null,
+    authorDate: date(row.author_date),
+    // The graph row keeps no raw author date; the stats batch the promotion enqueues fills it (§12.4 step 4).
+    authorDateRaw: null,
+    committerDate: date(row.committer_date),
+    providerDate,
+    providerDateKind,
+    parentShas: JSON.parse(row.parents_json) as string[],
+    message: { mode: 'not_collected', text: null, len: 0, conventionalType: null },
+    coAuthors: { status: 'not_collected', reason: null, json: null },
+    lines: { status: 'not_collected', reason: null, additions: null, deletions: null },
+    files: { status: 'not_collected', reason: null, changedFiles: null },
+    verification: { status: 'not_collected', reason: null, verified: null, verifiedReason: null },
+    source: { origin: 'promoted_from_seen', fields: 'graph' },
+    fetchedAt: now,
+  });
 }

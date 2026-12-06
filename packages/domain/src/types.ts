@@ -91,6 +91,19 @@ export interface CapabilitySemantics {
   dateCaveat?: string;
   /** The adapter honours `CommitQuery.exclude` (per-branch walks exclude the default branch, §12.4 step 3). */
   branchExclude?: boolean;
+  /**
+   * Client-side cost cap for commit walks the provider cannot bound server-side (§9.5). `defaultMaxPages` is the
+   * number of commit-walk pages one sync run may fetch per repository, counted across all branch walks. When the
+   * budget runs out the walk checkpoints its cursor and resumes on the next run (a capped stream has not ended);
+   * the run raises a `heuristic_stop` issue. Absent: no cap.
+   */
+  walkCostCap?: { defaultMaxPages: number };
+  /**
+   * The adapter honours `CommitQuery.authorFilter.externalUserId` (an id filter that also matches commits under the
+   * account's provider-linked emails) and `CommitQuery.since`. Enables the filtered commit walk for repositories
+   * whose yearly commit volume exceeds the configured threshold (§12.4 filtered mode).
+   */
+  authorFilteredWalk?: boolean;
 }
 
 export interface ResolvedCapabilities {

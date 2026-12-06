@@ -24,6 +24,10 @@ export interface HandlerContext {
   clockNow(): Date;
   /** Commit-walk boundary threshold K (§12.4 step 3). */
   boundaryK: number;
+  /** Replaces the provider's `walkCostCap.defaultMaxPages` (only for providers that declare a cost cap, §9.5). */
+  maxPagesOverride?: number;
+  /** Commits per year (within now - 365 d) above which an eligible repository switches to the filtered walk. */
+  filteredThresholdPerYear: number;
   enqueue(spec: JobSpec): void;
 }
 

@@ -1,7 +1,7 @@
 // Job queue, state machine and run lifecycle (§12.1-§12.3). Single process; event-driven pump.
 import { enqueueJob, type EnqueueJobResult } from '@odw/db';
 import { isProviderFailure, type ProviderAdapter, type ProviderError, type ProviderRegistry } from '@odw/provider-sdk';
-import { DEFAULT_BOUNDARY_K, repoCommits } from './handlers/commits.js';
+import { DEFAULT_BOUNDARY_K, DEFAULT_FILTERED_THRESHOLD_PER_YEAR, repoCommits } from './handlers/commits.js';
 import { coverageCheck } from './handlers/coverage.js';
 import type { ConnectionRow, HandlerContext, HandlerResult } from './handlers/context.js';
 import { discover } from './handlers/discover.js';
@@ -427,6 +427,8 @@ class Engine implements TestableSyncEngine {
       nowMs: () => this.nowMs(),
       clockNow: () => this.deps.clock.now(),
       boundaryK: this.deps.commitWalk?.boundaryK ?? DEFAULT_BOUNDARY_K,
+      ...(this.deps.commitWalk?.maxPagesOverride !== undefined ? { maxPagesOverride: this.deps.commitWalk.maxPagesOverride } : {}),
+      filteredThresholdPerYear: this.deps.commitWalk?.filteredThresholdPerYear ?? DEFAULT_FILTERED_THRESHOLD_PER_YEAR,
       enqueue: (spec) => {
         if (signal.aborted) throw signal.reason;
         this.enqueue(conn.id, job.run_id, spec);

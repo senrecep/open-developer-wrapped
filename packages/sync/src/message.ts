@@ -1,6 +1,6 @@
 // Commit message parsing (§11.4). The parser runs on every commit message; only the derived facts (length,
 // conventional type, co-author emails) leave this module unless the user stores messages.
-import { normalizeEmail } from '@odw/domain';
+import { coAuthorTrailerEmail } from '@odw/provider-sdk';
 
 export interface ParsedCommitMessage {
   /** Length in UTF-16 code units of the whole message. */
@@ -12,8 +12,6 @@ export interface ParsedCommitMessage {
 }
 
 const CONVENTIONAL_RE = /^([A-Za-z][A-Za-z0-9-]{0,31})(?:\([^()\r\n]{0,64}\))?!?: \S/;
-const CO_AUTHOR_RE = /^co-authored-by:[ \t]*(.*?)[ \t]*$/i;
-const EMAIL_IN_ANGLES_RE = /<([^<>\s]+@[^<>\s]+)>/;
 
 export function parseCommitMessage(m: string): ParsedCommitMessage {
   const lines = m.split(/\r\n|\n|\r/);
@@ -22,12 +20,9 @@ export function parseCommitMessage(m: string): ParsedCommitMessage {
   const coAuthors: string[] = [];
   const seen = new Set<string>();
   for (const line of lines.slice(1)) {
-    const t = CO_AUTHOR_RE.exec(line.trim());
-    if (!t) continue;
-    const e = EMAIL_IN_ANGLES_RE.exec(t[1] ?? '');
-    if (!e || e[1] === undefined) continue;
-    const email = normalizeEmail(e[1]);
-    if (seen.has(email)) continue;
+    // The shared linear-time trailer parser (SEC-P8-1); unlike the adapters' list, this one is not capped at 20.
+    const email = coAuthorTrailerEmail(line);
+    if (email === null || seen.has(email)) continue;
     seen.add(email);
     coAuthors.push(email);
   }

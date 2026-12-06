@@ -66,6 +66,33 @@ export interface SyncIssueGroup {
   count: number;
 }
 
+/**
+ * One co-author candidate (P8): a reachable non-merge walked SHA with its dates, author and stored co-authors.
+ * `coAuthorsJson` is NULL when the provider gave no co-author information, else a JSON array of {"e","u"} objects.
+ */
+export interface CoAuthorCandidateRow {
+  repositoryId: string;
+  connectionId: string;
+  sha: string;
+  authorDate: string | null;
+  committerDate: string | null;
+  providerDate: string | null;
+  providerDateKind: string | null;
+  authorUserId: string | null;
+  authorEmailNorm: string | null;
+  onDefaultBranch: boolean;
+  coAuthorsJson: string | null;
+}
+
+/** An unresolved repository-scoped sync issue that changes how coverage is read ('heuristic_stop', 'filtered_mode'). */
+export interface OpenRepoIssue {
+  repositoryId: string;
+  code: string;
+}
+
+/** Repository-scoped sync issue codes the coverage reading needs. */
+const COVERAGE_ISSUE_CODES: readonly string[] = Object.freeze(['heuristic_stop', 'filtered_mode']);
+
 /** Every stored row the analytics input is built from. */
 export interface AnalyticsRows {
   /** The primary developer (oldest row), or undefined before the first connection created one. */
@@ -91,6 +118,12 @@ export interface AnalyticsRows {
   /** Repo-level 'commits' checkpoints. */
   commitCheckpoints: CheckpointRecord[];
   latestCommitJobs: RepoCommitsJobState[];
+  /** Co-author candidates of every repository (reachable, at most one parent), by repository then SHA. */
+  coAuthorRows: CoAuthorCandidateRow[];
+  /** Repositories whose 'commits' checkpoint lists only the developer's commits (author_filter_hash set), sorted. */
+  filteredRepositoryIds: string[];
+  /** Unresolved 'heuristic_stop' / 'filtered_mode' issues per repository (deduplicated), sorted. */
+  openCoverageIssues: OpenRepoIssue[];
 }
 
 function errorCode(lastErrorJson: string | null): string | null {
@@ -173,6 +206,56 @@ export const readModel = {
       out.push({ repositoryId: r.repositoryId, state: r.state, lastErrorCode: errorCode(r.lastErrorJson) });
     }
     return out.sort((a, b) => (a.repositoryId < b.repositoryId ? -1 : a.repositoryId > b.repositoryId ? 1 : 0));
+  },
+
+  /**
+   * Co-author candidates: reachable walked SHAs with at most one parent (merges excluded), of every repository, with
+   * the owning connection. Selection, exclusion and the period are applied by analytics.
+   */
+  coAuthorRows(db: DbExecutor): CoAuthorCandidateRow[] {
+    return db
+      .select({
+        repositoryId: repoSeenSha.repositoryId,
+        connectionId: repository.connectionId,
+        sha: repoSeenSha.sha,
+        authorDate: repoSeenSha.authorDate,
+        committerDate: repoSeenSha.committerDate,
+        providerDate: repoSeenSha.providerDate,
+        providerDateKind: repoSeenSha.providerDateKind,
+        authorUserId: repoSeenSha.authorUserId,
+        authorEmailNorm: repoSeenSha.authorEmailNorm,
+        onDefaultBranch: repoSeenSha.onDefaultBranch,
+        coAuthorsJson: repoSeenSha.coAuthorsJson,
+      })
+      .from(repoSeenSha)
+      .innerJoin(repository, eq(repository.id, repoSeenSha.repositoryId))
+      .where(and(eq(repoSeenSha.reachable, true), sql`json_array_length(${repoSeenSha.parentsJson}) <= 1`))
+      .orderBy(asc(repoSeenSha.repositoryId), asc(repoSeenSha.sha))
+      .all();
+  },
+
+  /** Repositories in filtered mode: a 'commits' checkpoint with an author filter hash. */
+  filteredRepositoryIds(db: DbExecutor): string[] {
+    const rows = db
+      .selectDistinct({ repositoryId: syncCheckpoint.repositoryId })
+      .from(syncCheckpoint)
+      .where(and(eq(syncCheckpoint.stream, REPO_COMMITS_STREAM), isNotNull(syncCheckpoint.repositoryId), isNotNull(syncCheckpoint.authorFilterHash)))
+      .orderBy(asc(syncCheckpoint.repositoryId))
+      .all();
+    return rows.map((r) => r.repositoryId).filter((r): r is string => r !== null);
+  },
+
+  /** Unresolved repository-scoped 'heuristic_stop' / 'filtered_mode' issues, one per (repository, code). */
+  openCoverageIssues(db: DbExecutor): OpenRepoIssue[] {
+    const rows = db
+      .selectDistinct({ repositoryId: syncIssue.repositoryId, code: syncIssue.code })
+      .from(syncIssue)
+      .where(and(isNull(syncIssue.resolvedAt), isNotNull(syncIssue.repositoryId), inArray(syncIssue.code, [...COVERAGE_ISSUE_CODES])))
+      .all();
+    return rows
+      .filter((r): r is OpenRepoIssue => r.repositoryId !== null)
+      .map((r) => ({ repositoryId: r.repositoryId, code: r.code }))
+      .sort((a, b) => cmp(a.repositoryId, b.repositoryId) || cmp(a.code, b.code));
   },
 
   /** Unresolved issues grouped by (code, repository); ordered by code, then full name (connection-level first). */
@@ -264,6 +347,9 @@ export const readModel = {
         calendar: tx.select().from(contributionDay).orderBy(asc(contributionDay.connectionId), asc(contributionDay.date)).all(),
         commitCheckpoints: readModel.commitCheckpoints(tx),
         latestCommitJobs: readModel.latestCommitJobs(tx),
+        coAuthorRows: readModel.coAuthorRows(tx),
+        filteredRepositoryIds: readModel.filteredRepositoryIds(tx),
+        openCoverageIssues: readModel.openCoverageIssues(tx),
       };
     });
   },

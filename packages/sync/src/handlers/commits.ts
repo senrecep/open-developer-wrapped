@@ -1,11 +1,7 @@
 // repo.commits: per-branch frontier walks, reachability, observation pass and attribution (§12.4).
-import { normalizeEmail, type Availability } from '@odw/domain';
 import { isProviderFailure, type BranchDTO, type CommitDTO, type Cursor, type RepoRef } from '@odw/provider-sdk';
-import { messageColumns, verificationColumns } from '../commit-detail.js';
-import { writeObservation, type Facet } from '../observation.js';
 import {
   getCheckpoint,
-  id,
   recordIssue,
   resolveIssues,
   upsertCheckpoint,
@@ -15,11 +11,25 @@ import { addMs, initialRangeStart, MS_PER_DAY } from '../time.js';
 import { Frontier, type RowSource, type TraversalOptions, type WalkRow } from '../walk/traversal.js';
 import { developerTimeZone, primarySource, upsertCoverageItem } from '../store.js';
 import { recomputeAttributionAll } from './attribution.js';
+import { promoteSeenRow, type PromotableSeenRow } from '../observation.js';
+import { avail, insertObservation, storePage, storedSemantics } from './commit-rows.js';
+import {
+  eligibleFilter,
+  enterFilteredMode,
+  exitFilteredMode,
+  filteredWalk,
+  overFilteredThreshold,
+  recordFilteredMode,
+  updateFilterHash,
+  type AuthorFilter,
+} from './commits-filtered.js';
 import type { HandlerContext, HandlerResult } from './context.js';
 import { detailBatches, shasMissingDetail } from './detail.js';
 import { shasMissingStats, statsBatches, statsGate } from './stats.js';
 
 export const DEFAULT_BOUNDARY_K = 100;
+/** Default `commitWalk.filteredThresholdPerYear`: commits per year above which an eligible repository walks filtered. */
+export const DEFAULT_FILTERED_THRESHOLD_PER_YEAR = 20_000;
 
 interface RepoRow {
   id: string;
@@ -81,46 +91,29 @@ function defaultWindow(store: Store, repoId: string, defaultTip: string, opts: T
   return new Set(new Frontier(new OpenRows(new DbRows(store, repoId)), defaultTip, opts).traversed());
 }
 
-function avail<T>(a: Availability<T> | undefined): T | null {
-  return a !== undefined && a.status === 'available' ? a.value : null;
-}
-
-function statusOf(a: Availability<unknown> | undefined): [string, string | null] {
-  if (a === undefined) return ['not_collected', null];
-  if (a.status === 'unavailable') return ['unavailable', a.reason];
-  if (a.status === 'not_collected') return ['not_collected', a.reason ?? null];
-  return ['available', null];
-}
-
-function authorEmail(c: CommitDTO): string | null {
-  return c.author.email === undefined ? null : normalizeEmail(c.author.email) || null;
-}
-
-/** Commits stored as rows; the per-page transaction never touches closed/old_run/is_boundary. */
-function storePage(ctx: HandlerContext, repoId: string, page: CommitDTO[]): void {
-  for (const c of page) {
-    ctx.store.run(
-      `INSERT INTO repo_seen_sha (repository_id, sha, parents_json, author_user_id, author_email_norm, author_date, committer_date,
-                                  provider_date, provider_date_kind, seen_run_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (repository_id, sha) DO UPDATE SET seen_run_id = excluded.seen_run_id`,
-      repoId,
-      c.sha,
-      JSON.stringify(c.parentShas),
-      c.author.externalUserId ?? null,
-      authorEmail(c),
-      avail(c.authorDate),
-      avail(c.committerDate),
-      c.providerDate,
-      c.providerDateKind,
-      ctx.runId,
-    );
-  }
-}
-
 interface WalkResult {
   complete: boolean;
+  /** The walk stopped because the run's page budget ran out (§9.5); its cursor is checkpointed for the next run. */
+  capped?: boolean;
+  /** The walk stopped because `afterPage` asked for the switch to filtered mode; not an incomplete run. */
+  switched?: boolean;
+  /**
+   * A continuation (`WalkOptions.continuation`) gave up on its carried stream (stale cursor, or the stream ended with
+   * M ≠ ∅); its cursor was dropped and the branch is walked from its current tip next. Not an incomplete run.
+   */
+  abandoned?: boolean;
 }
+
+/**
+ * The client-side cost cap of one repo.commits run (§9.5): graph-walk pages fetched across all branch walks of the
+ * repository. Absent when the provider declares no `walkCostCap`.
+ */
+export interface PageBudget {
+  readonly max: number;
+  used: number;
+}
+
+const exhausted = (b: PageBudget | undefined): boolean => b !== undefined && b.used >= b.max;
 
 type WalkMode = 'default' | 'excluded' | 'include_only';
 
@@ -129,6 +122,14 @@ interface WalkOptions {
   /** Set when the provider honours `CommitQuery.exclude` and this is a non-default branch. */
   exclude?: { name: string; tipSha: string };
   mainComplete: boolean;
+  budget?: PageBudget;
+  /** Checked after every stored page; true stops the walk for the switch to filtered mode. */
+  afterPage?: () => boolean;
+  /**
+   * The walk finishes a checkpointed stream that started at an earlier tip (`branch.tipSha` is that tip, see
+   * {@link carriedWalk}): it never restarts; where it would, it is abandoned instead.
+   */
+  continuation?: boolean;
 }
 
 /** `walk_not_converging` limits (§12.4 "Why this terminates", §17.1 K12). */
@@ -255,10 +256,23 @@ async function walkBranch(
     });
   };
 
+  // A branch the run's page budget no longer reaches is skipped, untouched; it is walked on a later run.
+  if (!frontier.done && exhausted(opts.budget)) return { complete: false, capped: true };
+
   let complete = false;
+  let switched = false;
+  let abandoned = false;
   let failure: unknown = null;
+  // A continuation that cannot finish its carried stream drops the cursor; the current tip is walked next.
+  const abandon = (): WalkResult => {
+    abandoned = true;
+    upsertCheckpoint(store, key, { queryHash: hashOf(mode), cursor: null, status: 'in_progress', walkMode: mode, rangeStart: oldBefore }, ctx.now());
+    return { complete: false, abandoned: true };
+  };
   try {
     while (!frontier.done) {
+      // The budget ran out before a new stream (after a restart or an include_only switch): resume next run.
+      if (exhausted(opts.budget)) return { complete: false, capped: true };
       const resumed = cursor !== undefined;
       try {
         for await (const page of ctx.adapter.listCommits(
@@ -290,11 +304,20 @@ async function walkBranch(
             );
           });
           frontier.arrive(page.items.map((c) => c.sha));
+          if (opts.budget !== undefined) opts.budget.used++;
+          if (opts.afterPage?.() === true) {
+            switched = true;
+            return { complete: false, switched: true };
+          }
           if (frontier.done) break;
+          // Out of budget with more pages to come: the stream has not ended (no restart, no missing_parent). The
+          // cursor checkpointed above resumes the walk on the next run.
+          if (exhausted(opts.budget) && page.next !== undefined) return { complete: false, capped: true };
         }
       } catch (e) {
         // A stale resume cursor: the walk restarts from the tip.
         if (resumed && isProviderFailure(e) && e.error.kind === 'InvalidResponse') {
+          if (opts.continuation === true) return abandon();
           restart();
           continue;
         }
@@ -303,6 +326,7 @@ async function walkBranch(
       if (frontier.done) break;
       // The stream ended with M ≠ ∅.
       if (resumed) {
+        if (opts.continuation === true) return abandon();
         restart();
         continue;
       }
@@ -370,7 +394,9 @@ async function walkBranch(
   } finally {
     // A run that leaves this walk incomplete (deferred, or failed for good) counts towards `walk_not_converging`.
     // An abort (stop or cancel) and an error the engine retries within the same run do not end the run.
-    if (!complete && !ctx.signal.aborted && (failure === null || !retriedWithinRun(failure))) {
+    // A switch to filtered mode replaces the walk: it is not counted either.
+    // An abandoned continuation is followed by the walk of the current tip in the same run, which counts instead.
+    if (!complete && !switched && !abandoned && !ctx.signal.aborted && (failure === null || !retriedWithinRun(failure))) {
       store.tx(() => {
         const before = getCheckpoint(store, conn.id, repo.id, stream);
         const after = upsertCheckpoint(
@@ -387,6 +413,73 @@ async function walkBranch(
       });
     }
   }
+}
+
+/**
+ * The checkpointed stream a branch walk should finish before walking its current tip (F1, P8 hardening): the branch
+ * checkpoint holds a cursor of a graph walk that started at an earlier tip (or with an earlier excluded tip), in the
+ * mode the walk would use now, and that earlier tip is stored. Adapters scope a commit cursor to the repository, the
+ * branch name and the excluded branch names, never to a tip SHA, so the cursor still resumes that stream after a
+ * push. Without this, a walk stopped by the cost cap would restart from every new tip and never get past the first
+ * capped pages of a branch that moves between runs. Undefined when there is nothing to carry over.
+ */
+function carriedWalk(
+  ctx: HandlerContext,
+  repoId: string,
+  branch: BranchDTO,
+  exclude: { name: string; tipSha: string } | undefined,
+): { branch: BranchDTO; exclude?: { name: string; tipSha: string } } | undefined {
+  const cp = getCheckpoint(ctx.store, ctx.conn.id, repoId, `commits@${branch.name}`);
+  if (cp === undefined || cp.cursor === null || cp.walkMode === null) return undefined;
+  // `graph:<tip>`, `graph:<tip>:include_only` or `graph:<tip>:exclude:<excluded tip>` (walkBranch's hashOf).
+  const parts = cp.queryHash.split(':');
+  if (parts[0] !== 'graph' || parts[1] === undefined || parts[1] === '') return undefined;
+  const tip = parts[1];
+  let current: string;
+  let carriedExclude: { name: string; tipSha: string } | undefined;
+  if (parts.length === 2 && cp.walkMode === 'default' && exclude === undefined) {
+    current = `graph:${branch.tipSha}`;
+  } else if (parts.length === 3 && parts[2] === 'include_only' && cp.walkMode === 'include_only' && exclude !== undefined) {
+    current = `graph:${branch.tipSha}:include_only`;
+    carriedExclude = exclude;
+  } else if (parts.length === 4 && parts[2] === 'exclude' && parts[3] && cp.walkMode === 'excluded' && exclude !== undefined) {
+    current = `graph:${branch.tipSha}:exclude:${exclude.tipSha}`;
+    carriedExclude = { name: exclude.name, tipSha: parts[3] };
+  } else {
+    return undefined;
+  }
+  // Same tips: walkBranch resumes the cursor itself.
+  if (cp.queryHash === current) return undefined;
+  const stored = ctx.store.get<{ n: number }>('SELECT 1 AS n FROM repo_seen_sha WHERE repository_id = ? AND sha = ?', repoId, tip);
+  if (stored === undefined) return undefined;
+  return { branch: { ...branch, tipSha: tip as BranchDTO['tipSha'] }, ...(carriedExclude !== undefined ? { exclude: carriedExclude } : {}) };
+}
+
+/**
+ * One branch walk under the run's budget: first the carried stream of an earlier tip, if any ({@link carriedWalk}),
+ * resumed from its cursor until it completes, is capped or is abandoned; then the walk of the current tip, which
+ * after a completed carried stream only has to read the pages above the earlier tip.
+ */
+async function walkBranchResuming(
+  ctx: HandlerContext,
+  repo: RepoRow,
+  ref: RepoRef,
+  branch: BranchDTO,
+  oldBefore: string,
+  opts: WalkOptions,
+): Promise<WalkResult> {
+  // Capped walks only: an uncapped walk always finishes in one run, so a leftover cursor there is a failed run's and is dropped.
+  const carried = opts.budget !== undefined ? carriedWalk(ctx, repo.id, branch, opts.exclude) : undefined;
+  if (carried !== undefined) {
+    const { exclude: _current, ...rest } = opts;
+    const first = await walkBranch(ctx, repo, ref, carried.branch, oldBefore, {
+      ...rest,
+      ...(carried.exclude !== undefined ? { exclude: carried.exclude } : {}),
+      continuation: true,
+    });
+    if (first.capped === true || first.switched === true) return first;
+  }
+  return walkBranch(ctx, repo, ref, branch, oldBefore, opts);
 }
 
 /** Drops the per-branch checkpoints (and their open walk issues) of branches a complete listing no longer has. */
@@ -412,13 +505,21 @@ function dropStaleBranchCheckpoints(ctx: HandlerContext, repoId: string, listed:
 
 /** True when the connection's stored capabilities say the adapter honours `CommitQuery.exclude`. */
 function branchExcludeSupported(ctx: HandlerContext): boolean {
-  const row = ctx.store.get<{ capabilities_json: string | null }>(
-    'SELECT capabilities_json FROM provider_connection WHERE id = ?',
-    ctx.conn.id,
-  );
-  if (row?.capabilities_json == null) return false;
-  const caps = JSON.parse(row.capabilities_json) as { semantics?: { branchExclude?: unknown } };
-  return caps.semantics?.branchExclude === true;
+  return storedSemantics(ctx.store, ctx.conn.id)['branchExclude'] === true;
+}
+
+const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1;
+
+/**
+ * The run's page budget (§9.5): only for a connection whose stored semantics declare `walkCostCap`; the engine's
+ * `commitWalk.maxPagesOverride` replaces the provider default. No cap otherwise, whatever the override.
+ */
+function pageBudget(ctx: HandlerContext): PageBudget | undefined {
+  const cap = storedSemantics(ctx.store, ctx.conn.id)['walkCostCap'];
+  if (typeof cap !== 'object' || cap === null) return undefined;
+  const fallback = (cap as { defaultMaxPages?: unknown }).defaultMaxPages;
+  const max = positiveInt(ctx.maxPagesOverride) ? ctx.maxPagesOverride : positiveInt(fallback) ? fallback : undefined;
+  return max === undefined ? undefined : { max, used: 0 };
 }
 
 function closure(store: Store, repoId: string, tips: string[]): Set<string> {
@@ -498,50 +599,26 @@ function wantedShas(ctx: HandlerContext, repoId: string): Set<string> {
   return new Set(rows.map((r) => r.sha));
 }
 
-function facet<T>(a: Availability<T> | undefined): Facet & { value: T | null } {
-  const [status, reason] = statusOf(a);
-  return { status: status as Facet['status'], reason, value: avail(a) };
-}
-
-function insertObservation(ctx: HandlerContext, repoId: string, c: CommitDTO): void {
+/**
+ * Promotes the stored graph rows of `shas` (own commits without an observation) in one transaction and returns the
+ * promoted SHAs. Rows without any date are skipped (`promoteSeenRow` needs a provider date).
+ */
+function promoteWanted(ctx: HandlerContext, repoId: string, shas: ReadonlySet<string>): string[] {
   const { store } = ctx;
-  const { message, coAuthors } = messageColumns(store, c.message);
-  const lines = facet(c.stats?.additions);
-  const files = facet(c.stats?.changedFiles);
-  const additions = avail(c.stats?.additions);
-  const deletions = avail(c.stats?.deletions);
-  const linesOk = lines.status === 'available' && additions !== null && deletions !== null;
-  writeObservation(store, {
-    id: id(ctx.nowMs()),
-    connectionId: ctx.conn.id,
-    repositoryId: repoId,
-    sha: c.sha,
-    authorName: c.author.displayName ?? null,
-    authorEmailNorm: authorEmail(c),
-    authorUserId: c.author.externalUserId ?? null,
-    authorLogin: c.author.username ?? null,
-    authorDisplayName: c.author.displayName ?? null,
-    authorIsBot: c.author.isBot === undefined ? null : c.author.isBot ? 1 : 0,
-    committerUserId: c.committer?.externalUserId ?? null,
-    committerEmailNorm: c.committer?.email === undefined ? null : normalizeEmail(c.committer.email) || null,
-    authorDate: facet(c.authorDate),
-    authorDateRaw: c.authorDateRaw ?? null,
-    committerDate: facet(c.committerDate),
-    providerDate: c.providerDate,
-    providerDateKind: c.providerDateKind,
-    parentShas: c.parentShas,
-    message,
-    coAuthors,
-    lines: {
-      status: linesOk ? 'available' : lines.status === 'available' ? 'unavailable' : lines.status,
-      reason: linesOk ? null : lines.status === 'available' ? 'incomplete' : lines.reason,
-      additions: linesOk ? additions : null,
-      deletions: linesOk ? deletions : null,
-    },
-    files: { status: files.status, reason: files.reason, changedFiles: files.value },
-    verification: verificationColumns(c.verification),
-    source: { fields: 'full' },
-    fetchedAt: ctx.now(),
+  return store.tx(() => {
+    const rows = store.all<PromotableSeenRow>(
+      `SELECT ? AS connection_id, s.repository_id, s.sha, s.parents_json, s.author_user_id, s.author_email_norm,
+              s.author_date, s.committer_date, s.provider_date, s.provider_date_kind
+         FROM repo_seen_sha s
+        WHERE s.repository_id = ? AND s.sha IN (SELECT value FROM json_each(?))
+          AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
+        ORDER BY s.sha`,
+      ctx.conn.id,
+      repoId,
+      JSON.stringify([...shas]),
+    );
+    for (const row of rows) promoteSeenRow(store, row, ctx.nowMs(), ctx.now());
+    return rows.map((r) => r.sha);
   });
 }
 
@@ -574,6 +651,69 @@ function markLost(ctx: HandlerContext, repo: RepoRow): void {
       now,
     );
   });
+}
+
+/**
+ * The unfiltered walks of one run (§12.4 steps 1-5) over the listed branches, default first, under the run's page
+ * budget. With an eligible `filter`, every stored page checks the yearly threshold; crossing it stops the walks
+ * (`switched`) and leaves reachability to the filtered walk.
+ */
+async function graphWalks(
+  ctx: HandlerContext,
+  repo: RepoRow,
+  ref: RepoRef,
+  branches: readonly BranchDTO[],
+  main: BranchDTO | undefined,
+  listingComplete: boolean,
+  oldBefore: string,
+  filter: AuthorFilter | undefined,
+  budget: PageBudget | undefined,
+): Promise<{ complete: boolean; switched: boolean }> {
+  const { store, conn } = ctx;
+  const excludeMain = main !== undefined && branchExcludeSupported(ctx);
+  let mainComplete = false;
+  let walksComplete = true;
+  let capped = false;
+  const afterPage = filter !== undefined ? () => overFilteredThreshold(ctx, repo.id) : undefined;
+  for (const b of branches) {
+    const isMain = b === main;
+    const walk = await walkBranchResuming(ctx, repo, ref, b, oldBefore, {
+      ...(excludeMain && !isMain ? { exclude: { name: main.name, tipSha: main.tipSha } } : {}),
+      mainComplete,
+      ...(budget !== undefined ? { budget } : {}),
+      ...(afterPage !== undefined ? { afterPage } : {}),
+    });
+    if (walk.switched === true) return { complete: false, switched: true };
+    if (isMain) mainComplete = walk.complete;
+    if (!walk.complete) walksComplete = false;
+    if (walk.capped === true) capped = true;
+  }
+  if (capped && budget !== undefined) {
+    recordIssue(
+      store,
+      {
+        connectionId: conn.id,
+        repositoryId: repo.id,
+        runId: ctx.runId,
+        stream: 'commits',
+        code: 'heuristic_stop',
+        detail: { pagesUsed: budget.used },
+      },
+      ctx.now(),
+    );
+  } else if (listingComplete && walksComplete) {
+    resolveIssues(store, { connectionId: conn.id, repositoryId: repo.id, stream: 'commits', codes: ['heuristic_stop'] }, ctx.now());
+  }
+  // A repo run is complete only if the listing paged to its end and every listed branch's walk completed.
+  recomputeReachability(
+    store,
+    repo.id,
+    branches.map((b) => b.tipSha),
+    main?.tipSha,
+    listingComplete && walksComplete,
+    { oldBefore, boundaryK: ctx.boundaryK },
+  );
+  return { complete: walksComplete, switched: false };
 }
 
 export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: string }): Promise<HandlerResult> {
@@ -636,28 +776,45 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
       a.name === repo.default_branch ? -1 : b.name === repo.default_branch ? 1 : a.name.localeCompare(b.name),
     );
     const main = branches.find((b) => b.name === repo.default_branch);
-    const excludeMain = main !== undefined && branchExcludeSupported(ctx);
-    let mainComplete = false;
-    let walksComplete = true;
-    for (const b of branches) {
-      const isMain = b === main;
-      const walk = await walkBranch(ctx, repo, ref, b, oldBefore, {
-        ...(excludeMain && !isMain ? { exclude: { name: main.name, tipSha: main.tipSha } } : {}),
-        mainComplete,
-      });
-      if (isMain) mainComplete = walk.complete;
-      if (!walk.complete) walksComplete = false;
+    // Filtered mode (§12.4): a filtered repository stays filtered while it is eligible and leaves the mode (walking
+    // unfiltered from the tips) as soon as it is not; an eligible unfiltered repository switches when it crosses the
+    // yearly threshold.
+    const filter = eligibleFilter(store, conn);
+    const filterHash = getCheckpoint(store, conn.id, repo.id, 'commits')?.authorFilterHash ?? null;
+    let filtered = false;
+    if (filterHash !== null) {
+      if (filter !== undefined) {
+        if (filterHash !== filter.hash) updateFilterHash(store, conn.id, repo.id, filter.hash, ctx.now());
+        filtered = true;
+      } else {
+        exitFilteredMode(store, conn.id, repo.id, ctx.now());
+      }
     }
-    if (!walksComplete) result = 'partial';
-    // A repo run is complete only if the listing paged to its end and every listed branch's walk completed.
-    recomputeReachability(
-      store,
-      repo.id,
-      branches.map((b) => b.tipSha),
-      main?.tipSha,
-      listingComplete && walksComplete,
-      { oldBefore, boundaryK: ctx.boundaryK },
-    );
+    // The run's page budget (§9.5): graph walks first, then the observation pass gets what is left (F2).
+    const budget = filtered ? undefined : pageBudget(ctx);
+    if (!filtered) {
+      const walks = await graphWalks(ctx, repo, ref, branches, main, listingComplete, oldBefore, filter, budget);
+      if (walks.switched && filter !== undefined) {
+        enterFilteredMode(ctx, repo.id, rangeStart, filter);
+        filtered = true;
+      } else if (!walks.complete) {
+        result = 'partial';
+      }
+    }
+    if (filtered && filter !== undefined) {
+      await filteredWalk(ctx, {
+        repoId: repo.id,
+        ref,
+        branches,
+        defaultBranch: main?.name ?? null,
+        listingComplete,
+        rangeStart,
+        filter,
+      });
+      // Graph walks (and their page budget) are not used while filtered.
+      resolveIssues(store, { connectionId: conn.id, repositoryId: repo.id, stream: 'commits', codes: ['heuristic_stop'] }, ctx.now());
+      recordFilteredMode(ctx, repo.id);
+    }
     if (listingComplete) {
       resolveIssues(
         store,
@@ -665,9 +822,17 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
         ctx.now(),
       );
     }
-    const wanted = wantedShas(ctx, repo.id);
-    for (const b of branches) {
+    // Filtered runs write their observations during the walk; the unfiltered observation pass follows the graph walk.
+    // Under a page budget, its 'full' pages are charged to the same budget (F2, P8 hardening): the pass lists from the
+    // branch tips every run, so uncharged it would read about k × cap pages in the k-th run of a capped backfill.
+    const wanted = filtered ? new Set<string>() : wantedShas(ctx, repo.id);
+    let starved = false;
+    observe: for (const b of branches) {
       if (wanted.size === 0) break;
+      if (exhausted(budget)) {
+        starved = true;
+        break;
+      }
       for await (const page of ctx.adapter.listCommits(ref, { ref: b.name, fields: 'full' }, ctx.signal)) {
         store.tx(() => {
           for (const c of page.items) {
@@ -676,8 +841,18 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
             wanted.delete(c.sha);
           }
         });
+        if (budget !== undefined) budget.used++;
         if (wanted.size === 0) break;
+        if (exhausted(budget) && page.next !== undefined) {
+          starved = true;
+          break observe;
+        }
       }
+    }
+    // Own commits the budget-bound pass did not reach are promoted from their graph rows; `commit.detail` (enqueued
+    // below) fills their message. A row without any date cannot be promoted and stays observation_unavailable.
+    if (starved && wanted.size > 0) {
+      for (const sha of promoteWanted(ctx, repo.id, wanted)) wanted.delete(sha);
     }
     if (wanted.size > 0) {
       result = 'partial';

@@ -29,6 +29,7 @@ import {
   repositoryGroup,
   repositoryGroupMember,
   runMigrations,
+  syncCheckpoint,
   syncIssue,
   syncJob,
   syncRun,
@@ -159,6 +160,37 @@ function seen(repositoryId: string, n: number, o: { email?: string | null; userI
     .run();
 }
 
+function seenRow(
+  repositoryId: string,
+  n: number,
+  o: { parents?: number; reachable?: boolean; onDefaultBranch?: boolean; coAuthorsJson?: string | null; providerDate?: string | null; providerDateKind?: string | null } = {},
+): void {
+  handle.db
+    .insert(repoSeenSha)
+    .values({
+      repositoryId,
+      sha: sha(n),
+      parentsJson: JSON.stringify(Array.from({ length: o.parents ?? 1 }, (_, i) => sha(9000 + i))),
+      authorUserId: 'u-42',
+      authorEmailNorm: 'hubot@example.com',
+      authorDate: '2026-03-10T10:00:00.000Z',
+      committerDate: '2026-03-11T10:00:00.000Z',
+      providerDate: o.providerDate === undefined ? '2026-03-11T10:00:00.000Z' : o.providerDate,
+      providerDateKind: o.providerDateKind === undefined ? 'committer' : o.providerDateKind,
+      reachable: o.reachable ?? true,
+      onDefaultBranch: o.onDefaultBranch ?? true,
+      coAuthorsJson: o.coAuthorsJson === undefined ? null : o.coAuthorsJson,
+    })
+    .run();
+}
+
+function checkpoint(id: string, connectionId: string, repositoryId: string | null, o: { stream?: string; authorFilterHash?: string | null } = {}): void {
+  handle.db
+    .insert(syncCheckpoint)
+    .values({ id, connectionId, repositoryId, stream: o.stream ?? 'commits', queryHash: 'q', authorFilterHash: o.authorFilterHash ?? null, rangeStart: '2025-01-01T00:00:00.000Z' })
+    .run();
+}
+
 function manual(n: number): void {
   const developerId = developersRepo.ensurePrimary(handle.db);
   handle.db
@@ -206,13 +238,14 @@ function issue(id: string, connectionId: string, repositoryId: string | null, co
 }
 
 describe('migrations folder', () => {
-  it('holds only the P1, P2, P4 and P5 migrations: P3 adds none, P5 adds only 0004', () => {
+  it('holds only the P1, P2, P4, P5 and P8 migrations: P3 adds none, P5 adds only 0004, P8 only 0005', () => {
     expect(readdirSync(MIGRATIONS_FOLDER).filter((f) => f.endsWith('.sql')).sort()).toEqual([
       '0000_init.sql',
       '0001_p2_sync.sql',
       '0002_p4_opt_ins.sql',
       '0003_p4_seen_provider_date.sql',
       '0004_p5_report_snapshot.sql',
+      '0005_p8_hardening.sql',
     ]);
     expect(readdirSync(join(MIGRATIONS_FOLDER, 'meta')).sort()).toEqual([
       '0000_snapshot.json',
@@ -220,6 +253,7 @@ describe('migrations folder', () => {
       '0002_snapshot.json',
       '0003_snapshot.json',
       '0004_snapshot.json',
+      '0005_snapshot.json',
       '_journal.json',
     ]);
   });
@@ -405,6 +439,9 @@ describe('readModel.analyticsRows', () => {
     expect(rows.connections).toEqual([]);
     expect(rows.observations).toEqual([]);
     expect(rows.latestCommitJobs).toEqual([]);
+    expect(rows.coAuthorRows).toEqual([]);
+    expect(rows.filteredRepositoryIds).toEqual([]);
+    expect(rows.openCoverageIssues).toEqual([]);
   });
 
   it('returns only walked SHAs that are observed or manually attributed', () => {
@@ -436,6 +473,71 @@ describe('readModel.analyticsRows', () => {
     const rows = readModel.analyticsRows(handle.db);
     expect(rows.manualAttributions).toEqual([]);
     expect(rows.repoShas).toEqual([]);
+  });
+
+  it('loads co-author candidates: reachable walked SHAs with at most one parent, with the owning connection', () => {
+    conn('c1', '101');
+    conn('c2', '202', 'hubot');
+    repo('r1', 'c1');
+    repo('r2', 'c2');
+    seenRow('r1', 1, { coAuthorsJson: '[{"e":"octocat@example.com","u":null}]' });
+    seenRow('r1', 2, { coAuthorsJson: '[]', onDefaultBranch: false, providerDate: null, providerDateKind: null });
+    seenRow('r1', 3); // co-authors not parsed: NULL is kept (coverage reads it)
+    seenRow('r1', 4, { parents: 2, coAuthorsJson: '[]' }); // merge: left out
+    seenRow('r1', 5, { reachable: false, coAuthorsJson: '[]' }); // unreachable: left out
+    seenRow('r1', 6, { parents: 0, coAuthorsJson: '[]' }); // root commit: a non-merge
+    seenRow('r2', 1, { coAuthorsJson: '[{"e":null,"u":"u-7"}]' }); // the same SHA in another repository
+    const rows = readModel.analyticsRows(handle.db).coAuthorRows;
+    expect(rows.map((r) => [r.repositoryId, r.sha, r.connectionId])).toEqual([
+      ['r1', sha(1), 'c1'],
+      ['r1', sha(2), 'c1'],
+      ['r1', sha(3), 'c1'],
+      ['r1', sha(6), 'c1'],
+      ['r2', sha(1), 'c2'],
+    ]);
+    expect(rows[0]).toEqual({
+      repositoryId: 'r1',
+      connectionId: 'c1',
+      sha: sha(1),
+      authorDate: '2026-03-10T10:00:00.000Z',
+      committerDate: '2026-03-11T10:00:00.000Z',
+      providerDate: '2026-03-11T10:00:00.000Z',
+      providerDateKind: 'committer',
+      authorUserId: 'u-42',
+      authorEmailNorm: 'hubot@example.com',
+      onDefaultBranch: true,
+      coAuthorsJson: '[{"e":"octocat@example.com","u":null}]',
+    });
+    expect(rows[1]).toMatchObject({ onDefaultBranch: false, providerDate: null, providerDateKind: null, coAuthorsJson: '[]' });
+    expect(rows[2]?.coAuthorsJson).toBeNull();
+  });
+
+  it('loads the filtered repositories: a commits checkpoint with an author filter hash', () => {
+    conn('c1', '101');
+    repo('r1', 'c1');
+    repo('r2', 'c1');
+    repo('r3', 'c1');
+    checkpoint('k1', 'c1', 'r1', { authorFilterHash: 'h-1' });
+    checkpoint('k2', 'c1', 'r2');
+    checkpoint('k3', 'c1', 'r3', { stream: 'pulls', authorFilterHash: 'h-3' });
+    checkpoint('k4', 'c1', null, { authorFilterHash: 'h-4' });
+    expect(readModel.analyticsRows(handle.db).filteredRepositoryIds).toEqual(['r1']);
+  });
+
+  it('loads open repository-scoped heuristic_stop and filtered_mode issues, one per repository and code', () => {
+    conn('c1', '101');
+    repo('r1', 'c1');
+    repo('r2', 'c1');
+    issue('i1', 'c1', 'r2', 'heuristic_stop');
+    issue('i2', 'c1', 'r2', 'heuristic_stop', { stream: 'pulls' });
+    issue('i3', 'c1', 'r1', 'filtered_mode');
+    issue('i4', 'c1', 'r1', 'heuristic_stop', { resolvedAt: '2026-02-01T00:00:00.000Z' });
+    issue('i5', 'c1', null, 'heuristic_stop');
+    issue('i6', 'c1', 'r1', 'missing_parent');
+    expect(readModel.analyticsRows(handle.db).openCoverageIssues).toEqual([
+      { repositoryId: 'r1', code: 'filtered_mode' },
+      { repositoryId: 'r2', code: 'heuristic_stop' },
+    ]);
   });
 });
 

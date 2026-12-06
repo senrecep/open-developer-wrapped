@@ -98,8 +98,15 @@ export interface Script {
   beforeStats?: (shas: readonly string[], signal: AbortSignal) => Promise<void> | void;
   /** Resolved capabilities answered by resolveCapabilities (discovery stores them on the connection); `{}` when unset. */
   capabilities?: unknown;
-  /** Records every listCommits query (ref, fields, exclude, cursor). */
-  commitQueries?: Array<{ ref: string; fields: string; exclude?: string[]; cursor?: string }>;
+  /** Records every listCommits query (ref, fields, exclude, cursor, since, authorFilter). */
+  commitQueries?: Array<{
+    ref: string;
+    fields: string;
+    exclude?: string[];
+    cursor?: string;
+    since?: string;
+    authorFilter?: { externalUserId?: string; emails?: string[] };
+  }>;
   /** When true, every resume cursor passed to listCommits is rejected as stale (cursor loss). */
   staleCursors?: boolean;
   /** External repository ids whose branch listing is cut short: only the first branch, flagged partial. */
@@ -132,6 +139,40 @@ export interface Script {
   detailPartial?: { reason: string; affected?: string[] };
 }
 
+/** The emails every fake viewer reports; verified ones are linked to the viewer's account. */
+export const VIEWER_EMAILS: ReadonlyArray<{ email: string; verified: boolean }> = Object.freeze([
+  { email: 'Octo@Example.test', verified: true },
+  { email: 'x@example.test', verified: false },
+]);
+
+const norm = (e: string): string => e.trim().toLowerCase();
+
+/**
+ * The fake's author filter (`CommitQuery.authorFilter`): an account id takes precedence over emails and matches commits
+ * whose author is that account or whose author email is linked to it (the viewer's verified emails, for the viewer's own
+ * id), like a provider resolving linked emails to accounts. Without an id, the emails match the author email.
+ */
+function authorMatches(
+  c: CommitDTO,
+  f: { externalUserId?: string; emails?: string[] },
+  connectionId: string,
+): boolean {
+  const email = c.author.email === undefined ? undefined : norm(c.author.email);
+  if (f.externalUserId !== undefined) {
+    if (c.author.externalUserId === f.externalUserId) return true;
+    if (f.externalUserId !== `ext-${connectionId}` || email === undefined) return false;
+    return VIEWER_EMAILS.some((v) => v.verified && norm(v.email) === email);
+  }
+  if (f.emails !== undefined) return email !== undefined && f.emails.some((e) => norm(e) === email);
+  return true;
+}
+
+/** The fake's `since` bound: the committer date, else the provider's own date (an undated commit never matches). */
+function sinceMatches(c: CommitDTO, since: string): boolean {
+  const date = c.committerDate?.status === 'available' ? c.committerDate.value : c.providerDate;
+  return date !== null && date !== undefined && Date.parse(date) >= Date.parse(since);
+}
+
 export function adapterFor(script: Script, connectionId: string): ProviderAdapter {
   const adapter = {
     resolveCapabilities: () => Promise.resolve(script.capabilities ?? {}),
@@ -141,13 +182,7 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
         externalAccountId: `ext-${connectionId}`,
         username: 'octocat',
         instanceBaseUrl: BASE_URL,
-        emails: {
-          status: 'available',
-          value: [
-            { email: 'Octo@Example.test', verified: true },
-            { email: 'x@example.test', verified: false },
-          ],
-        },
+        emails: { status: 'available', value: VIEWER_EMAILS.map((v) => ({ ...v })) },
       };
     },
     listRepositories: async function* () {
@@ -169,9 +204,17 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
     },
     // Like GitHub: `ref` is a branch name (CommitQuery contract); an unknown name answers NotFound 'other'.
     // `exclude` names other branches: their history is left out of the stream (Bitbucket's include/exclude).
+    // `authorFilter` and `since` filter the branch's ancestry (see authorMatches and sinceMatches).
     listCommits: async function* (
       repoRef: RepoRef,
-      q: { ref: unknown; fields: string; cursor?: Cursor; exclude?: string[] },
+      q: {
+        ref: unknown;
+        fields: string;
+        cursor?: Cursor;
+        exclude?: string[];
+        since?: string;
+        authorFilter?: { externalUserId?: string; emails?: string[] };
+      },
       signal: AbortSignal,
     ) {
       script.commitQueries?.push({
@@ -179,6 +222,15 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
         fields: q.fields,
         ...(q.exclude !== undefined ? { exclude: [...q.exclude] } : {}),
         ...(q.cursor !== undefined ? { cursor: q.cursor } : {}),
+        ...(q.since !== undefined ? { since: q.since } : {}),
+        ...(q.authorFilter !== undefined
+          ? {
+              authorFilter: {
+                ...(q.authorFilter.externalUserId !== undefined ? { externalUserId: q.authorFilter.externalUserId } : {}),
+                ...(q.authorFilter.emails !== undefined ? { emails: [...q.authorFilter.emails] } : {}),
+              },
+            }
+          : {}),
       });
       if (script.notFound?.has(repoRef.externalRepositoryId))
         throw new ProviderFailure({ kind: 'NotFound', resource: 'repository' });
@@ -200,16 +252,21 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
         seen.add(s);
         excludeQueue.push(...c.parentShas);
       }
-      const order: CommitDTO[] = [];
+      const ancestry: CommitDTO[] = [];
       const queue = [branch.tipSha as CommitDTO['sha']];
       while (queue.length > 0) {
         const sha = queue.shift() as CommitDTO['sha'];
         const c = bySha.get(sha);
         if (seen.has(sha) || c === undefined) continue;
         seen.add(sha);
-        order.push(c);
+        ancestry.push(c);
         queue.push(...c.parentShas);
       }
+      const af = q.authorFilter;
+      const since = q.since;
+      const order = ancestry.filter(
+        (c) => (af === undefined || authorMatches(c, af, connectionId)) && (since === undefined || sinceMatches(c, since)),
+      );
       for (let i = q.cursor === undefined ? 0 : Number(q.cursor); i < order.length; i += 2) {
         await script.beforeCommitsPage?.(
           { repo: repoRef.externalRepositoryId, ref: branch.name, fields: q.fields, page: i / 2 },
@@ -377,7 +434,7 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
 
 export interface EngineOptions {
   limits?: { maxParallel?: number; maxPerConnection?: number };
-  commitWalk?: { boundaryK?: number };
+  commitWalk?: { boundaryK?: number; maxPagesOverride?: number; filteredThresholdPerYear?: number };
 }
 
 export interface ConnectionOptions {
