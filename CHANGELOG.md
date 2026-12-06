@@ -319,6 +319,9 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
   re-authentication: its refresh token, the client secret and a revoke request are never sent to the new instance.
   Disconnecting such a connection sends no revoke request and builds no auth strategy for it; the admin is told to
   revoke the token on the old instance by hand.
+- Every instance listed in `ODW_GITHUB_EXTRA_BASE_URLS` or `ODW_GITLAB_EXTRA_BASE_URLS` gets the same startup
+  checks as the primary instance: its manifest must have a plain https sign-in origin and no duplicate rate bucket,
+  and its persisted GraphQL documents must exist and be read-only, or the server does not start (P8-A33).
 - The self-managed host check lives in the provider SDK (`classifyAddress`). It refuses `192.0.0.0/24`, `100::/64`,
   Teredo (`2001::/32`), ORCHID and `192.88.99.0/24`; treats `198.18.0.0/15` as private; treats the local-use NAT64
   prefix `64:ff9b:1::/48` as at least private and decodes its embedded IPv4 address under every RFC 6052 layout;

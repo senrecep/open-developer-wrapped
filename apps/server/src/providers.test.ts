@@ -1,7 +1,7 @@
 // Provider loading. Loaders are replaced with the fake provider; the real provider packages are covered by the
 // integration test, except for one pinConfiguredInstance check that loads the self-managed-capable providers.
 import { asConnectionId } from '@odw/domain';
-import { isProviderFailure, type ConnectionConfig, type ProviderFactory } from '@odw/provider-sdk';
+import { isProviderFailure, type AllowedRoute, type ConnectionConfig, type ProviderFactory } from '@odw/provider-sdk';
 import { createTestDeps, type TestDeps } from '@odw/provider-sdk/testkit';
 import { describe, expect, it } from 'vitest';
 import { instancesOf } from './connections/instances.js';
@@ -424,6 +424,37 @@ describe('extra instances (P8-A31)', () => {
     expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://ghe.example.test/' })).toBe(false);
     expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://api.github.com' })).toBe(false);
     expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://old.example.test' })).toBe(true);
+  });
+
+  it('validates every extra instance factory like the registry validates the primary one, without echoing the URL', async () => {
+    // Only an extra instance's build is broken: the registry validates the primary factory, and these checks are the
+    // only ones its manifest and GraphQL documents ever get before a connection uses them.
+    type Break = (f: ProviderFactory) => ProviderFactory;
+    const loadersBreaking = (brk: Break): ProviderLoaders => ({
+      [FAKE_PROVIDER_ID]: async () => (client) => {
+        const inner = createFakeProvider({});
+        if (client.baseUrl === undefined) return inner;
+        return brk({ ...inner, manifest: { ...inner.manifest, defaultBaseUrl: client.baseUrl, authOrigin: new URL(client.baseUrl).origin } });
+      },
+    });
+    const graphqlRoute: AllowedRoute = { category: 'graphql_read', method: 'POST', pathPattern: '/graphql', persistedQueryIds: ['ExtraQ'] };
+    const cases: [Break, RegExp][] = [
+      [(f) => ({ ...f, manifest: { ...f.manifest, rateBuckets: [...f.manifest.rateBuckets, ...f.manifest.rateBuckets] } }), /duplicate rate bucket/],
+      [(f) => ({ ...f, manifest: { ...f.manifest, authOrigin: 'http://ghe.example.test' } }), /authOrigin must be a plain https URL/],
+      [(f) => ({ ...f, manifest: { ...f.manifest, allowedRoutes: [...f.manifest.allowedRoutes, graphqlRoute] }, graphqlDocuments: { ExtraQ: 'mutation ExtraQ { x }' } }), /not read-only/],
+      [(f) => ({ ...f, manifest: { ...f.manifest, allowedRoutes: [...f.manifest.allowedRoutes, graphqlRoute] } }), /persisted GraphQL document ExtraQ is missing/],
+    ];
+    for (const [brk, message] of cases) {
+      const loaders = loadersBreaking(brk);
+      // Without the extra instance the same provider loads: the refusal comes from the extra instance alone.
+      await expect(loadProviderRegistry({ ids: [FAKE_PROVIDER_ID], clients: { [FAKE_PROVIDER_ID]: {} } }, { loaders })).resolves.toBeDefined();
+      const err = await loadProviderRegistry({ ids: [FAKE_PROVIDER_ID], clients: { [FAKE_PROVIDER_ID]: { extraBaseUrls: ['https://ghe.example.test'] } } }, { loaders }).catch(
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(message);
+      expect((err as Error).message).not.toContain('example.test');
+    }
   });
 
   it('refuses an instance listed twice, or the primary listed again, without echoing the URL', async () => {

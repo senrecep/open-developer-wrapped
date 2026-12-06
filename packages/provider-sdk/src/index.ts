@@ -42,5 +42,5 @@ export {
   type LinkPaginatorOptions,
   type NextFieldPaginatorOptions,
 } from './pagination.js';
-export { contractRangeSatisfied, createProviderRegistry } from './registry.js';
+export { contractRangeSatisfied, createProviderRegistry, validateProviderFactory } from './registry.js';
 export { dtoSchemas, parseDto, type DtoSchemaDriftChecks, type DtoSchemaName } from './schemas.js';

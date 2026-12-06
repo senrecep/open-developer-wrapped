@@ -1,6 +1,6 @@
 // The one place that names concrete providers (rule R12): a static map of loaders, so a provider package is imported
 // only when ODW_PROVIDERS enables it.
-import { ProviderFailure, createProviderRegistry, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
+import { ProviderFailure, createProviderRegistry, validateProviderFactory, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import {
   findInstance,
   instanceLabelOf,
@@ -212,12 +212,16 @@ function buildProvider(id: string, build: ProviderBuilder, client: ProviderClien
  * The instances of one provider, primary first: the factory for ODW_<ID>_BASE_URL (with the OAuth app values) and one
  * factory per ODW_<ID>_EXTRA_BASE_URLS entry (without them). Each is pinned to its own root. Two entries that name
  * the same instance once the provider has normalized them (`https://github.com` and the cloud default
- * `https://api.github.com` are one instance) are a {@link ProviderConfigError}.
+ * `https://api.github.com` are one instance) are a {@link ProviderConfigError}. Every factory passes the provider
+ * SDK's registry checks ({@link validateProviderFactory}) before it is used.
  */
 function buildInstances(id: string, build: ProviderBuilder, client: ProviderClientConfig): ProviderInstance[] {
   const { extraBaseUrls, ...primaryClient } = client;
   const out: ProviderInstance[] = [];
   const add = (factory: ProviderFactory, primary: boolean) => {
+    // The registry validates only the factory it is given (the primary's manifest and GraphQL documents, see
+    // routeInstances); an extra instance's factory is used directly, so it gets the same checks here (P8-A33).
+    validateProviderFactory(factory);
     const baseUrl = factory.manifest.defaultBaseUrl;
     if (baseUrl === undefined) return;
     if (findInstance(out, baseUrl) !== undefined) {

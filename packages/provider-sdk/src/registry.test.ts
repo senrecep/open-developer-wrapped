@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderAdapter, ProviderFactory, ProviderManifest } from './contract.js';
 import { PROVIDER_CONTRACT_VERSION } from './contract.js';
-import { contractRangeSatisfied, createProviderRegistry } from './registry.js';
+import { contractRangeSatisfied, createProviderRegistry, validateProviderFactory } from './registry.js';
 import { testManifest } from './test-support/manifest.js';
 
 function factory(over: Partial<ProviderManifest> = {}, graphqlDocuments?: Record<string, string>): ProviderFactory {
@@ -137,5 +137,17 @@ describe('createProviderRegistry', () => {
     };
     createProviderRegistry().register(f);
     expect(created).toBe(false);
+  });
+});
+
+describe('validateProviderFactory', () => {
+  it('applies the register checks to a factory without registering it (extra instances, P8-A33)', () => {
+    const routes: ProviderManifest['allowedRoutes'] = [{ category: 'graphql_read', method: 'POST', pathPattern: '/graphql', persistedQueryIds: ['Q'] }];
+    const seed = { bucket: 'core', capacity: 10, windowMs: 1000, keyedBy: 'user' as const, accounting: 'client' as const };
+    expect(() => validateProviderFactory(factory())).not.toThrow();
+    expect(() => validateProviderFactory(factory({ authOrigin: 'http://auth.example.com' }))).toThrow(/authOrigin must be a plain https URL/);
+    expect(() => validateProviderFactory(factory({ allowedRoutes: routes }, { Q: 'mutation Q { x }' }))).toThrow(/not read-only/);
+    expect(() => validateProviderFactory(factory({ rateBuckets: [seed, seed] }))).toThrow('duplicate rate bucket core');
+    expect(() => validateProviderFactory(factory({ contractVersion: '^2.0.0' }))).toThrow(/incompatible/);
   });
 });

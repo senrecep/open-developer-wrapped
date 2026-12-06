@@ -36,7 +36,13 @@ export function contractRangeSatisfied(range: string, version: string = PROVIDER
   return op === '^' || v.minor === base.minor;
 }
 
-function validateFactory(factory: ProviderFactory): void {
+/**
+ * Throws when a factory breaks the registry rules: an invalid id, an incompatible contract range, an authOrigin that is
+ * not a plain https URL, an auth-origin route without one, a persisted GraphQL document that is missing or not
+ * read-only, or a duplicate rate bucket. `register` applies it; a host that builds further factories it does not
+ * register (the server's extra instances, P8-A33) applies it to each of them.
+ */
+export function validateProviderFactory(factory: ProviderFactory): void {
   const m: ProviderManifest = factory.manifest;
   if (typeof m.id !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(m.id)) throw new Error('invalid provider id');
   if (!contractRangeSatisfied(m.contractVersion)) {
@@ -78,7 +84,7 @@ export function createProviderRegistry(): ProviderRegistry {
   const factories = new Map<ProviderId, ProviderFactory>();
   return {
     register(factory) {
-      validateFactory(factory);
+      validateProviderFactory(factory);
       if (factories.has(factory.manifest.id)) throw new Error(`provider ${factory.manifest.id} is already registered`);
       factories.set(factory.manifest.id, factory);
     },
