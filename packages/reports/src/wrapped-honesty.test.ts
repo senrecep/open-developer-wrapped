@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { computeStory, type ArchetypeChoice } from '@odw/analytics';
 import { FixtureBuilder, PERSONA_IDS, PROV_ALPHA, makeParams, monthRange, persona, yearParams, type PersonaId } from '@odw/analytics/test-support';
 import { formatNumber } from './dashboard.js';
-import { buildWrapped } from './wrapped.js';
+import { activitySentences, buildWrapped } from './wrapped.js';
 import type { ArchetypeCard, InsightText, WrappedFigure, WrappedScreen, WrappedScreenId, WrappedViewModel } from './wrapped-types.js';
 
 const NOW = '2026-12-05T12:00:00Z';
@@ -429,5 +429,107 @@ describe('the providers overlap is scoped under coverage gaps (P5-R3-02 venn)', 
   it('without a gap there is no scope note', () => {
     const screen = shown(buildWrapped(persona('multi_provider').input, persona('multi_provider').params, CTX), 'providers');
     expect(screen.vennNote).toBeNull();
+  });
+});
+
+/** Commits on distinct days: `counts` maps a 2025 month number to its commit count. */
+function monthlyInput(counts: Readonly<Record<number, number>>) {
+  const b = new FixtureBuilder().connection('c1', PROV_ALPHA).account(PROV_ALPHA).repo('r1', 'c1').cells('r1', monthRange('2024-12', '2025-12'));
+  for (const [month, n] of Object.entries(counts)) {
+    for (let d = 1; d <= n; d++) b.commit('r1', `2025-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}T10:00:00Z`);
+  }
+  return b.build();
+}
+function monthlyCommits(counts: Readonly<Record<number, number>>): WrappedViewModel {
+  return buildWrapped(monthlyInput(counts), yearParams(2025, NOW), CTX);
+}
+
+describe('a tied busiest month is not reported as "more than any other month" (P6 wording)', () => {
+  it('two months with the same peak count are both named and both marked', () => {
+    const counts = { 3: 10, 5: 10, 7: 2, 9: 2 };
+    // The engine still selects a peak_month insight for one of the tied months (10 is 1.67 times the median of 6).
+    expect(computeStory(monthlyInput(counts), yearParams(2025, NOW)).insights.map((i) => i.id)).toContain('peak_month');
+    const vm = monthlyCommits(counts);
+    const screen = shown(vm, 'busiest_month');
+    expect(screen.title).toBe('March and May tied as your busiest months');
+    expect(screen.ariaSummary).toBe('March 2025 and May 2025 each had 10 commits; no month had more.');
+    expect(screen.monthLabel).toBe('March 2025 and May 2025');
+    expect(screen.bars.filter((b) => b.peak).map((b) => b.month)).toEqual(['2025-03', '2025-05']);
+    expect(sentences(vm).join(' ')).not.toContain('more than any other month');
+    expect(vm.insights.map((i) => i.id)).not.toContain('peak_month');
+  });
+
+  it('three tied months read as a list', () => {
+    const screen = shown(monthlyCommits({ 2: 8, 6: 8, 9: 8 }), 'busiest_month');
+    expect(screen.title).toBe('February, June and September tied as your busiest months');
+    expect(screen.bars.filter((b) => b.peak)).toHaveLength(3);
+  });
+
+  it('a unique peak keeps the plain wording and its insight', () => {
+    const vm = monthlyCommits({ 3: 15, 5: 5, 7: 5, 9: 5 });
+    const screen = shown(vm, 'busiest_month');
+    expect(screen.title).toBe('March was your busiest month');
+    expect(screen.ariaSummary).toBe('March 2025 had 15 commits, more than any other month.');
+    expect(screen.bars.filter((b) => b.peak).map((b) => b.month)).toEqual(['2025-03']);
+    expect(vm.insights.map((i) => i.id)).toContain('peak_month');
+  });
+});
+
+describe('the total-activity summary reads grammatically for every availability (P6 wording)', () => {
+  const BROKEN = [/not available opened/, /not available given/, /not collected yet opened/, /not collected yet given/, /\bis not\b/];
+
+  function activity(vm: WrappedViewModel): string {
+    const text = shown(vm, 'total_activity').ariaSummary;
+    for (const p of BROKEN) expect(text).not.toMatch(p);
+    return text;
+  }
+
+  function withReviews(capability?: 'unavailable'): FixtureBuilder {
+    const caps =
+      capability === undefined ? {} : { capabilities: { states: { reviews: { support: capability, display: { label: 'reviews', caveat: 'This account does not report reviews.' } } } } };
+    const b = new FixtureBuilder().connection('c1', PROV_ALPHA, caps).account(PROV_ALPHA).repo('r1', 'c1').cells('r1', monthRange('2024-12', '2025-12'));
+    for (let d = 1; d <= 20; d++) b.commit('r1', `2025-04-${String(d).padStart(2, '0')}T10:00:00Z`);
+    for (let i = 1; i <= 3; i++) b.pr('r1', { number: i, createdAt: `2025-04-0${i}T09:00:00Z`, state: 'open' });
+    if (capability === undefined) b.review('c1', { canonicalPr: 'cpr-upstream-1', at: '2025-04-05T10:00:00Z' });
+    return b;
+  }
+
+  it('every figure available: one sentence, no missing-figure clause', () => {
+    expect(activity(buildWrapped(withReviews().build(), yearParams(2025, NOW), CTX))).toBe('20 commits, 20 active days, 3 pull requests opened and 1 review given.');
+  });
+
+  it('one figure unavailable: the others, then "<name> are not available."', () => {
+    expect(activity(buildWrapped(withReviews('unavailable').build(), yearParams(2025, NOW), CTX))).toBe(
+      '20 commits, 20 active days and 3 pull requests opened. Reviews given are not available.',
+    );
+  });
+
+  it('commits unavailable: the counts that exist come first and the missing ones are named', () => {
+    const text = activity(commitsUnavailable());
+    expect(text).toMatch(/^30 pull requests opened/);
+    expect(text).toContain('Commits and active days are not available.');
+    expect(text).not.toMatch(/\b0 commits\b/);
+  });
+
+  it('nothing synced yet: no figure, and every name reads "not collected yet"', () => {
+    const b = new FixtureBuilder().connection('c1', PROV_ALPHA, { lastSync: null }).account(PROV_ALPHA).repo('r1', 'c1');
+    for (let d = 1; d <= 5; d++) b.commit('r1', `2025-04-0${d}T10:00:00Z`);
+    expect(activity(buildWrapped(b.build(), yearParams(2025, NOW), CTX))).toBe(
+      'No activity figures are available. Commits, active days, pull requests opened and reviews given are not collected yet.',
+    );
+  });
+
+  it('unavailable and not collected together: two sentences, each with a plural verb', () => {
+    const unavailable: WrappedFigure = { kind: 'unavailable', display: 'Not available', caveat: 'Not reported.', providerIds: [] };
+    const notCollected: WrappedFigure = { kind: 'not_collected', display: 'Not collected yet', reason: 'not_synced_yet', cta: { label: 'Sync', href: '/connections' } };
+    const exact: WrappedFigure = { kind: 'value', value: 1, display: '1' };
+    expect(
+      activitySentences([
+        { figure: exact, one: 'commit', name: 'commits' },
+        { figure: unavailable, one: 'active day', name: 'active days' },
+        { figure: notCollected, one: 'pull request', suffix: ' opened', name: 'pull requests opened' },
+        { figure: unavailable, one: 'review', suffix: ' given', name: 'reviews given' },
+      ]),
+    ).toBe('1 commit. Active days and reviews given are not available. Pull requests opened are not collected yet.');
   });
 });

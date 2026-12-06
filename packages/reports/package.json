@@ -1,6 +1,6 @@
 {
   "name": "@odw/reports",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -12,6 +12,11 @@
       "@odw/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./share": {
+      "@odw/source": "./src/share/index.ts",
+      "types": "./dist/share/index.d.ts",
+      "default": "./dist/share/index.js"
     }
   },
   "scripts": {

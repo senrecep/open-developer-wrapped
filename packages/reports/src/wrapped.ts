@@ -18,6 +18,7 @@ import {
   type StorySignals,
 } from '@odw/analytics';
 import { KPI_CAPABILITY, KPI_LABELS, KPI_ORDER, MONTH_NAMES, PARTIAL_KPIS, WEEKDAY_NAMES, aboutHref, formatNumber, hasData, levelFn, notCollectedCta, periodLabel } from './dashboard.js';
+import { ARCHETYPE_NAMES } from './archetype-names.js';
 import type { KpiId } from './types.js';
 import type {
   AboutLink,
@@ -67,20 +68,7 @@ export const WRAPPED_THRESHOLDS = {
   maxSummaryTiles: 6,
 } as const;
 
-export const ARCHETYPE_NAMES: Readonly<Record<ArchetypeId, string>> = {
-  reviewer: 'Reviewer',
-  streak_keeper: 'Streak Keeper',
-  night_owl: 'Night Owl',
-  early_bird: 'Early Bird',
-  weekend_warrior: 'Weekend Warrior',
-  shipper: 'Shipper',
-  polyglot: 'Polyglot',
-  deep_diver: 'Deep Diver',
-  explorer: 'Explorer',
-  sprinter: 'Sprinter',
-  steady_builder: 'Steady Builder',
-  builder: 'Builder',
-};
+export { ARCHETYPE_NAMES };
 
 const SKIP_DETAIL: Readonly<Record<WrappedSkipReason, string>> = {
   no_activity: 'No activity in this period.',
@@ -148,7 +136,7 @@ interface Ctx {
 // ---------- formatting ----------
 
 /** Whether commit hours are withheld (most commit times are of unknown date kind); the busiest-day screen and the night_work insight share this one predicate. */
-function hoursHidden(s: StorySignals): boolean {
+export function hoursHidden(s: StorySignals): boolean {
   return s.unknownDateKindShare > WRAPPED_THRESHOLDS.hiddenShare;
 }
 
@@ -369,8 +357,13 @@ function show<S extends Omit<WrappedScreen, 'index' | 'about' | 'notes'>>(screen
 }
 
 function heatmap(c: Ctx): { date: string; level: 0 | 1 | 2 | 3 | 4 }[] {
-  const { start, periodEnd } = c.r.period;
-  const daily = new Map<string, number>(c.r.activity.daily.map((d) => [d.date, d.events]));
+  return periodHeatmap(c.r);
+}
+
+/** One level (0-4) per day of the period up to its end so far: the heatmap of the streak and summary screens. */
+export function periodHeatmap(r: AnalyticsResult): { date: string; level: 0 | 1 | 2 | 3 | 4 }[] {
+  const { start, periodEnd } = r.period;
+  const daily = new Map<string, number>(r.activity.daily.map((d) => [d.date, d.events]));
   const inRange = [...daily].filter(([d]) => d >= start && d < periodEnd).map(([, n]) => n);
   const level = levelFn(inRange);
   const out: { date: string; level: 0 | 1 | 2 | 3 | 4 }[] = [];
@@ -407,13 +400,47 @@ function totalActivity(c: Ctx): Built {
   return show({
     id: 'total_activity',
     title: `Your ${c.periodWord} in numbers`,
-    ariaSummary: `${sentenceCase(listText([countClause(commits, 'commit'), countClause(activeDays, 'active day'), `${countClause(prsOpened, 'pull request')} opened`, `${countClause(reviews, 'review')} given`]))}.`,
+    ariaSummary: activitySentences([
+      { figure: commits, one: 'commit', name: 'commits' },
+      { figure: activeDays, one: 'active day', name: 'active days' },
+      { figure: prsOpened, one: 'pull request', suffix: ' opened', name: 'pull requests opened' },
+      { figure: reviews, one: 'review', suffix: ' given', name: 'reviews given' },
+    ]),
     lead: commitsMissing || (c.s.totalCommits === 0 && authored > 0) ? 'pull_requests' : 'commits',
     commits,
     activeDays,
     prsOpened,
     reviews,
   });
+}
+
+export interface ActivityItem {
+  figure: WrappedFigure;
+  one: string;
+  suffix?: string;
+  /** Plural noun phrase for "… are not available." */
+  name: string;
+}
+
+/**
+ * The total-activity summary: one sentence with the figures that have a number ("1,234 commits, 87 active days and 12
+ * pull requests opened."), then one sentence per group of figures without one ("Reviews given are not collected
+ * yet."). Every name is a plural noun phrase, so the verb is always "are".
+ */
+export function activitySentences(items: readonly ActivityItem[]): string {
+  const shown: string[] = [];
+  const unavailable: string[] = [];
+  const notCollected: string[] = [];
+  for (const it of items) {
+    const t = countText(it.figure, it.one);
+    if (t !== null) shown.push(`${t}${it.suffix ?? ''}`);
+    else if (it.figure.kind === 'not_collected') notCollected.push(it.name);
+    else unavailable.push(it.name);
+  }
+  const out = [shown.length > 0 ? `${sentenceCase(listText(shown))}.` : 'No activity figures are available.'];
+  if (unavailable.length > 0) out.push(`${sentenceCase(listText(unavailable))} are not available.`);
+  if (notCollected.length > 0) out.push(`${sentenceCase(listText(notCollected))} are not collected yet.`);
+  return out.join(' ');
 }
 
 function busiestMonth(c: Ctx): Built {
@@ -427,13 +454,21 @@ function busiestMonth(c: Ctx): Built {
   if (r.coverage.blocking) return skip('coverage_blocking');
   if (c.quiet || c.s.totalCommits < T.busiestMonthMinTotal || c.s.activeMonths < T.busiestMonthMinActiveMonths) return skip('below_threshold');
   const count = figure(c, { status: 'available', value: peak.count }, 'commits', true);
+  const months = availableOr(r.commits.byMonth, []);
+  // Every month with the peak count is a busiest month: a tie never names one of them as "more than any other".
+  const tied = months.filter((m) => m.count === peak.count).map((m) => m.month);
+  const peaks = new Set(tied.length > 0 ? tied : [peak.month]);
+  const tie = peaks.size >= 2;
+  const ordered = [...peaks].sort();
   return show({
     id: 'busiest_month',
-    title: `${monthName(peak.month)} was your busiest month`,
-    ariaSummary: `${monthLabel(peak.month)} had ${countClause(count, 'commit')}, more than any other month.`,
-    monthLabel: monthLabel(peak.month),
+    title: tie ? `${listText(ordered.map(monthName))} tied as your busiest months` : `${monthName(peak.month)} was your busiest month`,
+    ariaSummary: tie
+      ? `${listText(ordered.map(monthLabel))} each had ${countClause(count, 'commit')}; no month had more.`
+      : `${monthLabel(peak.month)} had ${countClause(count, 'commit')}, more than any other month.`,
+    monthLabel: tie ? listText(ordered.map(monthLabel)) : monthLabel(peak.month),
     count,
-    bars: availableOr(r.commits.byMonth, []).map((m) => ({ month: m.month, label: monthName(m.month).slice(0, 3), value: m.count, peak: m.month === peak.month })),
+    bars: months.map((m) => ({ month: m.month, label: monthName(m.month).slice(0, 3), value: m.count, peak: peaks.has(m.month) })),
     insight: pick(c, 'peak_month')[0] ?? null,
   });
 }
@@ -712,23 +747,42 @@ function summary(c: Ctx, card: ArchetypeCard, hm: { date: string; level: 0 | 1 |
 
 // ---------- entry points ----------
 
+/** True when two or more months share the highest monthly commit count. */
+function peakMonthTied(r: AnalyticsResult): boolean {
+  const months = availableOr(r.commits.byMonth, []);
+  const max = Math.max(0, ...months.map((m) => m.count));
+  return max > 0 && months.filter((m) => m.count === max).length >= 2;
+}
+
+/**
+ * The coverage and quiet-year flags of a story. `gap`: coverage has holes, so partial counts are lower bounds. `quiet`:
+ * fewer than the minimum events or active days; an active-day count the accounts do not provide is unknown, not 0, so
+ * it cannot make the year quiet.
+ */
+
+export function wrappedFlags(r: AnalyticsResult, s: StorySignals): { ratio: number; blocking: boolean; gap: boolean; quiet: boolean } {
+  const ratio = r.coverage.ratio.status === 'available' ? r.coverage.ratio.value : 1;
+  const blocking = r.coverage.blocking;
+  const quiet =
+    s.totalCommits + availableOr(r.pullRequests.authored, 0) + availableOr(r.reviews.prsReviewed, 0) < WRAPPED_THRESHOLDS.quietMinEvents ||
+    (r.activity.activeDays.status === 'available' && s.activeDays < WRAPPED_THRESHOLDS.quietMinActiveDays);
+  return { ratio, blocking, gap: blocking || ratio < 1, quiet };
+}
+
 export function buildWrapped(input: AnalyticsInput, params: AnalyticsParams, ctx: WrappedBuildContext): WrappedViewModel {
   const story = computeStory(input, params);
   const r = story.result;
   const s = story.signals;
-  const ratioValue = r.coverage.ratio.status === 'available' ? r.coverage.ratio.value : 1;
-  const blocking = r.coverage.blocking;
-  const gap = blocking || ratioValue < 1;
+  const { ratio: ratioValue, blocking, gap, quiet } = wrappedFlags(r, s);
   const end = addDays(params.period.endExclusive, -1);
   const throughDate = r.period.todayTz < end ? r.period.todayTz : end;
-  // An active-day count the accounts do not provide is unknown, not 0: it cannot make the year quiet.
-  const quiet =
-    s.totalCommits + availableOr(r.pullRequests.authored, 0) + availableOr(r.reviews.prsReviewed, 0) < WRAPPED_THRESHOLDS.quietMinEvents ||
-    (r.activity.activeDays.status === 'available' && s.activeDays < WRAPPED_THRESHOLDS.quietMinActiveDays);
   const periodWord = params.period.kind === 'custom' ? 'period' : params.period.kind;
   const c: Ctx = { input, params, build: ctx, r, s, selected: selectedConnections(input, params), gap, quiet, insights: new Map(), periodWord };
+  const tiedPeak = peakMonthTied(r);
   for (const i of story.insights) {
     if (quiet && QUIET_DROPPED.has(i.id)) continue;
+    // "X was your peak month" would single out one of several months with the same count.
+    if (tiedPeak && i.id === 'peak_month') continue;
     if (blocking && BLOCKING_DROPPED.has(i.id)) continue;
     // The busiest-day screen hides the hours (and this insight) when most commit times are of unknown kind; the view
     // model drops it too, so no surface quotes an hour share the screen withholds.

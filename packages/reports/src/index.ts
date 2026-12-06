@@ -7,4 +7,9 @@ export { GENERIC_DATE_KIND_CAVEAT, KPI_ORDER, buildDashboard, formatNumber, line
 // Wrapped (§13.3, P5 contract K2).
 export type * from './wrapped-types.js';
 export type { WrappedBuildContext } from './wrapped.js';
-export { ARCHETYPE_NAMES, WRAPPED_SCREEN_ORDER, WRAPPED_THRESHOLDS, buildWrapped, wrappedDigest } from './wrapped.js';
+export { ARCHETYPE_NAMES } from './archetype-names.js';
+export { WRAPPED_SCREEN_ORDER, WRAPPED_THRESHOLDS, buildWrapped, wrappedDigest } from './wrapped.js';
+// Share (§11.5): the contract and text table (also at @odw/reports/share, which stays free of @odw/analytics) and the
+// builder, which needs analytics and is exported here only.
+export * from './share/index.js';
+export { SHARE_BUCKET_FLOORS, SHARE_MAX_LANGUAGES, SHARE_MAX_TOP_REPOS, buildShareViewModel, type ShareBuildContext } from './share/build.js';
