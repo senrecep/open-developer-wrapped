@@ -84,7 +84,7 @@ function InstancePicker({ provider, onConnected }: { provider: ProviderView; onC
             ))}
           </select>
           <p id={`${selectId}-hint`} className="muted">
-            This server connects to several {providerLabel(provider.id, provider.displayName)} instances. Browser sign-in, where this server offers it, works on {instances.find((i) => i.primary)?.label ?? instances[0]?.label}
+            This server connects to several {providerLabel(provider.id, provider.displayName)} instances. Browser sign-in, where this server offers it, works on {instances.find((i) => i.primary)?.label ?? instances[0]?.label}{" "}
             only; the other instances take a token.
           </p>
         </div>

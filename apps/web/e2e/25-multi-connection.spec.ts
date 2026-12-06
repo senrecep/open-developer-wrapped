@@ -72,6 +72,8 @@ test("adds a second connection of the same provider on another instance and as a
   // The extra instance offers only tokens; browser sign-in stays with the primary instance.
   const picker = page.getByLabel("Instance");
   await expect(picker).toHaveValue(PRIMARY.baseUrl);
+  // The hint names the primary instance as a word of its own ("code.example only", never "code.exampleonly").
+  await expect(picker).toHaveAccessibleDescription(new RegExp(`works on ${PRIMARY.label.replaceAll(".", "\\.")} only; the other instances take a token\\.$`));
   await expect(methodCard(page, oauth.id)).toBeVisible();
   await picker.selectOption({ label: CORP.label });
   await expect(methodCard(page, oauth.id)).toHaveCount(0);
