@@ -206,6 +206,16 @@ export const gqlCommitNode = z.object({
   parents: z.object({ totalCount: z.number().int(), nodes: z.array(z.object({ oid: z.string() }).nullable()) }),
   author: gitActor.nullable(),
   committer: gitActor.nullable().optional(),
+  /**
+   * `Commit.authors(first: 5)`: the primary author first, then the co-authors GitHub parsed from the message's
+   * `Co-authored-by:` trailers. Optional so documents recorded before contract 1.2.0 still parse.
+   */
+  authors: z
+    .object({
+      nodes: z.array(z.object({ email: nullableString.optional(), user: z.object({ id: z.string() }).nullable().optional() }).nullable()),
+    })
+    .nullable()
+    .optional(),
   message: z.string().optional(),
   additions: z.number().int().nullable().optional(),
   deletions: z.number().int().nullable().optional(),

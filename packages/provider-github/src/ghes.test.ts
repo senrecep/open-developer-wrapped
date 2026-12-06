@@ -144,20 +144,42 @@ describe('createGithubProvider', () => {
   });
 });
 
+/**
+ * The P8 (contract 1.2.0) delta on top of the b758eaa snapshots, spelled out so every other byte stays pinned: the
+ * manifest's contract range, and `authors(first: 5)` (co-authors) selected unconditionally in `refHistory`.
+ */
+const P8_REF_HISTORY_AUTHORS = `
+              authors(first: 5) {
+                nodes {
+                  email
+                  user {
+                    id
+                  }
+                }
+              }`;
+const P8_REF_HISTORY_ANCHOR = `
+              committer @include(if: $full) {`;
+
 describe('the github.com manifest is unchanged', () => {
-  it('deep-equals the b758eaa snapshot after GHES factories were built', () => {
+  it('deep-equals the b758eaa snapshot after GHES factories were built (plus the P8 contract range)', () => {
     // Build GHES manifests first: a route mapper that mutated the shared cloud objects would show up here.
     buildGhesManifest(GHES_ROOT);
     createGithubProvider({ baseUrl: 'https://ghe2.example.com/api/v3' });
-    expect(JSON.parse(JSON.stringify(githubManifest))).toEqual(readJson('cloud-manifest-b758eaa.json'));
+    const snapshot = readJson('cloud-manifest-b758eaa.json') as Record<string, unknown>;
+    expect(snapshot['contractVersion']).toBe('^1.0.0');
+    expect(JSON.parse(JSON.stringify(githubManifest))).toEqual({ ...snapshot, contractVersion: '^1.2.0' });
     expect(githubProvider.manifest).toBe(githubManifest);
     expect(githubManifest.defaultBaseUrl).toBe('https://api.github.com');
     expect(githubManifest.authOrigin).toBe('https://github.com');
     expect(githubManifest.instanceKinds).toEqual(['cloud']);
   });
 
-  it('the github.com documents deep-equal the b758eaa snapshot', () => {
-    expect({ ...GRAPHQL_DOCUMENTS }).toEqual(readJson('cloud-graphql-documents-b758eaa.json'));
+  it('the github.com documents deep-equal the b758eaa snapshot (plus the P8 co-author selection)', () => {
+    const snapshot = readJson('cloud-graphql-documents-b758eaa.json') as Record<string, string>;
+    const refHistory = snapshot['refHistory'] ?? '';
+    expect(refHistory.split(P8_REF_HISTORY_ANCHOR)).toHaveLength(2);
+    expect(refHistory).not.toContain('authors(');
+    expect({ ...GRAPHQL_DOCUMENTS }).toEqual({ ...snapshot, refHistory: refHistory.replace(P8_REF_HISTORY_ANCHOR, P8_REF_HISTORY_AUTHORS + P8_REF_HISTORY_ANCHOR) });
     expect(githubProvider.graphqlDocuments).toBe(GRAPHQL_DOCUMENTS);
   });
 });
@@ -289,6 +311,19 @@ describe('GHES requests', () => {
     }
     expect(c1?.stats?.changedFiles).toEqual({ status: 'available', value: 3 });
     expect(c2?.stats?.changedFiles.status).toBe('unavailable');
+  });
+
+  it('selects authors(first: 5) on GHES too and maps the co-authors', async () => {
+    useGhesFixtures('happy');
+    const { adapter, deps } = setup();
+    const [c1, c2] = (await drain(adapter.listCommits(HELLO, { ref: 'main', fields: 'full' }, signal()))).flatMap((p) => p.items);
+    expect(deps.requests.length).toBeGreaterThan(0);
+    for (const r of deps.requests) expect(JSON.parse(r.body ?? '{}')).toMatchObject({ query: expect.stringContaining('authors(first: 5) {') });
+    expect(c1?.coAuthors).toEqual([
+      { email: 'user2@example.com', externalUserId: 'U_kgDOAAAnEg' },
+      { email: 'co.author@example.com', externalUserId: null },
+    ]);
+    expect(c2?.coAuthors).toEqual([]);
   });
 
   it('adds the instance noreply aliases and keeps instanceBaseUrl from the connection', async () => {
@@ -443,6 +478,7 @@ describe('GHES version gating', () => {
     const { adapter, deps } = setup();
     const caps = await adapter.resolveCapabilities(signal());
     expect(Object.values(caps.states).every((s) => s.support !== 'unavailable')).toBe(true);
+    expect(caps.semantics.authorFilteredWalk).toBe(true);
     expect(paths(deps)).toEqual([`GET ${GHES_ROOT}/api/v3/meta`, `GET ${GHES_ROOT}/api/v3/rate_limit`]);
     expect(deps.logs.some((l) => l.level === 'info' && /rate limiting is disabled/.test(JSON.stringify(l)))).toBe(true);
   });

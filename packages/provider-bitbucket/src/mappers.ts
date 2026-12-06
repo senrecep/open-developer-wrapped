@@ -5,6 +5,8 @@ import { INSTANCE_BASE_URL, PROVIDER_ID } from './manifest.js';
 import type { BbCommit, BbPullRequest, BbRepository, BbUser } from './schemas.js';
 import {
   ProviderFailure,
+  parseCoAuthorTrailers,
+  toCoAuthors,
   type CommitDTO,
   type PullRequestDTO,
   type PullRequestParticipantDTO,
@@ -81,11 +83,17 @@ export function commitAuthor(author: BbCommit['author']): ContributorRef {
   return ref;
 }
 
+/**
+ * The commit with its message. `coAuthors` comes from the message's `Co-authored-by:` trailers (emails only; trailers
+ * carry no Bitbucket account id), computed here so it survives the adapter dropping the message in 'graph' mode. A
+ * listing without a message leaves `coAuthors` unset (no co-author information).
+ */
 export function mapCommit(c: BbCommit): CommitDTO {
-  return {
+  const author = commitAuthor(c.author);
+  const out: CommitDTO = {
     sha: sha(c.hash, 'commit'),
     parentShas: (c.parents ?? []).map((p) => sha(p.hash, 'parent')),
-    author: commitAuthor(c.author),
+    author,
     authorDate: unavailable('provider_does_not_support'),
     committerDate: unavailable('provider_does_not_support'),
     providerDate: instant(c.date, 'commit'),
@@ -98,6 +106,13 @@ export function mapCommit(c: BbCommit): CommitDTO {
     },
     verification: unavailable('provider_does_not_support'),
   };
+  if (typeof c.message === 'string') {
+    out.coAuthors = toCoAuthors(
+      parseCoAuthorTrailers(c.message).map((email) => ({ email, externalUserId: null })),
+      author,
+    );
+  }
+  return out;
 }
 
 export function mapRepository(r: BbRepository, workspaceSlug: string): RepositoryDTO {

@@ -89,6 +89,14 @@ const REF_HISTORY = `query refHistory($owner: String!, $name: String!, $qualifie
                   login
                 }
               }
+              authors(first: 5) {
+                nodes {
+                  email
+                  user {
+                    id
+                  }
+                }
+              }
               committer @include(if: $full) {
                 email
                 user {

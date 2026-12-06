@@ -110,7 +110,7 @@ describe('commits', () => {
       authorDate: { status: 'unavailable', reason: 'provider_does_not_support' },
       committerDate: { status: 'unavailable', reason: 'provider_does_not_support' },
       parentShas: [SHA.b],
-      message: 'feat: add greeting',
+      message: expect.stringMatching(/^feat: add greeting\n\nCo-authored-by: Pair One </),
       verification: { status: 'unavailable', reason: 'provider_does_not_support' },
       stats: { additions: { status: 'not_collected', reason: 'expensive_opt_in' } },
       author: {
@@ -162,6 +162,54 @@ describe('commits', () => {
     const pages = await drain(adapter.listCommits(HELLO, { ref: { all: true }, exclude: ['main', 'develop'], fields: 'graph' }, signal()));
     expect(deps.requests[0]?.url.searchParams.has('include')).toBe(false);
     expect((pages[0]?.items[0] as CommitDTO).message).toBeNull();
+  });
+
+  const PAIRS = [
+    { email: 'pair.one@example.com', externalUserId: null },
+    { email: 'pair2@example.org', externalUserId: null },
+  ];
+
+  it.each(['graph', 'full'] as const)('%s listing: two trailers become coAuthors, the self-trailer is dropped, none gives []', async (fields) => {
+    useFixtures('happy');
+    const { adapter } = setup();
+    const [first, bot, unlinked] = (await drain(adapter.listCommits(HELLO, { ref: 'main', fields }, signal()))).flatMap((p) => p.items) as CommitDTO[];
+    expect(first?.coAuthors).toEqual(PAIRS);
+    expect(bot?.coAuthors).toEqual([]);
+    expect(unlinked?.coAuthors).toEqual([]);
+    if (fields === 'graph') {
+      for (const c of [first, bot, unlinked]) expect(c?.message).toBeNull();
+      expect(JSON.stringify([first, bot, unlinked])).not.toContain('Co-authored-by');
+    } else {
+      expect(first?.message).toContain('Co-authored-by: Pair Two <pair2@example.org>');
+    }
+  });
+
+  it('a commit listed without a message carries no co-author information', async () => {
+    useExchanges([
+      {
+        request: { method: 'GET', url: `${REPOS}/commits?include=main&pagelen=100` },
+        response: {
+          status: 200,
+          body: {
+            values: [
+              { hash: SHA.e, date: '2026-05-01T00:00:00+00:00', author: { raw: 'A <a@example.com>' }, parents: [] },
+              { hash: SHA.f, date: '2026-05-01T00:00:00+00:00', message: null, author: { raw: 'A <a@example.com>' }, parents: [] },
+              {
+                hash: SHA.d,
+                date: '2026-05-01T00:00:00+00:00',
+                message: 'x\r\n\r\nCO-AUTHORED-BY: b <B@example.com>\r\nCo-authored-by: a <A@example.com>\r\nCo-authored-by: broken',
+                author: { raw: 'A <a@example.com>' },
+                parents: [],
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const [noKey, nullMessage, crlf] = (await drain(setup().adapter.listCommits(HELLO, { ref: 'main', fields: 'graph' }, signal()))).flatMap((p) => p.items) as CommitDTO[];
+    expect(noKey).not.toHaveProperty('coAuthors');
+    expect(nullMessage).not.toHaveProperty('coAuthors');
+    expect(crlf?.coAuthors).toEqual([{ email: 'b@example.com', externalUserId: null }]);
   });
 
   it('getCommitDetails returns the message without signature or raw author date', async () => {
@@ -394,7 +442,10 @@ describe('viewer and capabilities', () => {
       branchExclude: true,
       dateCaveat:
         'Bitbucket reports one commit date without saying whether it is the author or the committer date, so times can differ from your local history.',
+      walkCostCap: { defaultMaxPages: 300 },
     });
+    expect(caps.semantics.walkCostCap?.defaultMaxPages).toBe(300);
+    expect(caps.semantics).not.toHaveProperty('authorFilteredWalk');
   });
 });
 

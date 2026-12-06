@@ -171,7 +171,7 @@ const ICON_SVG =
 export const githubManifest: ProviderManifest = {
   id: PROVIDER_ID,
   displayName: 'GitHub',
-  contractVersion: '^1.0.0',
+  contractVersion: '^1.2.0',
   adapterVersion: ADAPTER_VERSION,
   instanceKinds: ['cloud'],
   defaultBaseUrl: DEFAULT_BASE_URL,

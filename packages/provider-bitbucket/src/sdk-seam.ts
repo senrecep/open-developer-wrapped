@@ -1,4 +1,4 @@
-// The provider-sdk 1.1.0 seam this package consumes, in one place: every module imports SDK names from this file only.
+// The provider-sdk 1.2.0 seam this package consumes, in one place: every module imports SDK names from this file only.
 import type { Secret } from '@odw/provider-sdk';
 
 export type {
@@ -51,8 +51,10 @@ export {
   dtoSchemas,
   isAbortError,
   isProviderFailure,
+  parseCoAuthorTrailers,
   parseDto,
   throwIfAborted,
+  toCoAuthors,
 } from '@odw/provider-sdk';
 
 const REDACTED = '[redacted]';

@@ -54,6 +54,11 @@ async function failure(p: Promise<unknown>): Promise<ProviderError> {
 }
 
 const items = <T>(pages: Array<{ items: T[] }>): T[] => pages.flatMap((p) => p.items);
+/** SHA1's co-authors in the fixtures: a linked account and an unlinked, mixed-case email. */
+const SHA1_CO_AUTHORS = [
+  { email: 'user2@example.com', externalUserId: 'U_kgDOAAAnEg' },
+  { email: 'co.author@example.com', externalUserId: null },
+];
 const gqlVars = (deps: TestDeps) => deps.requests.map((r) => (JSON.parse(r.body ?? '{}') as { variables?: Record<string, unknown> }).variables);
 
 describe('repositories', () => {
@@ -250,6 +255,12 @@ describe('branches and commits', () => {
       verification: { status: 'available', value: { verified: true, reason: 'valid' } },
     });
     expect(c1?.message).toContain('feat: add greeting');
+    // Co-authors from `Commit.authors`: the primary author (listed first) is dropped, emails are lower-cased.
+    expect(c1?.message).toContain('Co-authored-by: User Two <user2@example.com>');
+    expect(c1?.coAuthors).toEqual(SHA1_CO_AUTHORS);
+    expect(c2?.coAuthors).toEqual([]);
+    expect(c3?.coAuthors).toEqual([]);
+    for (const c of [c1, c2, c3]) expect(() => parseDto(dtoSchemas.commit, c)).not.toThrow();
     expect(c2?.author).toEqual({ ...ref, email: 'user9@example.invalid', displayName: 'Someone Unlinked' });
     expect(c2?.stats?.additions.status).toBe('unavailable');
     expect(c2?.verification).toEqual({ status: 'available', value: { verified: false, reason: 'unsigned' } });
@@ -272,6 +283,55 @@ describe('branches and commits', () => {
     expect(c?.stats).toBeUndefined();
     expect(c?.committer).toBeUndefined();
     expect(c?.author.displayName).toBeUndefined();
+    // Co-authors are still reported in graph mode, without the message.
+    expect(c?.coAuthors).toEqual(SHA1_CO_AUTHORS);
+  });
+
+  it('co-authors: the history document always selects authors(first: 5); a response without it leaves coAuthors unset', async () => {
+    const node = (extra: Record<string, unknown>) => ({
+      oid: SHA1,
+      committedDate: '2026-05-20T07:05:00Z',
+      authoredDate: '2026-05-20T07:00:00Z',
+      parents: { totalCount: 0, nodes: [] },
+      author: { email: 'user1@example.invalid', date: '2026-05-20T07:00:00Z', user: { id: 'U_kgDOAAAnEQ', login: 'octocat-1' } },
+      ...extra,
+    });
+    const history = (nodes: unknown[]): FixtureExchange => ({
+      request: { method: 'POST', url: `${API}/graphql`, graphql: { documentId: 'refHistory' } },
+      response: { status: 200, body: { data: { repository: { ref: { target: { history: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } } } },
+    });
+    useExchanges([
+      history([
+        node({}),
+        node({ oid: SHA2, authors: null }),
+        node({
+          oid: SHA3,
+          authors: {
+            nodes: [
+              { email: 'USER1@example.invalid', user: null },
+              null,
+              { email: null, user: null },
+              { email: '', user: { id: 'U_kgDOAAAnEQ' } },
+              { user: { id: 'U_kgDOAAAnEw' } },
+              { email: 'user4@example.com' },
+              { email: 'User4@Example.com', user: null },
+            ],
+          },
+        }),
+      ]),
+    ]);
+    const { adapter, deps } = setup();
+    const [old, none, messy] = items(await drain(adapter.listCommits(HELLO, { ref: 'main', fields: 'graph' }, signal())));
+    expect(old).not.toHaveProperty('coAuthors');
+    expect(none).not.toHaveProperty('coAuthors');
+    // Primary author (by email or id), empty and duplicate entries are dropped.
+    expect(messy?.coAuthors).toEqual([
+      { email: null, externalUserId: 'U_kgDOAAAnEw' },
+      { email: 'user4@example.com', externalUserId: null },
+    ]);
+    const body = JSON.parse(deps.requests[0]?.body ?? '{}') as { query?: string };
+    expect(body.query).toMatch(/\n {14}authors\(first: 5\) \{\n {16}nodes \{\n {18}email\n {18}user \{\n {20}id\n/);
+    expect(body.query).not.toMatch(/authors\(first: 5\) @include/);
   });
 
   it('resumes the commit walk from a cursor; a cursor of another stream or repository is rejected', async () => {
@@ -569,7 +629,8 @@ describe('languages, calendar, contributed repositories', () => {
     expect(await adapter.getContributionCalendar!(YEAR_RANGE, signal())).toEqual({ status: 'unavailable', reason: 'auth_type_limitation' });
     const caps = await adapter.resolveCapabilities(signal());
     expect(caps.states['contributionCalendar']).toMatchObject({ support: 'unavailable', reason: 'auth_type_limitation' });
-    expect(caps.semantics).toMatchObject({ commitDateKind: 'author', commitWalk: 'graph_closure', prListing: 'viewer_authored', languageMeasure: 'bytes' });
+    expect(caps.semantics).toMatchObject({ commitDateKind: 'author', commitWalk: 'graph_closure', prListing: 'viewer_authored', languageMeasure: 'bytes', authorFilteredWalk: true });
+    expect(caps.semantics).not.toHaveProperty('walkCostCap');
     expect(deps.requests).toHaveLength(0);
     const pat = await setup().adapter.resolveCapabilities(signal());
     expect(pat.states['contributionCalendar']?.support).not.toBe('unavailable');

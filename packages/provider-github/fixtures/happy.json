@@ -241,6 +241,26 @@
                             "login": "octocat-1"
                           }
                         },
+                        "authors": {
+                          "nodes": [
+                            {
+                              "email": "user1@example.invalid",
+                              "user": {
+                                "id": "U_kgDOAAAnEQ"
+                              }
+                            },
+                            {
+                              "email": "user2@example.com",
+                              "user": {
+                                "id": "U_kgDOAAAnEg"
+                              }
+                            },
+                            {
+                              "email": "Co.Author@Example.com",
+                              "user": null
+                            }
+                          ]
+                        },
                         "committer": {
                           "email": "user1@example.invalid",
                           "name": "User One",
@@ -250,7 +270,7 @@
                             "login": "octocat-1"
                           }
                         },
-                        "message": "feat: add greeting\n\nSigned-off-by: User One <user1@example.invalid>",
+                        "message": "feat: add greeting\n\nSigned-off-by: User One <user1@example.invalid>\nCo-authored-by: User Two <user2@example.com>\nCo-authored-by: Co Author <Co.Author@Example.com>",
                         "additions": 10,
                         "deletions": 2,
                         "changedFilesIfAvailable": 3,
@@ -276,6 +296,14 @@
                           "name": "Someone Unlinked",
                           "date": "2026-05-19T11:00:00Z",
                           "user": null
+                        },
+                        "authors": {
+                          "nodes": [
+                            {
+                              "email": "user9@example.invalid",
+                              "user": null
+                            }
+                          ]
                         },
                         "committer": {
                           "email": "noreply@example.com",
@@ -351,6 +379,16 @@
                             "id": "BOT_kgDOAAAnFA",
                             "login": "octo-helper[bot]"
                           }
+                        },
+                        "authors": {
+                          "nodes": [
+                            {
+                              "email": "helper@example.com",
+                              "user": {
+                                "id": "BOT_kgDOAAAnFA"
+                              }
+                            }
+                          ]
                         },
                         "committer": {
                           "email": "helper@example.com",
@@ -435,6 +473,26 @@
                             "id": "U_kgDOAAAnEQ",
                             "login": "octocat-1"
                           }
+                        },
+                        "authors": {
+                          "nodes": [
+                            {
+                              "email": "user1@example.invalid",
+                              "user": {
+                                "id": "U_kgDOAAAnEQ"
+                              }
+                            },
+                            {
+                              "email": "user2@example.com",
+                              "user": {
+                                "id": "U_kgDOAAAnEg"
+                              }
+                            },
+                            {
+                              "email": "Co.Author@Example.com",
+                              "user": null
+                            }
+                          ]
                         }
                       }
                     ]

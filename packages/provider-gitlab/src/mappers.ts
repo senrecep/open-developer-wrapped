@@ -14,7 +14,7 @@ import {
 } from '@odw/domain';
 import { PROVIDER_ID } from './manifest.js';
 import type { GlCommit, GlMergeRequest, GlProject, GlUser } from './schemas.js';
-import { ProviderFailure, type CommitDTO, type PullRequestDTO, type RepoRef, type RepositoryDTO } from './sdk-seam.js';
+import { ProviderFailure, parseCoAuthorTrailers, toCoAuthors, type CommitDTO, type PullRequestDTO, type RepoRef, type RepositoryDTO } from './sdk-seam.js';
 
 const DIGITS_RE = /^[0-9]{1,20}$/;
 
@@ -93,6 +93,14 @@ export class GitlabMapper {
       verification: unavailable('provider_does_not_support'),
     };
     if (nonEmpty(c.committer_email) || nonEmpty(c.committer_name)) out.committer = this.gitIdentity(c.committer_name, c.committer_email);
+    // Co-authors from the message's `Co-authored-by:` trailers, read here so that only the derived emails leave the
+    // adapter in 'graph' mode (where the message itself is dropped above). Trailers carry no GitLab account id.
+    if (typeof c.message === 'string') {
+      out.coAuthors = toCoAuthors(
+        parseCoAuthorTrailers(c.message).map((email) => ({ email, externalUserId: null })),
+        out.author,
+      );
+    }
     return out;
   }
 

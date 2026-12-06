@@ -284,7 +284,7 @@ export function buildGitlabManifest(instanceRoot: string, oauthConfigured: boole
   return {
     id: PROVIDER_ID,
     displayName: 'GitLab',
-    contractVersion: '^1.1.0',
+    contractVersion: '^1.2.0',
     adapterVersion: ADAPTER_VERSION,
     instanceKinds: ['cloud', 'self_managed'],
     defaultBaseUrl: instanceRoot,

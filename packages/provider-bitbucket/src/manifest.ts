@@ -159,6 +159,10 @@ export const SEMANTICS: CapabilitySemantics = {
   languageMeasure: 'label',
   dateCaveat: DATE_CAVEAT,
   branchExclude: true,
+  // Bitbucket has no server-side author or date filter on the commit walk, so a full walk of a large repository
+  // could spend the whole 1,000-requests-per-hour budget. By default a run reads at most 300 pages per repository
+  // (300 x pagelen 100 = 30,000 commits), under the paced hourly budget (80% of 1,000) with room for the other calls.
+  walkCostCap: { defaultMaxPages: 300 },
 };
 
 const ICON_SVG =
@@ -167,7 +171,7 @@ const ICON_SVG =
 export const bitbucketManifest: ProviderManifest = {
   id: PROVIDER_ID,
   displayName: 'Bitbucket',
-  contractVersion: '^1.1.0',
+  contractVersion: '^1.2.0',
   adapterVersion: ADAPTER_VERSION,
   instanceKinds: ['cloud'],
   defaultBaseUrl: DEFAULT_BASE_URL,

@@ -122,7 +122,7 @@
               "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             ],
             "title": "Add greeting",
-            "message": "Add greeting\n\nSynthetic body.\n",
+            "message": "Add greeting\n\nSynthetic body.\n\nCo-authored-by: Pair One <Pair.One@Example.com>\nCo-authored-by: Pair Two <pair2@example.org>\nCo-authored-by: Octo Cat <octocat@example.com>\n",
             "author_name": "Octo Cat",
             "author_email": "octocat@example.com",
             "authored_date": "2026-05-20T10:00:00.000+02:00",

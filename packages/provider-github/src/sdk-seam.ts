@@ -1,4 +1,4 @@
-// The provider-sdk 1.0.0 seam this package consumes, in one place.
+// The provider-sdk 1.2.0 seam this package consumes, in one place.
 //
 // Every module of this package imports SDK names from this file only. Everything is a plain re-export except
 // ProviderFactory, narrowed so that this package's persisted GraphQL documents are always present.
@@ -56,6 +56,7 @@ export {
   isProviderFailure,
   parseDto,
   throwIfAborted,
+  toCoAuthors,
 } from '@odw/provider-sdk';
 
 /** ProviderFactory whose persisted GraphQL documents are always present. Assignable to the SDK's ProviderFactory. */

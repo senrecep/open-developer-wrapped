@@ -301,6 +301,8 @@ export class GithubAdapter implements ProviderAdapter {
         languageMeasure: 'bytes',
         calendarLabel: CALENDAR_LABEL,
         calendarCaveat: CALENDAR_CAVEAT,
+        // The history walk is narrowed server-side by `CommitQuery.authorFilter` (`history(author:)`).
+        authorFilteredWalk: true,
       },
     };
   }

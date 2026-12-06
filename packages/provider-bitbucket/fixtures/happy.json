@@ -188,7 +188,7 @@
               "type": "commit",
               "hash": "cccccccccccccccccccccccccccccccccccccccc",
               "date": "2026-05-03T12:00:00+02:00",
-              "message": "feat: add greeting",
+              "message": "feat: add greeting\n\nCo-authored-by: Pair One <Pair.One@Example.com>\nCo-authored-by: Pair Two <pair2@example.org>\nCo-authored-by: Octo Cat <octocat@example.com>\n",
               "author": {
                 "type": "author",
                 "raw": "Octo Cat <OctoCat@Example.com>",

@@ -297,7 +297,50 @@ describe('commits', () => {
       message: null,
       stats: { additions: notCollected('expensive_opt_in'), deletions: notCollected('expensive_opt_in'), changedFiles: notCollected('expensive_opt_in') },
       verification: unavailable('provider_does_not_support'),
+      coAuthors: [],
     });
+  });
+
+  const TRAILERS = 'Pair work\n\nBody.\n\nCo-authored-by: Pair One <Pair.One@Example.com>\nco-authored-by: Pair Two <pair2@example.org>\nCo-authored-by: Octo Cat <OctoCat@example.com>\nCo-authored-by: No Email';
+  const trailerPage = get(
+    'ce',
+    '/api/v4/projects/1001/repository/commits',
+    json([commit(SHA.a, { message: TRAILERS }), commit(SHA.b), commit(SHA.c, { message: null }), commit(SHA.d, { message: undefined })], { 'x-next-page': '' }),
+    'ref_name=main&per_page=100',
+  );
+  const PAIRS = [
+    { email: 'pair.one@example.com', externalUserId: null },
+    { email: 'pair2@example.org', externalUserId: null },
+  ];
+
+  it('graph mode: co-authors come from the trailers although the message is dropped; the primary author is excluded', async () => {
+    useExchanges([trailerPage]);
+    const [a, b, c, d] = await items(setup().adapter.listCommits(HELLO, { ref: 'main', fields: 'graph' }, signal()));
+    expect(a).toMatchObject({ sha: SHA.a, message: null, coAuthors: PAIRS });
+    expect(b).toMatchObject({ sha: SHA.b, message: null, coAuthors: [] });
+    // No message in the listing: no co-author information, the key is absent.
+    expect(c?.message).toBeNull();
+    expect(c).not.toHaveProperty('coAuthors');
+    expect(d).not.toHaveProperty('coAuthors');
+    expect(JSON.stringify([a, b, c, d])).not.toContain('Pair work');
+  });
+
+  it('full mode: the same co-authors next to the message', async () => {
+    useExchanges([trailerPage]);
+    const [a, b] = await items(setup().adapter.listCommits(HELLO, { ref: 'main', fields: 'full' }, signal()));
+    expect(a).toMatchObject({ message: TRAILERS, coAuthors: PAIRS });
+    expect(b).toMatchObject({ message: 'Add greeting', coAuthors: [] });
+  });
+
+  it.each(['ce', 'ee'] as const)('%s happy fixture: two trailers become coAuthors (graph and full), the self-trailer is dropped', async (edition) => {
+    for (const fields of ['graph', 'full'] as const) {
+      useFixtures(`${edition}/happy`);
+      const [a, b, c] = await items(setup(edition).adapter.listCommits(HELLO, { ref: 'main', fields }, signal()));
+      expect(a?.coAuthors).toEqual(PAIRS);
+      expect(a?.message === null).toBe(fields === 'graph');
+      expect(b?.coAuthors).toEqual([]);
+      expect(c?.coAuthors).toEqual([]);
+    }
   });
 
   it('resumes from the page cursor and keeps the message in full mode', async () => {
@@ -653,6 +696,10 @@ describe('resolveCapabilities', () => {
     const caps = await adapter.resolveCapabilities(signal());
     expect(caps.states).toEqual(STATIC_CAPABILITIES);
     expect(caps.resolvedAt).toBe('2026-06-01T00:00:00.000Z');
+    // The commit walk is neither author-filtered server-side nor capped by default (contract 1.2.0 semantics).
+    expect(caps.semantics).toEqual({ commitDateKind: 'author', commitWalk: 'graph_closure', prListing: 'viewer_authored', languageMeasure: 'percentage', branchExclude: false });
+    expect(caps.semantics).not.toHaveProperty('authorFilteredWalk');
+    expect(caps.semantics).not.toHaveProperty('walkCostCap');
     await adapter.resolveCapabilities(signal());
     expect(deps.requests).toHaveLength(1);
   });
@@ -721,6 +768,18 @@ describe('transport', () => {
     const { adapter } = setup();
     expect(await failure(adapter.getLanguages(HELLO, signal()))).toEqual({ kind: 'RateLimited', scope: 'primary', retryAfterMs: 7000 });
     expect(await failure(adapter.getPullRequestMergeInfo(prRef(7), signal()))).toEqual({ kind: 'NotFound', resource: 'pull_request' });
+  });
+
+  it('maps a 429 without Retry-After from RateLimit-Reset, then from RateLimit-ResetTime (P7-V4)', async () => {
+    const limited = (headers: Record<string, string>) => get('ce', '/api/v4/projects/1001/languages', json({ message: 'Retry later' }, headers, 429));
+    // The test clock reads 2026-06-01T00:00:00Z (epoch 1780272000).
+    useExchanges([
+      limited({ 'retry-after': 'soon', 'ratelimit-reset': '1780272090', 'ratelimit-resettime': 'Mon, 01 Jun 2026 00:05:00 GMT' }),
+      limited({ 'ratelimit-reset': 'later', 'ratelimit-resettime': 'Mon, 01 Jun 2026 00:05:00 GMT' }),
+    ]);
+    // A fresh adapter (and clock) per case: the first 429 makes the governor wait out its delay before the next request.
+    expect(await failure(setup().adapter.getLanguages(HELLO, signal()))).toEqual({ kind: 'RateLimited', scope: 'primary', retryAfterMs: 90_000 });
+    expect(await failure(setup().adapter.getLanguages(HELLO, signal()))).toEqual({ kind: 'RateLimited', scope: 'primary', retryAfterMs: 300_000 });
   });
 
   it('rejects a body that does not match the schema without echoing it', async () => {

@@ -14,7 +14,7 @@ import {
 } from '@odw/domain';
 import { PROVIDER_ID } from './manifest.js';
 import type { GqlActor, GqlCommitNode, GqlPullRequestNode, RestRepository } from './schemas.js';
-import { ProviderFailure, type CommitDTO, type PullRequestDTO, type RepositoryDTO, type ReviewDTO } from './sdk-seam.js';
+import { ProviderFailure, toCoAuthors, type CommitDTO, type PullRequestDTO, type RepositoryDTO, type ReviewDTO } from './sdk-seam.js';
 
 /** Instant from a provider timestamp; a malformed value is a contract break (InvalidResponse), never a guess. */
 export function instant(value: string, what: string): InstantUtc {
@@ -127,6 +127,16 @@ export function mapCommit(n: GqlCommitNode, ctx: MapContext, full: boolean): Com
   // GitTimestamp keeps the author's original UTC offset (used for local-time bucketing).
   const raw = n.author?.date ?? n.authoredDate;
   if (raw !== null && raw !== '') dto.authorDateRaw = raw;
+  // Co-authors come from GitHub's own parse of the `Co-authored-by:` trailers (`Commit.authors`), in both modes, so
+  // the message never has to be read in 'graph' mode. `authors(first: 5)` lists the primary author first, so at most
+  // 4 co-authors per commit are detected on GitHub. A response without `authors` (a document recorded before
+  // contract 1.2.0) leaves `coAuthors` unset: no co-author information.
+  if (n.authors !== undefined && n.authors !== null) {
+    dto.coAuthors = toCoAuthors(
+      n.authors.nodes.filter((a) => a !== null).map((a) => ({ email: a.email ?? null, externalUserId: a.user?.id ?? null })),
+      dto.author,
+    );
+  }
   if (full) {
     if (n.committer !== undefined && n.committer !== null) dto.committer = actorRef(n.committer, ctx, false);
     dto.stats = {
