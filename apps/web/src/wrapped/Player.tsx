@@ -17,7 +17,7 @@ function editable(target: EventTarget | null): { tag: string; editable: boolean 
  * screen changes only on a key press or a button press. Each change moves focus to the screen's h1 and announces
  * "Screen n of m: title" in a polite live region.
  */
-export function Player({ view, exitTo, exitLabel }: { view: WrappedViewModel; exitTo: string; exitLabel: string }) {
+export function Player({ view, exitTo, exitLabel, shareTo }: { view: WrappedViewModel; exitTo: string; exitLabel: string; shareTo?: string | undefined }) {
   const navigate = useNavigate();
   const screens = useMemo(() => shownScreens(view), [view]);
   const count = screens.length;
@@ -93,7 +93,7 @@ export function Player({ view, exitTo, exitLabel }: { view: WrappedViewModel; ex
         {view.quietYear && <span className="wr-badge">A quiet period</span>}
       </p>
       <div className="wr-stage" key={screen.id} data-pos={pos}>
-        <ScreenView screen={screen} headingRef={headingRef} coverageNote={coverageNote} onReplay={() => go(0)} />
+        <ScreenView screen={screen} headingRef={headingRef} coverageNote={coverageNote} onReplay={() => go(0)} shareTo={shareTo} />
       </div>
       <div className="wr-controls">
         <button type="button" className="btn secondary wr-nav-btn" onClick={() => go(pos - 1)} disabled={pos === 0}>

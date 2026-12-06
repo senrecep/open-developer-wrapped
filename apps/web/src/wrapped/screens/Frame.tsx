@@ -12,6 +12,8 @@ export interface ScreenProps<Id extends WrappedScreen["id"]> {
   coverageNote: string | null;
   /** Back to the first screen (the summary's Replay button). */
   onReplay: () => void;
+  /** Share composer of a stored snapshot (the summary's Share link); absent for live reports such as monthly ones. */
+  shareTo?: string | undefined;
 }
 
 /**

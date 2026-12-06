@@ -79,6 +79,6 @@ test("the empty state and the Wrapped list have no violations", async ({ page, m
   mock.wrappedList = { ...mock.wrappedList, reports: [{ id: "wr-full", kind: "wrapped", periodLabel: "2025", periodStart: "2025-01-01", periodEnd: "2025-12-31", createdAt: "2026-01-02T10:00:00.000Z" }] };
   await page.goto("/wrapped");
   await expect(page.getByRole("heading", { level: 1, name: "Wrapped" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "2025" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "2025", exact: true })).toBeVisible();
   await audit(page, "/wrapped");
 });

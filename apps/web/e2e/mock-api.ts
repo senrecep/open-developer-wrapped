@@ -16,11 +16,13 @@ import type {
   RepoListItem,
   ReposResponse,
   RunView,
+  ShareResponse,
   SyncOverview,
   WrappedListResponse,
   WrappedReportResponse,
   WrappedViewModel,
 } from "../src/api-client";
+import { SHARE_REPORT_ID, SHARE_RESPONSES } from "./fixtures/share-wrapped";
 import { wrappedFull } from "./fixtures/wrapped-full";
 import { wrappedMonthly } from "./fixtures/wrapped-monthly";
 import { admin, authStatePath, completeSetupWizard } from "./helpers";
@@ -103,14 +105,20 @@ export interface MockRequest {
   body: unknown;
   at: number;
 }
-export interface MockReply { status?: number; json: unknown }
+/**
+ * A mock answer: JSON by default; `raw` sends a body with its own content type instead (a file download), and
+ * `headers` adds response headers (Retry-After, Content-Disposition).
+ */
+export interface MockReply { status?: number; json: unknown; headers?: Record<string, string>; raw?: { contentType: string; body: string } }
 /** Return a reply to answer, or `undefined` to fall through to the next handler / the default behaviour. */
 export type MockHandler = (req: MockRequest) => MockReply | undefined;
 
 export interface SeenRequest { method: string; url: string; body: string | null }
 
-/** Paths owned by the P2/P3 screens. Everything under them is answered here; nothing reaches the real server. */
-const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos|wrapped|reports)(\/|$)/;
+/** Paths owned by the P2-P6 screens. Everything under them is answered here; nothing reaches the real server. */
+const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos|wrapped|reports|share|account)(\/|$)/;
+/** The confirmation phrase of POST /api/account/delete-everything. */
+export const DELETE_PHRASE = "DELETE EVERYTHING";
 const YEAR_MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 const SCOPES = new Set(["all_branches", "default_branch"]);
@@ -148,6 +156,16 @@ export class MockApi {
   monthlyDefault: WrappedViewModel = wrappedMonthly;
   /** What every identity mutation reports as its attribution recompute. */
   reattribution: ReattributeResult = { attributed: 42, unattributed: 0, promoted: 3, statsJobsEnqueued: 2 };
+  /**
+   * Share answers (P6) per report id, keyed by the normalized query string ("" for the defaults). A query with no
+   * entry is recorded as unhandled (the test fails) and answered 400 invalid_options.
+   */
+  shareResponses: Record<string, Record<string, ShareResponse>> = { [SHARE_REPORT_ID]: SHARE_RESPONSES };
+  /** The JSON document POST /api/account/export answers with, and the file name it offers. */
+  exportDocument: unknown = { format: "odw-export", version: 1, exportedAt: "2026-01-02T10:00:00.000Z", migrationCount: 1, tables: {} };
+  exportFilename = "odw-export-2026-01-02.json";
+  /** `backupsRemain` of a successful delete-everything. */
+  backupsRemain = true;
 
   private readonly overrides: { method: string; path: string | RegExp; handler: MockHandler }[] = [];
   private runSeq = 0;
@@ -180,8 +198,9 @@ export class MockApi {
   async install(context: BrowserContext, page: Page): Promise<void> {
     context.on("request", (r) => this.seen.push({ method: r.method(), url: r.url(), body: r.postData() }));
     // Anything leaving the app's own origin (a provider host, a CDN, ...) is blocked and fails the test.
+    // blob: and data: URLs are made by the page itself (the share PNG export) and never leave the browser.
     await context.route(
-      (url) => url.origin !== this.origin,
+      (url) => url.origin !== this.origin && url.protocol !== "blob:" && url.protocol !== "data:",
       (route) => {
         this.foreign.push(route.request().url());
         return route.abort("blockedbyclient");
@@ -224,8 +243,10 @@ export class MockApi {
       reply = err(501, "unhandled_in_mock");
     }
     const status = reply.status ?? 200;
-    if (status === 204) await route.fulfill({ status });
-    else await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(reply.json) });
+    const headers = reply.headers ?? {};
+    if (status === 204) await route.fulfill({ status, headers });
+    else if (reply.raw) await route.fulfill({ status, headers, contentType: reply.raw.contentType, body: reply.raw.body });
+    else await route.fulfill({ status, headers, contentType: "application/json", body: JSON.stringify(reply.json) });
   }
 
   private defaultReply(req: MockRequest): MockReply | undefined {
@@ -234,6 +255,9 @@ export class MockApi {
     if (method === "GET" && path === "/api/providers") return { json: this.providers };
     const wrapped = this.wrappedReply(req);
     if (wrapped) return wrapped;
+    if (method === "GET" && (m = /^\/api\/share\/([^/]+)$/.exec(path))) return this.shareReply(decodeURIComponent(m[1] ?? ""), req);
+    if (method === "POST" && path === "/api/account/export") return this.exportReply(req.body);
+    if (method === "POST" && path === "/api/account/delete-everything") return this.deleteEverythingReply(req.body);
     if (method === "GET" && (m = /^\/api\/connections\/([^/]+)\/opt-ins$/.exec(path))) {
       const list = this.optIns[decodeURIComponent(m[1] ?? "")];
       return list ? { json: { optIns: list } } : err(404, "not_found");
@@ -419,6 +443,38 @@ export class MockApi {
     return undefined;
   }
 
+  /** GET /api/share/:id (P6). Unknown report: 404; a query the test did not provide: unhandled and 400. */
+  private shareReply(id: string, req: MockRequest): MockReply {
+    const answers = this.shareResponses[id];
+    if (!answers) return err(404, "not_found");
+    const query = normalizeQuery(req.search);
+    const answer = answers[query];
+    if (answer) return { json: answer };
+    this.unhandled.push(`GET ${req.path}?${query} (no share fixture for this query)`);
+    return err(400, "invalid_options");
+  }
+
+  private exportReply(body: unknown): MockReply {
+    const password = (body as Record<string, unknown> | null)?.["password"];
+    if (typeof password !== "string" || password === "") return err(400, "invalid_body");
+    if (password !== admin.password) return err(401, "reauth_failed");
+    return {
+      json: null,
+      headers: { "content-disposition": `attachment; filename="${this.exportFilename}"`, "cache-control": "no-store" },
+      raw: { contentType: "application/json", body: JSON.stringify(this.exportDocument) },
+    };
+  }
+
+  private deleteEverythingReply(body: unknown): MockReply {
+    const b = (body ?? {}) as Record<string, unknown>;
+    // Same order as the server: body shape, then the password, then the phrase.
+    if (typeof b["password"] !== "string" || b["password"] === "") return err(400, "invalid_body");
+    if (b["confirm"] !== undefined && typeof b["confirm"] !== "string") return err(400, "invalid_body");
+    if (b["password"] !== admin.password) return err(401, "reauth_failed");
+    if (b["confirm"] !== DELETE_PHRASE) return err(400, "confirm_required");
+    return { json: { status: "deleted", backupsRemain: this.backupsRemain } };
+  }
+
   private setOptIn(connectionId: string, capability: string, body: unknown): MockReply {
     const list = this.optIns[connectionId];
     const current = list?.find((o) => o.capability === capability);
@@ -476,6 +532,14 @@ export class MockApi {
 
 function matches(pattern: string | RegExp, path: string): boolean {
   return typeof pattern === "string" ? pattern === path : pattern.test(path);
+}
+
+/** A query string in a canonical form: pairs sorted by key, values as sent (commas kept literal). */
+export function normalizeQuery(search: URLSearchParams): string {
+  return [...search.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("&");
 }
 
 // ---------------------------------------------------------------------------------------------------------------

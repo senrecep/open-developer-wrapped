@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate } from "react-router";
+import { Link, Navigate, useLocation } from "react-router";
 import { api, authClient, errorMessage, signInErrorMessage, type KeyInfo } from "../api-client";
 import { Card, ErrorText, Field, onSubmit } from "../ui";
 
 type Step = "loading" | "admin" | "signin" | "key" | "timezone" | "done" | "finished";
 
+/** One-time notice passed in the location state (Delete everything lands here with it). */
+function noticeOf(state: unknown): string | null {
+  if (typeof state !== "object" || state === null || !("notice" in state)) return null;
+  const notice = (state as { notice: unknown }).notice;
+  return typeof notice === "string" && notice !== "" ? notice : null;
+}
+
 export function SetupScreen() {
+  const notice = noticeOf(useLocation().state);
   const [step, setStep] = useState<Step>("loading");
   const [error, setError] = useState<string | null>(null);
 
@@ -28,6 +36,7 @@ export function SetupScreen() {
   return (
     <div className="stack">
       <h1>Set up Open Developer Wrapped</h1>
+      {notice && <p className="banner warning" role="status" data-setup-notice="">{notice}</p>}
       <ErrorText message={error} />
       {step === "loading" && !error && <p role="status">Loading...</p>}
       {step === "admin" && <AdminStep onDone={resolve} onSignInFailed={setError} />}

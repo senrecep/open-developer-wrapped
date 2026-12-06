@@ -107,9 +107,14 @@ function WrappedList({ me }: { me: Me }) {
                       <Link className="tap" to={`/wrapped/${encodeURIComponent(r.id)}`}>{r.periodLabel}</Link>
                       <p className="muted">Made {dateText(r.createdAt)}</p>
                     </div>
-                    <button type="button" className="btn small danger" onClick={() => void remove(r.id)} aria-label={`Delete Wrapped ${r.periodLabel}`}>
-                      Delete
-                    </button>
+                    <div className="row-start">
+                      <Link className="btn small secondary tap" to={`/wrapped/${encodeURIComponent(r.id)}/share`} aria-label={`Share Wrapped ${r.periodLabel}`}>
+                        Share
+                      </Link>
+                      <button type="button" className="btn small danger" onClick={() => void remove(r.id)} aria-label={`Delete Wrapped ${r.periodLabel}`}>
+                        Delete
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -176,7 +181,7 @@ function WrappedReport({ me, reportId }: { me: Me; reportId: string }) {
             </div>
           )}
           <ErrorText message={error} />
-          <Player view={state.value.view} exitTo="/wrapped" exitLabel="Back to Wrapped" />
+          <Player view={state.value.view} exitTo="/wrapped" exitLabel="Back to Wrapped" shareTo={`/wrapped/${encodeURIComponent(reportId)}/share`} />
         </div>
       )}
     </>

@@ -2,17 +2,15 @@ import { createAuthClient } from "better-auth/react";
 import { passkeyClient } from "@better-auth/passkey/client";
 // Type-only: the dashboard view model is built on the server; no analytics or reports code ships to the browser.
 import type { DashboardViewModel, RepoScope, WrappedViewModel } from "@odw/reports";
+// Type-only as well: the share view model is built on the server from a stored Wrapped (report §11.5).
+import type { ShareOptions, ShareResponse } from "@odw/reports/share";
+import { attachmentFilename, exportFallbackFilename, retryAfterSeconds } from "./download";
+import { shareQueryString } from "./share-query";
 
-export type { DashboardViewModel, RepoScope, WrappedViewModel };
+export type { DashboardViewModel, RepoScope, ShareOptions, ShareResponse, WrappedViewModel };
 
 /** Retry-After of the last 429 from `/api/auth/*`, in seconds (null when absent or unparsable). */
 let lastRetryAfterSeconds: number | null = null;
-
-function retryAfterSeconds(headers: Headers): number | null {
-  // The server's login lockout sends Retry-After; Better Auth's own request limiter sends X-Retry-After.
-  const raw = headers.get("retry-after") ?? headers.get("x-retry-after");
-  return raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : null;
-}
 
 // Cookies only (httpOnly session cookie set by the server); nothing is stored in localStorage.
 export const authClient = createAuthClient({
@@ -25,8 +23,7 @@ export const authClient = createAuthClient({
 });
 
 /** "Too many attempts" text for a 429, with the wait rounded up to whole seconds or minutes. */
-export function tooManyAttemptsMessage(seconds: number | null): string {
-  const base = "Too many sign-in attempts.";
+export function tooManyAttemptsMessage(seconds: number | null, base = "Too many sign-in attempts."): string {
   if (seconds === null || seconds <= 0) return `${base} Please wait a few minutes and try again.`;
   if (seconds < 60) return `${base} Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`;
   const minutes = Math.ceil(seconds / 60);
@@ -39,25 +36,44 @@ export function signInErrorMessage(error: { status?: number } | null | undefined
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  /** `retryAfterSeconds`: the Retry-After of a 429 answer, in seconds (null when absent or unparsable). */
+  constructor(readonly status: number, readonly code: string, readonly retryAfterSeconds: number | null = null) {
     super(code);
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+function requestInit(method: string, body?: unknown): RequestInit {
   const init: RequestInit = {
     method,
     credentials: "same-origin",
     headers: body === undefined ? {} : { "content-type": "application/json" },
   };
   if (body !== undefined) init.body = JSON.stringify(body);
-  const res = await fetch(path, init);
+  return init;
+}
+
+async function errorFrom(res: Response): Promise<ApiError> {
   const data: unknown = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const code = typeof data === "object" && data !== null && "error" in data ? String((data as { error: unknown }).error) : "request_failed";
-    throw new ApiError(res.status, code);
-  }
+  const code = typeof data === "object" && data !== null && "error" in data ? String((data as { error: unknown }).error) : "request_failed";
+  return new ApiError(res.status, code, res.status === 429 ? retryAfterSeconds(res.headers) : null);
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, requestInit(method, body));
+  if (!res.ok) throw await errorFrom(res);
+  const data: unknown = await res.json().catch(() => ({}));
   return data as T;
+}
+
+/** A downloaded attachment: the body as a Blob and the file name to save it under. */
+export interface Attachment { blob: Blob; filename: string }
+
+/** POST that answers with a file (Content-Disposition attachment) instead of JSON. */
+async function requestAttachment(path: string, body: unknown, fallbackName: string): Promise<Attachment> {
+  const res = await fetch(path, requestInit("POST", body));
+  if (!res.ok) throw await errorFrom(res);
+  const blob = await res.blob();
+  return { blob, filename: attachmentFilename(res.headers.get("content-disposition"), fallbackName) };
 }
 
 export interface SetupStatus { adminExists: boolean; setupComplete: boolean; keyBackupConfirmed: boolean }
@@ -301,6 +317,14 @@ export interface WrappedReportResponse {
 }
 export interface MonthlyReportResponse { view: WrappedViewModel }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Account data (P6): export and delete everything, both behind password re-entry (report §11.6)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The phrase the delete-everything request must carry (typed by the user, sent verbatim). */
+export const DELETE_EVERYTHING_PHRASE = "DELETE EVERYTHING";
+export interface DeleteEverythingResponse { status: "deleted"; backupsRemain: boolean }
+
 const enc = encodeURIComponent;
 
 export const api = {
@@ -325,6 +349,15 @@ export const api = {
   deleteWrapped: (id: string) => request<unknown>("DELETE", `/api/wrapped/${enc(id)}`),
   /** Live (not stored) monthly report; `yyyyMm` is "YYYY-MM". */
   getMonthly: (yyyyMm: string) => request<MonthlyReportResponse>("GET", `/api/reports/monthly/${enc(yyyyMm)}`),
+  /** Share view model of a stored Wrapped; only options that differ from the §11.5 defaults are sent. */
+  getShare: (reportId: string, options: ShareOptions) => request<ShareResponse>("GET", `/api/share/${enc(reportId)}${shareQueryString(options)}`),
+
+  account: {
+    /** The password travels only in this request body; callers clear their field when the promise settles. */
+    exportData: (password: string) => requestAttachment("/api/account/export", { password }, exportFallbackFilename(new Date())),
+    deleteEverything: (password: string) =>
+      request<DeleteEverythingResponse>("POST", "/api/account/delete-everything", { password, confirm: DELETE_EVERYTHING_PHRASE }),
+  },
 
   providers: () => request<ProvidersResponse>("GET", "/api/providers"),
   connections: () => request<ConnectionsResponse>("GET", "/api/connections"),
@@ -410,10 +443,23 @@ const ERROR_MESSAGES: Record<string, string> = {
   // Wrapped and monthly reports (P5).
   future_period: "That month has not happened yet.",
   invalid_period: "That period was not understood.",
+  // Share (P6).
+  snapshot_stale: "This Wrapped no longer matches your data. Create a fresh Wrapped to share it.",
+  snapshot_unreadable: "This Wrapped could not be read by this version of the app. Create a fresh Wrapped to share it.",
+  invalid_options: "These share options were not understood. Reload the page and try again.",
+  // Account data (P6).
+  reauth_failed: "The password is not correct.",
+  confirm_required: "Type DELETE EVERYTHING to confirm.",
+  sync_running: "A sync is running. Wait for it to finish, or cancel it on the Sync screen, then try again.",
+  maintenance_running: "A backup or maintenance task is running. Try again in a few minutes.",
+  export_running: "An export is still downloading. Wait for it to finish, or cancel the download, then try again.",
+  wipe_incomplete:
+    "All data was deleted, but another process still had the database open, so the file could not be fully rewritten. Restart the server to finish erasing.",
 };
 
 /** Known error code → message. Unknown codes are never rendered raw (an `?error=` query value is user-controlled). */
 export function errorMessage(e: unknown): string {
+  if (e instanceof ApiError && e.status === 429 && e.code === "too_many_attempts" && e.retryAfterSeconds !== null) return tooManyAttemptsMessage(e.retryAfterSeconds);
   if (e instanceof ApiError) return Object.hasOwn(ERROR_MESSAGES, e.code) ? (ERROR_MESSAGES[e.code] as string) : `Request failed (${e.status}).`;
   return "Something went wrong. Please try again.";
 }

@@ -1,0 +1,140 @@
+import type { LanguageName, RevealedName, ShareFigure, ShareProviderKey, ShareViewModel } from "@odw/reports/share";
+
+// Synthetic share view models for the card unit tests. The brands are minted by casts here (the real minting happens
+// on the server); provider ids are allowed in this fixtures folder (R12).
+
+const name = (s: string) => s as RevealedName;
+const lang = (s: string) => s as LanguageName;
+const key = (s: string) => s as ShareProviderKey;
+const exact = (value: number, lowerBound = false): ShareFigure => ({ kind: "exact", value, lowerBound });
+const bucket = (floor: number): ShareFigure => ({ kind: "bucket", floor, lowerBound: false });
+
+export const FIXTURE_PROVIDERS = [key("github"), key("gitlab")] as const;
+
+const heatmap = Array.from({ length: 365 }, (_, i) => ((i * 7) % 5) as 0 | 1 | 2 | 3 | 4);
+const byHour = Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 18 ? 70 : 10));
+
+const base: ShareViewModel = {
+  schemaVersion: 1,
+  reportKind: "wrapped",
+  period: { kind: "year", start: { year: 2025, month: 1, day: 1 }, end: { year: 2025, month: 12, day: 31 } },
+  identity: { kind: "name", text: name("Octo Cat") },
+  quiet: false,
+  kpis: [
+    { id: "commits", figure: exact(1234) },
+    { id: "active_days", figure: exact(187) },
+    { id: "longest_streak", figure: exact(21) },
+    { id: "prs_opened", figure: exact(64, true) },
+    { id: "prs_merged", figure: exact(58) },
+    { id: "reviews_given", figure: exact(140) },
+  ],
+  topRepos: [
+    { position: 1, name: { kind: "public", name: name("octo-org/hello-world") }, commits: exact(512), sharePermille: 415 },
+    { position: 2, name: { kind: "private", ordinal: 1, org: null }, commits: exact(300), sharePermille: 243 },
+    { position: 3, name: { kind: "public", name: name("octo-org/spoon-knife") }, commits: exact(200), sharePermille: 162 },
+    { position: 4, name: { kind: "private", ordinal: 2, org: null }, commits: exact(120), sharePermille: 97 },
+    { position: 5, name: { kind: "public", name: name("octo-org/linguist-samples") }, commits: exact(102), sharePermille: 83 },
+  ],
+  languages: [
+    { name: lang("TypeScript"), sharePermille: 520 },
+    { name: lang("Go"), sharePermille: 210 },
+    { name: lang("C#"), sharePermille: 150 },
+    { name: lang("Shell"), sharePermille: 120 },
+  ],
+  archetype: "steady_builder",
+  providers: [
+    { provider: FIXTURE_PROVIDERS[0], sharePermille: 700 },
+    { provider: FIXTURE_PROVIDERS[1], sharePermille: 300 },
+  ],
+  activity: null,
+  redaction: {
+    privateRepoCount: 2,
+    privateNamesRevealed: 0,
+    privateOrgsRevealed: false,
+    publicNamesHidden: false,
+    countsRounded: false,
+    activityHidden: true,
+    activityHiddenReason: "private_repos",
+    providersHidden: false,
+    initials: false,
+  },
+};
+
+export const SHARE_VMS: Record<string, ShareViewModel> = {
+  default: base,
+  allRevealed: {
+    ...base,
+    topRepos: base.topRepos.map((r) =>
+      r.name.kind === "private" ? { ...r, name: { kind: "private_revealed", name: name(`secret-${r.name.ordinal}`) } } : r,
+    ),
+    redaction: { ...base.redaction, privateNamesRevealed: 2 },
+  },
+  orgsRevealed: {
+    ...base,
+    topRepos: base.topRepos.map((r) => (r.name.kind === "private" ? { ...r, name: { ...r.name, org: name("octo-org") } } : r)),
+    redaction: { ...base.redaction, privateOrgsRevealed: true },
+  },
+  publicHidden: {
+    ...base,
+    topRepos: base.topRepos.map((r, i) => (r.name.kind === "public" ? { ...r, name: { kind: "public_hidden", ordinal: i + 1 } } : r)),
+    redaction: { ...base.redaction, publicNamesHidden: true },
+  },
+  rounded: {
+    ...base,
+    kpis: [
+      { id: "commits", figure: bucket(1000) },
+      { id: "active_days", figure: bucket(100) },
+      { id: "longest_streak", figure: bucket(0) },
+      { id: "prs_opened", figure: bucket(50) },
+      { id: "prs_merged", figure: bucket(50) },
+      { id: "reviews_given", figure: bucket(2500) },
+    ],
+    topRepos: base.topRepos.map((r) => ({ ...r, commits: bucket(100) })),
+    redaction: { ...base.redaction, countsRounded: true },
+  },
+  initials: { ...base, identity: { kind: "initials", text: name("OC") }, redaction: { ...base.redaction, initials: true } },
+  activityShown: {
+    ...base,
+    activity: { heatmapStart: { year: 2025, month: 1, day: 1 }, heatmap, byHourPermille: byHour },
+    redaction: { ...base.redaction, activityHidden: false, activityHiddenReason: null },
+  },
+  providersHidden: { ...base, providers: null, redaction: { ...base.redaction, providersHidden: true } },
+  quiet: {
+    ...base,
+    quiet: true,
+    kpis: [{ id: "commits", figure: exact(3) }, { id: "active_days", figure: exact(2) }],
+    topRepos: [{ position: 1, name: { kind: "public", name: name("octo-org/tiny") }, commits: exact(3), sharePermille: 1000 }],
+    languages: [],
+    archetype: null,
+    providers: null,
+    redaction: { ...base.redaction, privateRepoCount: 0, activityHiddenReason: "unavailable" },
+  },
+  longNames: {
+    ...base,
+    period: { kind: "custom", start: { year: 2025, month: 1, day: 1 }, end: { year: 2025, month: 6, day: 30 } },
+    identity: { kind: "name", text: name("Mona Lisa Octocat-Hubbard With A Very Long Display Name Indeed") },
+    topRepos: [
+      { position: 1, name: { kind: "public", name: name("an-organisation-with-a-long-name/a-repository-with-an-even-longer-name-x") }, commits: exact(98765), sharePermille: 1000 },
+    ],
+    languages: [{ name: lang("Some Really Long Lang Name 123"), sharePermille: 1000 }],
+    activity: { heatmapStart: { year: 2025, month: 1, day: 1 }, heatmap: heatmap.slice(0, 181), byHourPermille: byHour },
+    redaction: { ...base.redaction, activityHidden: false, activityHiddenReason: null },
+  },
+  markup: {
+    ...base,
+    identity: { kind: "name", text: name(`Q&A <b>"Bot"</b> 'x'`) },
+    topRepos: [{ position: 1, name: { kind: "public", name: name("octo-org/a&b<c>") }, commits: exact(1), sharePermille: 1000 }],
+  },
+  monthEmpty: {
+    ...base,
+    period: { kind: "month", start: { year: 2025, month: 3, day: 1 }, end: { year: 2025, month: 3, day: 31 } },
+    kpis: [],
+    topRepos: [],
+    languages: [],
+    archetype: null,
+    providers: null,
+    quiet: true,
+    redaction: { ...base.redaction, privateRepoCount: 0, activityHiddenReason: "unavailable" },
+  },
+};
+

@@ -109,7 +109,7 @@ test("key presses with a modifier are left to the browser", async ({ page, mock 
   await expect(page.locator(live)).toHaveText("");
 });
 
-test("the summary screen offers Replay and Print, and no Share or image download", async ({ page, mock }) => {
+test("the summary screen offers Replay, Print and a Share link to the composer, and no image download of its own", async ({ page, mock }) => {
   await page.addInitScript(() => {
     (window as unknown as { __printed: number }).__printed = 0;
     window.print = () => {
@@ -120,7 +120,9 @@ test("the summary screen offers Replay and Print, and no Share or image download
   const titles = shownTitles(view);
   await page.keyboard.press("End");
   await expect(screenHeading(page)).toHaveText(titles[10] ?? "");
+  // Sharing happens in the composer (P6), never straight from the player: Share is a link to it, not an action here.
   await expect(page.getByRole("button", { name: /share/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Share", exact: true })).toHaveAttribute("href", "/wrapped/wr-full/share");
   await expect(page.getByRole("button", { name: /download|png/i })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /download|png/i })).toHaveCount(0);
 

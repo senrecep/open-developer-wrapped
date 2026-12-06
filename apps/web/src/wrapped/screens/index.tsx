@@ -13,8 +13,8 @@ import { TotalActivityScreen } from "./TotalActivity";
 import { WelcomeScreen } from "./Welcome";
 
 /** Renders the component for a screen id; the switch is exhaustive over WrappedScreenId. */
-export function ScreenView({ screen, headingRef, coverageNote, onReplay }: { screen: WrappedScreen; headingRef: Ref<HTMLHeadingElement>; coverageNote: string | null; onReplay: () => void }) {
-  const common = { headingRef, coverageNote, onReplay };
+export function ScreenView({ screen, headingRef, coverageNote, onReplay, shareTo }: { screen: WrappedScreen; headingRef: Ref<HTMLHeadingElement>; coverageNote: string | null; onReplay: () => void; shareTo?: string | undefined }) {
+  const common = { headingRef, coverageNote, onReplay, shareTo };
   switch (screen.id) {
     case "welcome":
       return <WelcomeScreen screen={screen} {...common} />;

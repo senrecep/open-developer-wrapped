@@ -1,0 +1,26 @@
+/* Share composer (/wrapped/:reportId/share). The card itself carries its own fixed colours (card-layout.ts). */
+.share-layout { display: grid; gap: var(--space-4); align-items: start; }
+@media (min-width: 960px) {
+  .share-layout { grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); }
+}
+.share-status:empty { display: none; }
+.share-preview { display: flex; justify-content: center; min-height: 12rem; }
+.share-preview[aria-busy="true"] .share-card { opacity: 0.6; }
+.share-card { display: block; height: auto; max-width: 100%; border-radius: var(--radius); }
+.share-card-story { width: min(100%, 22rem); }
+.share-card-square { width: min(100%, 30rem); }
+.share-card-landscape { width: min(100%, 44rem); }
+.share-checklist ul { margin: 0; padding-left: 1.25em; }
+.share-checklist li + li { margin-top: var(--space-1); }
+.share-problem p { margin: 0; }
+
+@page { margin: 12mm; }
+@media print {
+  .topbar, .share-controls, .share-problem { display: none !important; }
+  .share-root { border: none; padding: 0; box-shadow: none; background: none; }
+  .share-layout { display: block; }
+  .share-preview { display: block; min-height: 0; }
+  .share-preview[aria-busy="true"] .share-card { opacity: 1; }
+  .share-card { width: 100%; height: auto; margin: 0 auto; border-radius: 0; break-inside: avoid; }
+  .share-card-story { width: auto; height: 260mm; max-width: 100%; }
+}
