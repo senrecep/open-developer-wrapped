@@ -1,0 +1,21 @@
+{
+  "description": "First project page: 401 (expired or revoked token).",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.example.com/gitlab/api/v4/projects?membership=true&simple=true&pagination=keyset&order_by=id&sort=asc&per_page=100"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "message": "401 Unauthorized"
+        }
+      }
+    }
+  ]
+}

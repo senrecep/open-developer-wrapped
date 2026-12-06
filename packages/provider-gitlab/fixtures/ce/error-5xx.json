@@ -1,0 +1,21 @@
+{
+  "description": "First project page: 500.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.example.com/gitlab/api/v4/projects?membership=true&simple=true&pagination=keyset&order_by=id&sort=asc&per_page=100"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "message": "500 Internal Server Error"
+        }
+      }
+    }
+  ]
+}

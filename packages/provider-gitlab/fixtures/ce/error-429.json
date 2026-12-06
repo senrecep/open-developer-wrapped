@@ -1,0 +1,22 @@
+{
+  "description": "First project page: 429 with Retry-After.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.example.com/gitlab/api/v4/projects?membership=true&simple=true&pagination=keyset&order_by=id&sort=asc&per_page=100"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "text/plain",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "retry-after": "7",
+          "ratelimit-limit": "2000",
+          "ratelimit-remaining": "0"
+        },
+        "bodyText": "Retry later"
+      }
+    }
+  ]
+}

@@ -18,6 +18,7 @@
     "ci:credential-guard": "node scripts/ci-credential-guard.mjs",
     "dev": "pnpm --filter @odw/server dev",
     "lint:no-fetch": "node scripts/check-no-fetch.mjs",
+    "lint:p7-gate": "node scripts/check-p7-gate.mjs",
     "typecheck:web": "pnpm --filter @odw/web run typecheck",
     "e2e": "pnpm --filter @odw/web run test:e2e",
     "check:image": "bash scripts/check-image.sh",

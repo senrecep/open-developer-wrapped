@@ -20,6 +20,9 @@
       "path": "packages/provider-bitbucket"
     },
     {
+      "path": "packages/provider-gitlab"
+    },
+    {
       "path": "packages/db"
     },
     {

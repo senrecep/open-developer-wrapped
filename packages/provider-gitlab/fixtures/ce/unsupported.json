@@ -1,0 +1,26 @@
+{
+  "description": "Instance probe only: the calendar and commit verification are unavailable without a request.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.example.com/gitlab/api/v4/metadata"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "version": "17.6.1",
+          "revision": "0a1b2c3d4e5",
+          "kas": {
+            "enabled": false
+          },
+          "enterprise": false
+        }
+      }
+    }
+  ]
+}

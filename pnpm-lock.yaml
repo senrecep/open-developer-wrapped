@@ -239,6 +239,9 @@ importers:
       '@odw/provider-github':
         specifier: workspace:*
         version: link:../../packages/provider-github
+      '@odw/provider-gitlab':
+        specifier: workspace:*
+        version: link:../../packages/provider-gitlab
       '@odw/provider-sdk':
         specifier: workspace:*
         version: link:../../packages/provider-sdk
@@ -355,6 +358,22 @@ importers:
         version: 3.0.9(@types/node@24.19.4)(supports-color@7.2.0)(typescript@6.0.3)(vite@8.4.1(@types/node@24.19.4))
 
   packages/provider-github:
+    dependencies:
+      '@odw/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@odw/provider-sdk':
+        specifier: workspace:*
+        version: link:../provider-sdk
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      msw:
+        specifier: 3.0.9
+        version: 3.0.9(@types/node@24.19.4)(supports-color@7.2.0)(typescript@6.0.3)(vite@8.4.1(@types/node@24.19.4))
+
+  packages/provider-gitlab:
     dependencies:
       '@odw/domain':
         specifier: workspace:*

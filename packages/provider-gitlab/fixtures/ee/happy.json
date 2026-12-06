@@ -1,0 +1,1285 @@
+{
+  "description": "GitLab EE (https://gitlab.com): every contract call; synthetic data.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects?membership=true&simple=true&pagination=keyset&order_by=id&sort=asc&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "link": "<https://gitlab.com/api/v4/projects?id_after=1002&membership=true&order_by=id&pagination=keyset&per_page=100&simple=true&sort=asc>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": 1001,
+            "description": "Synthetic greeting project",
+            "name": "hello-world",
+            "name_with_namespace": "octo-group / hello-world",
+            "path": "hello-world",
+            "path_with_namespace": "octo-group/hello-world",
+            "created_at": "2024-03-01T08:00:00.000Z",
+            "default_branch": "main",
+            "web_url": "https://gitlab.com/octo-group/hello-world",
+            "last_activity_at": "2026-05-20T10:00:00.000Z",
+            "namespace": {
+              "id": 501,
+              "name": "octo-group",
+              "path": "octo-group",
+              "kind": "group",
+              "full_path": "octo-group",
+              "parent_id": null,
+              "web_url": "https://gitlab.com/octo-group"
+            },
+            "visibility": "private"
+          },
+          {
+            "id": 1002,
+            "description": null,
+            "name": "notes",
+            "name_with_namespace": "octocat / notes",
+            "path": "notes",
+            "path_with_namespace": "octocat/notes",
+            "created_at": "2024-03-01T08:00:00.000Z",
+            "default_branch": "main",
+            "web_url": "https://gitlab.com/octocat/notes",
+            "last_activity_at": "2026-05-20T10:00:00.000Z",
+            "namespace": {
+              "id": 502,
+              "name": "octocat",
+              "path": "octocat",
+              "kind": "user",
+              "full_path": "octocat",
+              "parent_id": null,
+              "web_url": "https://gitlab.com/octocat"
+            },
+            "visibility": "public"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects?membership=true&simple=true&pagination=keyset&order_by=id&sort=asc&per_page=100&id_after=1002"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": [
+          {
+            "id": 1003,
+            "description": null,
+            "name": "tools",
+            "name_with_namespace": "octo-group / sub / tools",
+            "path": "tools",
+            "path_with_namespace": "octo-group/sub/tools",
+            "created_at": "2024-03-01T08:00:00.000Z",
+            "default_branch": "main",
+            "web_url": "https://gitlab.com/octo-group/sub/tools",
+            "last_activity_at": "2026-05-20T10:00:00.000Z",
+            "namespace": {
+              "id": 503,
+              "name": "octo-group/sub",
+              "path": "sub",
+              "kind": "group",
+              "full_path": "octo-group/sub",
+              "parent_id": null,
+              "web_url": "https://gitlab.com/octo-group/sub"
+            },
+            "visibility": "internal"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/repository/commits?ref_name=main&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "1",
+          "x-per-page": "100",
+          "x-next-page": "2",
+          "x-prev-page": ""
+        },
+        "body": [
+          {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "short_id": "aaaaaaaa",
+            "created_at": "2026-05-20T10:00:00.000+02:00",
+            "parent_ids": [
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            ],
+            "title": "Add greeting",
+            "message": "Add greeting\n\nSynthetic body.\n",
+            "author_name": "Octo Cat",
+            "author_email": "octocat@example.com",
+            "authored_date": "2026-05-20T10:00:00.000+02:00",
+            "committer_name": "Octo Cat",
+            "committer_email": "octocat@example.com",
+            "committed_date": "2026-05-20T08:30:00.000Z",
+            "web_url": "https://gitlab.com/octo-group/hello-world/-/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "short_id": "bbbbbbbb",
+            "created_at": "2026-05-10T09:00:00.000Z",
+            "parent_ids": [
+              "cccccccccccccccccccccccccccccccccccccccc"
+            ],
+            "title": "Initial layout",
+            "message": "Initial layout\n",
+            "author_name": "Octo Cat",
+            "author_email": "octocat@example.com",
+            "authored_date": "2026-05-10T09:00:00.000Z",
+            "committer_name": "Octo Cat",
+            "committer_email": "octocat@example.com",
+            "committed_date": "2026-05-10T09:00:00.000Z",
+            "web_url": "https://gitlab.com/octo-group/hello-world/-/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/repository/commits?ref_name=main&per_page=100&page=2"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": "cccccccccccccccccccccccccccccccccccccccc",
+            "short_id": "cccccccc",
+            "created_at": "2025-12-01T12:00:00.000Z",
+            "parent_ids": [],
+            "title": "Root commit",
+            "message": "Root commit\n",
+            "author_name": "Octo Cat",
+            "author_email": "octocat@example.com",
+            "authored_date": "2025-12-01T12:00:00.000Z",
+            "committer_name": "Octo Cat",
+            "committer_email": "octocat@example.com",
+            "committed_date": "2025-12-01T12:00:00.000Z",
+            "web_url": "https://gitlab.com/octo-group/hello-world/-/commit/cccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/repository/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?stats=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "short_id": "aaaaaaaa",
+          "created_at": "2026-05-20T10:00:00.000+02:00",
+          "parent_ids": [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "title": "Add greeting",
+          "message": "Add greeting\n\nSynthetic body.\n",
+          "author_name": "Octo Cat",
+          "author_email": "octocat@example.com",
+          "authored_date": "2026-05-20T10:00:00.000+02:00",
+          "committer_name": "Octo Cat",
+          "committer_email": "octocat@example.com",
+          "committed_date": "2026-05-20T08:30:00.000Z",
+          "web_url": "https://gitlab.com/octo-group/hello-world/-/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "stats": {
+            "additions": 10,
+            "deletions": 2,
+            "total": 12
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/repository/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?stats=true"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "short_id": "bbbbbbbb",
+          "created_at": "2026-05-10T09:00:00.000Z",
+          "parent_ids": [
+            "cccccccccccccccccccccccccccccccccccccccc"
+          ],
+          "title": "Initial layout",
+          "message": "Initial layout\n",
+          "author_name": "Octo Cat",
+          "author_email": "octocat@example.com",
+          "authored_date": "2026-05-10T09:00:00.000Z",
+          "committer_name": "Octo Cat",
+          "committer_email": "octocat@example.com",
+          "committed_date": "2026-05-10T09:00:00.000Z",
+          "web_url": "https://gitlab.com/octo-group/hello-world/-/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "stats": {
+            "additions": 40,
+            "deletions": 0,
+            "total": 40
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/repository/commits/cccccccccccccccccccccccccccccccccccccccc?stats=true"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "message": "404 Commit Not Found"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/merge_requests?scope=created_by_me&state=all&order_by=updated_at&sort=desc&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": 70008,
+            "iid": 8,
+            "project_id": 1001,
+            "title": "Draft: try a new layout",
+            "description": null,
+            "state": "opened",
+            "created_at": "2026-05-25T08:00:00.000Z",
+            "updated_at": "2026-05-26T08:00:00.000Z",
+            "merged_at": null,
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/8",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [
+              {
+                "id": 4001,
+                "username": "octocat",
+                "name": "Octo Cat",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat"
+              }
+            ],
+            "draft": true,
+            "work_in_progress": true,
+            "merge_commit_sha": null,
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!8",
+              "relative": "!8",
+              "full": "octo-group/hello-world!8"
+            },
+            "web_url": "https://gitlab.com/octo-group/hello-world/-/merge_requests/8"
+          },
+          {
+            "id": 70007,
+            "iid": 7,
+            "project_id": 1001,
+            "title": "Add greeting",
+            "description": null,
+            "state": "merged",
+            "created_at": "2026-05-18T08:00:00.000Z",
+            "updated_at": "2026-05-21T11:00:00.000Z",
+            "merged_at": "2026-05-21T11:00:00.000Z",
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/7",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [
+              {
+                "id": 4002,
+                "username": "octocat-2",
+                "name": "Mona Reviewer",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat-2"
+              },
+              {
+                "id": 4003,
+                "username": "octocat-3",
+                "name": "Hubot Approver",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat-3"
+              }
+            ],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!7",
+              "relative": "!7",
+              "full": "octo-group/hello-world!7"
+            },
+            "web_url": "https://gitlab.com/octo-group/hello-world/-/merge_requests/7"
+          },
+          {
+            "id": 70009,
+            "iid": 3,
+            "project_id": 1003,
+            "title": "Remove unused script",
+            "description": null,
+            "state": "closed",
+            "created_at": "2026-02-01T08:00:00.000Z",
+            "updated_at": "2026-02-03T08:00:00.000Z",
+            "merged_at": null,
+            "closed_at": "2026-02-03T08:00:00.000Z",
+            "target_branch": "main",
+            "source_branch": "feature/3",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": null,
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!3",
+              "relative": "!3",
+              "full": "octo-group/sub/tools!3"
+            },
+            "web_url": "https://gitlab.com/octo-group/sub/tools/-/merge_requests/3"
+          },
+          {
+            "id": 70010,
+            "iid": 9,
+            "project_id": 1002,
+            "title": "Old merge",
+            "description": null,
+            "state": "merged",
+            "created_at": "2025-08-01T08:00:00.000Z",
+            "updated_at": "2025-08-02T08:00:00.000Z",
+            "merged_at": null,
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/9",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!9",
+              "relative": "!9",
+              "full": "octocat/notes!9"
+            },
+            "web_url": "https://gitlab.com/octocat/notes/-/merge_requests/9"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/repository/branches?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "link": "<https://gitlab.com/api/v4/projects/1001/repository/branches?page=2&per_page=100>; rel=\"next\""
+        },
+        "body": [
+          {
+            "name": "feature/greeting",
+            "merged": false,
+            "protected": false,
+            "default": false,
+            "commit": {
+              "id": "dddddddddddddddddddddddddddddddddddddddd",
+              "short_id": "dddddddd"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/repository/branches?per_page=100&page=2"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": [
+          {
+            "name": "main",
+            "merged": false,
+            "protected": true,
+            "default": true,
+            "commit": {
+              "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "short_id": "aaaaaaaa"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/events?action=pushed&after=2025-05-31&before=2026-06-02&sort=asc&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": 1,
+            "project_id": 1001,
+            "action_name": "pushed to",
+            "target_type": null,
+            "author_id": 4001,
+            "created_at": "2026-05-20T08:30:00.000Z"
+          },
+          {
+            "id": 2,
+            "project_id": 1050,
+            "action_name": "pushed to",
+            "target_type": null,
+            "author_id": 4001,
+            "created_at": "2026-04-02T08:00:00.000Z"
+          },
+          {
+            "id": 3,
+            "project_id": 1001,
+            "action_name": "pushed new",
+            "target_type": null,
+            "author_id": 4001,
+            "created_at": "2026-05-10T09:00:00.000Z"
+          },
+          {
+            "id": 4,
+            "project_id": 1099,
+            "action_name": "pushed to",
+            "target_type": null,
+            "author_id": 4001,
+            "created_at": "2025-09-01T09:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/merge_requests?scope=created_by_me&state=all&created_after=2025-06-01T00:00:00.000Z&created_before=2026-06-01T00:00:00.000Z&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": 70007,
+            "iid": 7,
+            "project_id": 1001,
+            "title": "Add greeting",
+            "description": null,
+            "state": "merged",
+            "created_at": "2026-05-18T08:00:00.000Z",
+            "updated_at": "2026-05-21T11:00:00.000Z",
+            "merged_at": "2026-05-21T11:00:00.000Z",
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/7",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [
+              {
+                "id": 4002,
+                "username": "octocat-2",
+                "name": "Mona Reviewer",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat-2"
+              },
+              {
+                "id": 4003,
+                "username": "octocat-3",
+                "name": "Hubot Approver",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat-3"
+              }
+            ],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!7",
+              "relative": "!7",
+              "full": "octo-group/hello-world!7"
+            },
+            "web_url": "https://gitlab.com/octo-group/hello-world/-/merge_requests/7"
+          },
+          {
+            "id": 70009,
+            "iid": 3,
+            "project_id": 1003,
+            "title": "Remove unused script",
+            "description": null,
+            "state": "closed",
+            "created_at": "2026-02-01T08:00:00.000Z",
+            "updated_at": "2026-02-03T08:00:00.000Z",
+            "merged_at": null,
+            "closed_at": "2026-02-03T08:00:00.000Z",
+            "target_branch": "main",
+            "source_branch": "feature/3",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": null,
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!3",
+              "relative": "!3",
+              "full": "octo-group/sub/tools!3"
+            },
+            "web_url": "https://gitlab.com/octo-group/sub/tools/-/merge_requests/3"
+          },
+          {
+            "id": 70010,
+            "iid": 9,
+            "project_id": 1002,
+            "title": "Old merge",
+            "description": null,
+            "state": "merged",
+            "created_at": "2025-08-01T08:00:00.000Z",
+            "updated_at": "2025-08-02T08:00:00.000Z",
+            "merged_at": null,
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/9",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!9",
+              "relative": "!9",
+              "full": "octocat/notes!9"
+            },
+            "web_url": "https://gitlab.com/octocat/notes/-/merge_requests/9"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1050"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "id": 1050,
+          "description": null,
+          "name": "upstream",
+          "name_with_namespace": "other-group / upstream",
+          "path": "upstream",
+          "path_with_namespace": "other-group/upstream",
+          "created_at": "2024-03-01T08:00:00.000Z",
+          "default_branch": "main",
+          "web_url": "https://gitlab.com/other-group/upstream",
+          "last_activity_at": "2026-05-20T10:00:00.000Z",
+          "namespace": {
+            "id": 550,
+            "name": "other-group",
+            "path": "other-group",
+            "kind": "group",
+            "full_path": "other-group",
+            "parent_id": null,
+            "web_url": "https://gitlab.com/other-group"
+          },
+          "visibility": "public",
+          "archived": false,
+          "updated_at": "2026-05-01T00:00:00.000Z"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1099"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "message": "404 Project Not Found"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/merge_requests?scope=all&updated_after=2025-06-01T00:00:00.000Z&updated_before=2026-06-01T00:00:00.000Z&order_by=updated_at&sort=desc&reviewer_id=4001&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": 80001,
+            "iid": 12,
+            "project_id": 1050,
+            "title": "Fix typo in docs",
+            "description": null,
+            "state": "merged",
+            "created_at": "2026-04-01T08:00:00.000Z",
+            "updated_at": "2026-04-03T08:00:00.000Z",
+            "merged_at": "2026-04-03T08:00:00.000Z",
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/12",
+            "author": {
+              "id": 4002,
+              "username": "octocat-2",
+              "name": "Mona Reviewer",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-2"
+            },
+            "reviewers": [
+              {
+                "id": 4001,
+                "username": "octocat",
+                "name": "Octo Cat",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat"
+              }
+            ],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": null,
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!12",
+              "relative": "!12",
+              "full": "other-group/upstream!12"
+            },
+            "web_url": "https://gitlab.com/other-group/upstream/-/merge_requests/12"
+          },
+          {
+            "id": 70008,
+            "iid": 8,
+            "project_id": 1001,
+            "title": "Draft: try a new layout",
+            "description": null,
+            "state": "opened",
+            "created_at": "2026-05-25T08:00:00.000Z",
+            "updated_at": "2026-05-26T08:00:00.000Z",
+            "merged_at": null,
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/8",
+            "author": {
+              "id": 4001,
+              "username": "octocat",
+              "name": "Octo Cat",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat"
+            },
+            "reviewers": [
+              {
+                "id": 4001,
+                "username": "octocat",
+                "name": "Octo Cat",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat"
+              }
+            ],
+            "draft": true,
+            "work_in_progress": true,
+            "merge_commit_sha": null,
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!8",
+              "relative": "!8",
+              "full": "octo-group/hello-world!8"
+            },
+            "web_url": "https://gitlab.com/octo-group/hello-world/-/merge_requests/8"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/metadata"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "version": "17.6.1-ee",
+          "revision": "0a1b2c3d4e5",
+          "kas": {
+            "enabled": true
+          },
+          "enterprise": true
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/languages"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "TypeScript": 81.5,
+          "Shell": 18.5
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "id": 70007,
+          "iid": 7,
+          "project_id": 1001,
+          "title": "Add greeting",
+          "description": null,
+          "state": "merged",
+          "created_at": "2026-05-18T08:00:00.000Z",
+          "updated_at": "2026-05-21T11:00:00.000Z",
+          "merged_at": "2026-05-21T11:00:00.000Z",
+          "closed_at": null,
+          "target_branch": "main",
+          "source_branch": "feature/7",
+          "author": {
+            "id": 4001,
+            "username": "octocat",
+            "name": "Octo Cat",
+            "state": "active",
+            "locked": false,
+            "avatar_url": null,
+            "web_url": "https://gitlab.example.com/octocat"
+          },
+          "reviewers": [
+            {
+              "id": 4002,
+              "username": "octocat-2",
+              "name": "Mona Reviewer",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-2"
+            },
+            {
+              "id": 4003,
+              "username": "octocat-3",
+              "name": "Hubot Approver",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-3"
+            }
+          ],
+          "draft": false,
+          "work_in_progress": false,
+          "merge_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "squash_commit_sha": null,
+          "references": {
+            "short": "!7",
+            "relative": "!7",
+            "full": "octo-group/hello-world!7"
+          },
+          "web_url": "https://gitlab.com/octo-group/hello-world/-/merge_requests/7"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/merge_requests/7/commits?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "short_id": "aaaaaaaa",
+            "title": "Add greeting"
+          },
+          {
+            "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "short_id": "bbbbbbbb",
+            "title": "Initial layout"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/merge_requests/7/reviewers"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": [
+          {
+            "user": {
+              "id": 4002,
+              "username": "octocat-2",
+              "name": "Mona Reviewer",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-2"
+            },
+            "state": "reviewed",
+            "created_at": "2026-05-18T08:00:00.000Z"
+          },
+          {
+            "user": {
+              "id": 4003,
+              "username": "octocat-3",
+              "name": "Hubot Approver",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-3"
+            },
+            "state": "requested_changes",
+            "created_at": "2026-05-18T08:00:00.000Z"
+          },
+          {
+            "user": {
+              "id": 4004,
+              "username": "octocat-4",
+              "name": "Octo Bystander",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-4"
+            },
+            "state": "unreviewed",
+            "created_at": "2026-05-18T08:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/merge_requests/7/discussions?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": "dddddddddddddddddddddddddddddddddddddddd",
+            "individual_note": false,
+            "notes": [
+              {
+                "id": 9001,
+                "type": "DiffNote",
+                "body": "Consider a shorter name.",
+                "author": {
+                  "id": 4002,
+                  "username": "octocat-2",
+                  "name": "Mona Reviewer",
+                  "state": "active",
+                  "locked": false,
+                  "avatar_url": null,
+                  "web_url": "https://gitlab.example.com/octocat-2"
+                },
+                "created_at": "2026-05-19T09:00:00.000Z",
+                "updated_at": "2026-05-19T09:00:00.000Z",
+                "system": false,
+                "noteable_type": "MergeRequest",
+                "resolvable": true
+              }
+            ]
+          },
+          {
+            "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "individual_note": true,
+            "notes": [
+              {
+                "id": 9002,
+                "type": null,
+                "body": "approved this merge request",
+                "author": {
+                  "id": 4003,
+                  "username": "octocat-3",
+                  "name": "Hubot Approver",
+                  "state": "active",
+                  "locked": false,
+                  "avatar_url": null,
+                  "web_url": "https://gitlab.example.com/octocat-3"
+                },
+                "created_at": "2026-05-21T10:00:00.000Z",
+                "updated_at": "2026-05-21T10:00:00.000Z",
+                "system": true,
+                "noteable_type": "MergeRequest",
+                "resolvable": false
+              }
+            ]
+          },
+          {
+            "id": "ffffffffffffffffffffffffffffffffffffffff",
+            "individual_note": true,
+            "notes": [
+              {
+                "id": 9003,
+                "type": null,
+                "body": "Thanks for the review.",
+                "author": {
+                  "id": 4001,
+                  "username": "octocat",
+                  "name": "Octo Cat",
+                  "state": "active",
+                  "locked": false,
+                  "avatar_url": null,
+                  "web_url": "https://gitlab.example.com/octocat"
+                },
+                "created_at": "2026-05-21T10:30:00.000Z",
+                "updated_at": "2026-05-21T10:30:00.000Z",
+                "system": false,
+                "noteable_type": "MergeRequest",
+                "resolvable": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/merge_requests?scope=all&updated_after=2025-06-01T00:00:00.000Z&updated_before=2026-06-01T00:00:00.000Z&order_by=updated_at&sort=desc&approved_by_ids[]=4001&per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-page": "2",
+          "x-per-page": "100",
+          "x-next-page": "",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": 80001,
+            "iid": 12,
+            "project_id": 1050,
+            "title": "Fix typo in docs",
+            "description": null,
+            "state": "merged",
+            "created_at": "2026-04-01T08:00:00.000Z",
+            "updated_at": "2026-04-03T08:00:00.000Z",
+            "merged_at": "2026-04-03T08:00:00.000Z",
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/12",
+            "author": {
+              "id": 4002,
+              "username": "octocat-2",
+              "name": "Mona Reviewer",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-2"
+            },
+            "reviewers": [
+              {
+                "id": 4001,
+                "username": "octocat",
+                "name": "Octo Cat",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat"
+              }
+            ],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": null,
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!12",
+              "relative": "!12",
+              "full": "other-group/upstream!12"
+            },
+            "web_url": "https://gitlab.com/other-group/upstream/-/merge_requests/12"
+          },
+          {
+            "id": 80002,
+            "iid": 5,
+            "project_id": 1050,
+            "title": "Bump tooling",
+            "description": null,
+            "state": "opened",
+            "created_at": "2026-03-01T08:00:00.000Z",
+            "updated_at": "2026-03-05T08:00:00.000Z",
+            "merged_at": null,
+            "closed_at": null,
+            "target_branch": "main",
+            "source_branch": "feature/5",
+            "author": {
+              "id": 4003,
+              "username": "octocat-3",
+              "name": "Hubot Approver",
+              "state": "active",
+              "locked": false,
+              "avatar_url": null,
+              "web_url": "https://gitlab.example.com/octocat-3"
+            },
+            "reviewers": [],
+            "draft": false,
+            "work_in_progress": false,
+            "merge_commit_sha": null,
+            "squash_commit_sha": null,
+            "references": {
+              "short": "!5",
+              "relative": "!5",
+              "full": "other-group/upstream!5"
+            },
+            "web_url": "https://gitlab.com/other-group/upstream/-/merge_requests/5"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/merge_requests/7/approvals"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT"
+        },
+        "body": {
+          "id": 70007,
+          "iid": 7,
+          "project_id": 1001,
+          "approved": true,
+          "approvals_required": 1,
+          "approvals_left": 0,
+          "approved_by": [
+            {
+              "user": {
+                "id": 4002,
+                "username": "octocat-2",
+                "name": "Mona Reviewer",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat-2"
+              },
+              "approved_at": "2026-05-21T09:00:00.000Z"
+            },
+            {
+              "user": {
+                "id": 4003,
+                "username": "octocat-3",
+                "name": "Hubot Approver",
+                "state": "active",
+                "locked": false,
+                "avatar_url": null,
+                "web_url": "https://gitlab.example.com/octocat-3"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
