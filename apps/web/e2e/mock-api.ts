@@ -276,6 +276,7 @@ export class MockApi {
       return report ? { json: report } : err(404, "not_found");
     }
     if (method === "POST" && (m = /^\/api\/connections\/([^/]+)\/sync$/.exec(path))) return this.syncNow(decodeURIComponent(m[1] ?? ""));
+    if (method === "PATCH" && (m = /^\/api\/connections\/([^/]+)$/.exec(path))) return this.rename(decodeURIComponent(m[1] ?? ""), req.body);
     if (method === "DELETE" && (m = /^\/api\/connections\/([^/]+)$/.exec(path))) {
       const id = decodeURIComponent(m[1] ?? "");
       const data = req.search.get("data");
@@ -500,6 +501,23 @@ export class MockApi {
     if (this.connections.some((c) => c.id === connection.id)) return err(409, "already_connected");
     this.connections = [...this.connections, connection];
     return { status: 201, json: { connection } };
+  }
+
+  /** PATCH /api/connections/:id: names a connection or clears its name, as the server validates it. */
+  private rename(id: string, body: unknown): MockReply {
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return err(400, "invalid_body");
+    const b = body as Record<string, unknown>;
+    const keys = Object.keys(b);
+    if (keys.length !== 1 || keys[0] !== "label") return err(400, "invalid_body");
+    const raw = b["label"];
+    if (raw !== null && typeof raw !== "string") return err(400, "invalid_body");
+    const label = raw === null ? null : raw.trim();
+    if (label !== null && (label === "" || label.length > 64 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(label))) return err(400, "invalid_body");
+    const current = this.connections.find((c) => c.id === id);
+    if (!current) return err(404, "connection_not_found");
+    const connection: ConnectionView = { ...current, label };
+    this.connections = this.connections.map((c) => (c.id === id ? connection : c));
+    return { json: { connection } };
   }
 
   private syncNow(id: string): MockReply {
