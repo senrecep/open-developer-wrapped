@@ -89,10 +89,12 @@ describe('a repository mirrored on two providers', () => {
     // Connection order is priority: the first connection is created strictly earlier.
     expect(both.connections.map((c) => c.provider)).toEqual([PROVIDER_IDS.github, PROVIDER_IDS.bitbucket]);
     expect(Date.parse(both.connections[0]?.createdAt ?? '')).toBeLessThan(Date.parse(both.connections[1]?.createdAt ?? ''));
-    // The first connection's copy wins: author dates from the first provider, dates of unknown kind from the second.
+    // The activity date is the author date of the first observation (priority order) that has one, as analytics
+    // buildCanonical picks it: Bitbucket supplies no author date, so the GitHub copy's author date wins whichever
+    // connection was created first.
     expect(both.sharedKinds).toEqual(['author', 'author']);
     const reversed = await run(['second', 'first']);
     expect(reversed.total).toEqual(union);
-    expect(reversed.sharedKinds).toEqual(['unknown', 'unknown']);
+    expect(reversed.sharedKinds).toEqual(['author', 'author']);
   }, 30_000);
 });

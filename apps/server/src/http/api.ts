@@ -14,12 +14,15 @@ import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
+import type { WrappedBuilder, WrappedDigester } from '../read-model/wrapped.js';
 import { connectionRoutes } from './routes/connections.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { identityRoutes } from './routes/identity.js';
 import { providerRoutes } from './routes/providers.js';
+import { reportRoutes } from './routes/reports.js';
 import { repoRoutes } from './routes/repos.js';
 import { syncRoutes } from './routes/sync.js';
+import { wrappedRoutes } from './routes/wrapped.js';
 
 /** What the HTTP layer knows about the active master key: never the key itself (dependency rule R11). */
 export interface KeyInfo {
@@ -51,9 +54,13 @@ export interface P2Deps {
 }
 
 export interface ReadDeps {
-  /** Clock for the dashboard's "today" and coverage months. */
+  /** Clock for the dashboard's "today" and coverage months, and for report periods and snapshot instants. */
   now?: () => Date;
   buildDashboard?: DashboardBuilder;
+  /** Wrapped and monthly report builder (P5). Defaults to `buildWrapped` from @odw/reports. */
+  buildWrapped?: WrappedBuilder;
+  /** Snapshot digest (P5). Defaults to `wrappedDigest` from @odw/reports. */
+  wrappedDigest?: WrappedDigester;
 }
 
 type Env = ApiEnv;
@@ -306,15 +313,25 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   // Dashboard and repository settings read the database only (no engine, no provider call). They expose connection
   // and repository data, so like /connections they are admin-only (the instance has one admin; sign-up is disabled).
   const read = deps.p2.read ?? {};
+  const now = read.now ?? (() => new Date());
   api.use('/dashboard/*', requireSession, requireAdmin);
   api.route(
     '/dashboard',
     dashboardRoutes({
       db,
-      now: read.now ?? (() => new Date()),
+      now,
       ...(read.buildDashboard !== undefined ? { build: read.buildDashboard } : {}),
     }),
   );
+  // Wrapped snapshots and the monthly report (P5) read the same data as the dashboard: admin-only too.
+  const reportBuild = read.buildWrapped !== undefined ? { build: read.buildWrapped } : {};
+  api.use('/wrapped/*', requireSession, requireAdmin);
+  api.route(
+    '/wrapped',
+    wrappedRoutes({ db, now, ...reportBuild, ...(read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {}) }),
+  );
+  api.use('/reports/*', requireSession, requireAdmin);
+  api.route('/reports', reportRoutes({ db, now, ...reportBuild }));
   api.use('/repos/*', requireSession, requireAdmin);
   api.route('/repos', repoRoutes(db, requireAdmin));
 

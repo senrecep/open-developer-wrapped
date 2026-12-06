@@ -2,6 +2,7 @@
 // dashboard never silently shows a period or scope other than the one asked for. Unknown parameters are ignored.
 import { addDays, daysBetween, isCivilDate, toLocalDate, type CivilDate, type InstantUtc } from '@odw/domain';
 import type { RepoScope } from '@odw/analytics';
+import { z } from 'zod';
 
 export type DashboardScopeChoice = RepoScope | 'per_repo';
 export type PeriodKind = 'year' | 'month' | 'custom';
@@ -112,4 +113,99 @@ export function parseDashboardQuery(params: URLSearchParams, ctx: { timezone: st
       activity,
     },
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Report requests (P5): POST /api/wrapped bodies and stored `report_snapshot.config_json`
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * A report request in normalized form, as stored in `report_snapshot.config_json`. The period is always explicit
+ * (`year`, or `from` + inclusive `to`), so a stored config means the same period whenever it is read again.
+ */
+export interface ReportConfig {
+  year?: number;
+  from?: string;
+  to?: string;
+  scope?: DashboardScopeChoice;
+  connections?: string[];
+  basis: 'author' | 'committer';
+  activity: 'all' | 'commits';
+}
+
+export type ReportConfigResult = { ok: true; config: ReportConfig; query: DashboardQuery } | { ok: false };
+const INVALID_CONFIG: ReportConfigResult = { ok: false };
+
+// The JSON form of the GET /api/dashboard query keys. Strict: an unknown key is a malformed request (a typo in a
+// stored report's config would otherwise silently fall back to a default).
+const reportBodySchema = z
+  .object({
+    year: z.number().int(),
+    from: z.string(),
+    to: z.string(),
+    scope: z.enum(['all_branches', 'default_branch', 'per_repo']),
+    // Each id is checked on its own: joined into the comma-separated query form, ["a,b"] would become two ids.
+    connections: z.array(z.string().regex(CONNECTION_ID_RE)).min(1).max(MAX_CONNECTION_FILTER),
+    basis: z.enum(['author', 'committer']),
+    activity: z.enum(['all', 'commits']),
+  })
+  .partial()
+  .strict();
+
+/** The inclusive last day of a parsed period. */
+function lastDay(period: DashboardQuery['period']): CivilDate {
+  return addDays(period.endExclusive, -1);
+}
+
+/** The normalized, storable form of a parsed query. */
+export function reportConfigOf(query: DashboardQuery): ReportConfig {
+  const period: Pick<ReportConfig, 'year' | 'from' | 'to'> =
+    query.period.kind === 'year' ? { year: Number(query.period.start.slice(0, 4)) } : { from: query.period.start, to: lastDay(query.period) };
+  return {
+    ...period,
+    ...(query.scope !== undefined ? { scope: query.scope } : {}),
+    ...(query.connectionIds !== undefined ? { connections: [...query.connectionIds] } : {}),
+    basis: query.dateBasis,
+    activity: query.activity,
+  };
+}
+
+/**
+ * Parses a report request body with the GET /api/dashboard semantics (year | from+to, scope, connections, basis,
+ * activity, MAX_RANGE_DAYS); without a period it is the current calendar year in the developer's time zone. The body
+ * must be a JSON object (an absent body is the empty request). Returns the parsed query and its normalized config.
+ */
+export function parseReportConfig(body: unknown, ctx: { timezone: string; now: InstantUtc }): ReportConfigResult {
+  const parsed = reportBodySchema.safeParse(body ?? {});
+  if (!parsed.success) return INVALID_CONFIG;
+  const b = parsed.data;
+  const params = new URLSearchParams();
+  if (b.year !== undefined) params.set('year', String(b.year));
+  if (b.from !== undefined) params.set('from', b.from);
+  if (b.to !== undefined) params.set('to', b.to);
+  if (b.scope !== undefined) params.set('scope', b.scope);
+  if (b.connections !== undefined) params.set('connections', b.connections.join(','));
+  if (b.basis !== undefined) params.set('basis', b.basis);
+  if (b.activity !== undefined) params.set('activity', b.activity);
+  const result = parseDashboardQuery(params, ctx);
+  if (!result.ok) return INVALID_CONFIG;
+  return { ok: true, config: reportConfigOf(result.query), query: result.query };
+}
+
+/**
+ * Parses a stored `config_json`. Unlike a request body it must name its period explicitly: a config without one
+ * (such as the '{}' default that migration 0004 gave rows written before P5) cannot be recomputed, because the
+ * request parser would read it as "the current year".
+ */
+export function parseStoredReportConfig(json: string, ctx: { timezone: string; now: InstantUtc }): ReportConfigResult {
+  let value: unknown;
+  try {
+    value = JSON.parse(json) as unknown;
+  } catch {
+    return INVALID_CONFIG;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return INVALID_CONFIG;
+  const v = value as Record<string, unknown>;
+  if (v.year === undefined && (v.from === undefined || v.to === undefined)) return INVALID_CONFIG;
+  return parseReportConfig(value, ctx);
 }

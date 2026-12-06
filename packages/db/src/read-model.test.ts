@@ -202,9 +202,22 @@ function issue(id: string, connectionId: string, repositoryId: string | null, co
 }
 
 describe('migrations folder', () => {
-  it('holds only the P1, P2 and P4 migrations: P3 adds none', () => {
-    expect(readdirSync(MIGRATIONS_FOLDER).filter((f) => f.endsWith('.sql')).sort()).toEqual(['0000_init.sql', '0001_p2_sync.sql', '0002_p4_opt_ins.sql', '0003_p4_seen_provider_date.sql']);
-    expect(readdirSync(join(MIGRATIONS_FOLDER, 'meta')).sort()).toEqual(['0000_snapshot.json', '0001_snapshot.json', '0002_snapshot.json', '0003_snapshot.json', '_journal.json']);
+  it('holds only the P1, P2, P4 and P5 migrations: P3 adds none, P5 adds only 0004', () => {
+    expect(readdirSync(MIGRATIONS_FOLDER).filter((f) => f.endsWith('.sql')).sort()).toEqual([
+      '0000_init.sql',
+      '0001_p2_sync.sql',
+      '0002_p4_opt_ins.sql',
+      '0003_p4_seen_provider_date.sql',
+      '0004_p5_report_snapshot.sql',
+    ]);
+    expect(readdirSync(join(MIGRATIONS_FOLDER, 'meta')).sort()).toEqual([
+      '0000_snapshot.json',
+      '0001_snapshot.json',
+      '0002_snapshot.json',
+      '0003_snapshot.json',
+      '0004_snapshot.json',
+      '_journal.json',
+    ]);
   });
 });
 

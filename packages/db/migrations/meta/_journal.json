@@ -29,6 +29,13 @@
       "when": 1796511544831,
       "tag": "0003_p4_seen_provider_date",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796514864699,
+      "tag": "0004_p5_report_snapshot",
+      "breakpoints": true
     }
   ]
 }

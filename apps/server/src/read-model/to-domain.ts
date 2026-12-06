@@ -72,7 +72,7 @@ export const DEFAULT_WEEKEND_DAYS: readonly number[] = Object.freeze([6, 0]);
 // availability columns
 // ---------------------------------------------------------------------------------------------------------------
 
-const NOT_COLLECTED_REASONS: readonly string[] = ['disabled_by_user', 'not_synced_yet', 'expensive_opt_in', 'out_of_range'];
+const NOT_COLLECTED_REASONS: readonly string[] = ['disabled_by_user', 'not_synced_yet', 'expensive_opt_in', 'out_of_range', 'out_of_scope'];
 
 /** Reason used when a row says "unavailable" without one, or claims a value that is missing (a malformed row). */
 export const MISSING_VALUE_REASON = 'provider_error';

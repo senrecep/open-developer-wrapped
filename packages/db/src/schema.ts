@@ -1261,6 +1261,15 @@ export const reportSnapshot = sqliteTable(
     periodEnd: text('period_end').notNull(),
     reportJson: text('report_json').notNull(),
     createdAt: text('created_at').default(nowIso).notNull(),
+    /**
+     * P5: the normalized report request (period, scope, connections, basis, activity) the snapshot was built from, so
+     * a later read can recompute it and flag the frozen view as stale. '{}' on rows written before P5.
+     */
+    configJson: text('config_json').default('{}').notNull(),
+    /** View-model schema version of `report_json` (WrappedViewModel.schemaVersion). */
+    schemaVersion: integer('schema_version').default(1).notNull(),
+    /** Digest of the frozen view model (wrappedDigest); '' on rows written before P5. */
+    digest: text('digest').default('').notNull(),
   },
   (t) => [
     index('report_snapshot_developer_idx').on(t.developerId, t.createdAt),

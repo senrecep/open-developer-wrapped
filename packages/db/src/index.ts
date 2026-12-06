@@ -98,3 +98,15 @@ export {
   type ReviewRecord,
   type SyncIssueGroup,
 } from './read-model.js';
+export {
+  REPORT_KINDS,
+  deleteReportSnapshot,
+  getReportSnapshot,
+  insertReportSnapshot,
+  isReportKind,
+  listReportSnapshots,
+  type NewReportSnapshot,
+  type ReportKind,
+  type ReportSnapshotRow,
+  type ReportSnapshotSummary,
+} from './report-snapshots.js';

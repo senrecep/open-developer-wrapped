@@ -811,41 +811,47 @@ function deleteConnectionData(tx: DbExecutor, conn: typeof providerConnection.$i
 
 /**
  * Rebuilds every canonical commit that the connection `id` observes and another connection also observes, from the
- * other connections' observations only, as those would have written it on their own (§8: `writeObservation` inserts
- * the activity instant and the sums an observation holds; a stats read copies its result). So nothing only the
- * deleted connection supplied (line and file sums, an author date) stays on a shared row. When several observations
- * survive, the one with the best activity instant (author, then committer, then the provider's date) and the earliest
- * fetch is used; sums come from a surviving observation that holds them, and disagreeing sums set `stats_conflict`.
+ * other connections' observations only, so nothing only the deleted connection supplied (line and file sums, an author
+ * date) stays on a shared row. Survivors are read in provider priority order (connection created_at, connection id,
+ * repository id, observation id), the order the sync writer's `recomputeCanonical` and analytics `buildCanonical` use:
+ * - activity: the author date of the first survivor holding one; else the provider date of the first survivor whose
+ *   provider date is an author date, else of the first survivor (a committer date is never the activity date);
+ * - lines and files, each on its own: the first survivor with available values wins; 'unavailable' (with the first
+ *   survivor's reason) only when every survivor is unavailable; otherwise 'not_collected' without a reason;
+ * - `stats_conflict`: surviving available line sums or file counts disagree.
  * Rebuilt rows are not deleted rows, so they are not counted in `deletedRows`.
  */
 function rebuildSharedCanonicalCommits(tx: DbExecutor, id: string): void {
-  const survivors = sql`SELECT * FROM commit_observation s WHERE s.sha = canonical_commit.sha AND s.connection_id <> ${id}`;
-  const best = sql`(${survivors}
-      ORDER BY (s.author_date_status = 'available') DESC, (s.committer_date_status = 'available') DESC, s.fetched_at, s.id LIMIT 1)`;
-  const lines = sql`(${survivors}
-      ORDER BY (s.lines_status = 'available') DESC, (s.lines_status = 'unavailable') DESC, s.fetched_at, s.id LIMIT 1)`;
-  const files = sql`(${survivors}
-      ORDER BY (s.files_status = 'available') DESC, (s.files_status = 'unavailable') DESC, s.fetched_at, s.id LIMIT 1)`;
+  const from = sql`FROM commit_observation s LEFT JOIN provider_connection pc ON pc.id = s.connection_id
+      WHERE s.sha = canonical_commit.sha AND s.connection_id <> ${id}`;
+  const prio = sql`ORDER BY pc.created_at IS NULL, pc.created_at, s.connection_id, s.repository_id, s.id`;
+  const authored = sql`s.author_date_status = 'available' AND s.author_date IS NOT NULL`;
+  const fallback = sql`ORDER BY (s.provider_date_kind = 'author') DESC, pc.created_at IS NULL, pc.created_at, s.connection_id,
+      s.repository_id, s.id LIMIT 1`;
+  const linesOk = sql`s.lines_status = 'available' AND s.additions IS NOT NULL AND s.deletions IS NOT NULL`;
+  const filesOk = sql`s.files_status = 'available' AND s.changed_files IS NOT NULL`;
+  const linesAllUnavailable = sql`NOT EXISTS (SELECT 1 ${from} AND s.lines_status <> 'unavailable')`;
+  const filesAllUnavailable = sql`NOT EXISTS (SELECT 1 ${from} AND s.files_status <> 'unavailable')`;
   tx.run(sql`
     UPDATE canonical_commit SET
-      is_merge = (SELECT MAX(json_array_length(s.parent_shas_json) > 1) FROM (${survivors}) s),
-      activity_at = (SELECT CASE WHEN b.author_date_status = 'available' AND b.author_date IS NOT NULL THEN b.author_date
-          WHEN b.committer_date_status = 'available' AND b.committer_date IS NOT NULL THEN b.committer_date
-          ELSE b.provider_date END FROM ${best} b),
-      activity_at_kind = (SELECT CASE WHEN b.author_date_status = 'available' AND b.author_date IS NOT NULL THEN 'author'
-          WHEN b.committer_date_status = 'available' AND b.committer_date IS NOT NULL THEN 'committer'
-          ELSE b.provider_date_kind END FROM ${best} b),
-      stats_lines_status = (SELECT CASE WHEN l.lines_status IN ('available', 'unavailable') THEN l.lines_status
-          ELSE 'not_collected' END FROM ${lines} l),
-      stats_lines_reason = (SELECT CASE WHEN l.lines_status = 'unavailable' THEN l.lines_reason ELSE NULL END FROM ${lines} l),
-      stats_additions = (SELECT CASE WHEN l.lines_status = 'available' THEN l.additions ELSE NULL END FROM ${lines} l),
-      stats_deletions = (SELECT CASE WHEN l.lines_status = 'available' THEN l.deletions ELSE NULL END FROM ${lines} l),
-      stats_files_status = (SELECT CASE WHEN f.files_status IN ('available', 'unavailable') THEN f.files_status
-          ELSE 'not_collected' END FROM ${files} f),
-      stats_files_reason = (SELECT CASE WHEN f.files_status = 'unavailable' THEN f.files_reason ELSE NULL END FROM ${files} f),
-      stats_changed_files = (SELECT CASE WHEN f.files_status = 'available' THEN f.changed_files ELSE NULL END FROM ${files} f),
-      stats_conflict = (SELECT COUNT(DISTINCT s.additions || ',' || s.deletions) > 1 FROM (${survivors}) s
-          WHERE s.lines_status = 'available')
+      is_merge = (SELECT MAX(json_array_length(s.parent_shas_json) > 1) ${from}),
+      activity_at = COALESCE((SELECT s.author_date ${from} AND ${authored} ${prio} LIMIT 1),
+          (SELECT s.provider_date ${from} ${fallback})),
+      activity_at_kind = CASE WHEN EXISTS (SELECT 1 ${from} AND ${authored}) THEN 'author'
+          ELSE (SELECT s.provider_date_kind ${from} ${fallback}) END,
+      stats_lines_status = CASE WHEN EXISTS (SELECT 1 ${from} AND ${linesOk}) THEN 'available'
+          WHEN ${linesAllUnavailable} THEN 'unavailable' ELSE 'not_collected' END,
+      stats_lines_reason = CASE WHEN EXISTS (SELECT 1 ${from} AND ${linesOk}) THEN NULL
+          WHEN ${linesAllUnavailable} THEN (SELECT s.lines_reason ${from} ${prio} LIMIT 1) ELSE NULL END,
+      stats_additions = (SELECT s.additions ${from} AND ${linesOk} ${prio} LIMIT 1),
+      stats_deletions = (SELECT s.deletions ${from} AND ${linesOk} ${prio} LIMIT 1),
+      stats_files_status = CASE WHEN EXISTS (SELECT 1 ${from} AND ${filesOk}) THEN 'available'
+          WHEN ${filesAllUnavailable} THEN 'unavailable' ELSE 'not_collected' END,
+      stats_files_reason = CASE WHEN EXISTS (SELECT 1 ${from} AND ${filesOk}) THEN NULL
+          WHEN ${filesAllUnavailable} THEN (SELECT s.files_reason ${from} ${prio} LIMIT 1) ELSE NULL END,
+      stats_changed_files = (SELECT s.changed_files ${from} AND ${filesOk} ${prio} LIMIT 1),
+      stats_conflict = (SELECT COUNT(DISTINCT s.additions || ',' || s.deletions) > 1 ${from} AND ${linesOk})
+          OR (SELECT COUNT(DISTINCT s.changed_files) > 1 ${from} AND ${filesOk})
     WHERE sha IN (SELECT o.sha FROM commit_observation o WHERE o.connection_id = ${id})
       AND EXISTS (SELECT 1 FROM commit_observation s WHERE s.sha = canonical_commit.sha AND s.connection_id <> ${id})
   `);

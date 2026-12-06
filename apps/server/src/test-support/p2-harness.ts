@@ -17,6 +17,7 @@ import type { ConnectionStore, SyncEnginePort } from '../connections/ports.js';
 import { createConnectionsService, type ConnectionsService } from '../connections/service.js';
 import { createLogger, createRedactingLogger, type Logger } from '../logger.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
+import type { WrappedBuilder, WrappedDigester } from '../read-model/wrapped.js';
 import { SetupToken } from '../setup-token.js';
 import { createTestClock, type TestClock } from './clock.js';
 import { createFakeEngine, type FakeEngine } from './fake-engine.js';
@@ -43,6 +44,10 @@ export interface P2HarnessOptions {
   client?: { id: boolean; secret: boolean };
   /** Dashboard builder behind GET /api/dashboard. Default: `buildDashboard` from @odw/reports. */
   dashboard?: DashboardBuilder;
+  /** Wrapped and monthly report builder behind /api/wrapped and /api/reports (P5). Default: `buildWrapped` from @odw/reports. */
+  buildWrapped?: WrappedBuilder;
+  /** Snapshot digest behind the Wrapped stale check (P5). Default: `wrappedDigest` from @odw/reports. */
+  wrappedDigest?: WrappedDigester;
   /**
    * An already migrated database to serve instead of a new temp one (the read e2e tests share the sync harness's).
    * The caller owns it: `close()` leaves it open.
@@ -175,7 +180,12 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
       connections: service,
       engine: routedEngine,
       identity: dbIdentityStore(handle.db),
-      read: { now: () => clock.now(), ...(o.dashboard !== undefined ? { buildDashboard: o.dashboard } : {}) },
+      read: {
+        now: () => clock.now(),
+        ...(o.dashboard !== undefined ? { buildDashboard: o.dashboard } : {}),
+        ...(o.buildWrapped !== undefined ? { buildWrapped: o.buildWrapped } : {}),
+        ...(o.wrappedDigest !== undefined ? { wrappedDigest: o.wrappedDigest } : {}),
+      },
     },
   });
 
