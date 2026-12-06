@@ -69,6 +69,18 @@ describe('createRateGovernor: budget', () => {
     expect(gov.snapshot()[0]?.resetAt).toBe(iso(T0 + 2 * HOUR));
   });
 
+  it('cold-starts a client-accounted bucket at full capacity, keeping the pace reserve', async () => {
+    const { clock, gov, remaining } = setup([seed({ accounting: 'client', paceFraction: 0.8 })]);
+    await acquireN(gov, 80); // 100 at cold start, 20 reserved
+    expect(remaining()).toBe(20);
+    const blocked = track(gov.acquire(KEY, 1, live()));
+    await flush();
+    expect(blocked.done).toBe(false);
+    clock.advance(HOUR);
+    await flush();
+    expect(blocked.done).toBe(true);
+  });
+
   it('keeps a reserve of capacity·(1 − paceFraction)', async () => {
     const { clock, gov } = setup([seed({ paceFraction: 0.8 })]);
     await acquireN(gov, 30); // 50 left at cold start, 20 reserved

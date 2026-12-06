@@ -59,8 +59,10 @@ function compareKeys(a: BucketKey, b: BucketKey): number {
 /**
  * Creates the governor. Rules per key, with C = capacity, W = window, p = paceFraction:
  * - a reserve of C·(1−p) is never spent; a request costs min(cost, C·p) units;
- * - cold start (no stored state, or stored state past its reset) assumes C/2 left until resetAt = now + W; the first
- *   header observation replaces that estimate;
+ * - cold start (no stored state, or stored state past its reset) assumes C/2 left until resetAt = now + W for a
+ *   bucket with `accounting: 'headers'`, where the first header observation replaces that estimate; a bucket with
+ *   `accounting: 'client'` gets no such observation, so it starts at C (half would idle a whole window) and relies on
+ *   the rate-limit block below if another client of the same account already spent part of the window;
  * - at resetAt the window rolls: remaining = C, resetAt = now + W;
  * - `observe` adopts header values (a later reset = a new window; otherwise the lower remaining wins), and on a rate
  *   limit (429, 403 with remaining 0, or `limited`) blocks the key until Retry-After, the reset or at least 60 s;
@@ -98,7 +100,7 @@ export function createRateGovernor(o: RateGovernorOptions): SnapshotRateGovernor
       key,
       seed,
       capacity: seed.capacity,
-      remaining: seed.capacity / 2,
+      remaining: seed.accounting === 'client' ? seed.capacity : seed.capacity / 2,
       resetAt: t + seed.windowMs,
       updatedAt: t,
       synced: false,

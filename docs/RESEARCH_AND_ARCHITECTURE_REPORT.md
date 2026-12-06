@@ -3323,7 +3323,9 @@ Governor rules **[Recommendation]**:
 - **Headers are advisory.** GitHub warns that `x-ratelimit-*` values can vary between responses (**[Verified]** 03
   §16.1). The governor keeps `min(local estimate, header remaining)`.
 - **Persistence.** Bucket state is saved to SQLite every N requests. A fresh process assumes the budget is half spent
-  until it has evidence otherwise.
+  until it has evidence otherwise, for buckets read from response headers. Buckets counted by the client (no
+  remaining-count header, such as Bitbucket's) start full: half would leave a first sync idle for most of an hour, and
+  a 429 from use by another client still blocks the bucket until the provider's wait is over.
 
 ### 9.5 Pagination and HTTP guards
 
