@@ -31,14 +31,16 @@ export function BarChart({ data, caption, labelEvery = 1, height = 120 }: { data
         })}
       </svg>
       <figcaption className="muted wr-chart-caption">{caption}</figcaption>
-      <table className="sr-only">
-        <caption>{caption}</caption>
-        <tbody>
-          {data.map((d) => (
-            <tr key={d.key}><th scope="row">{d.label}</th><td>{integer.format(d.value)}{d.peak ? " (busiest)" : ""}</td></tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="sr-only">
+        <table>
+          <caption>{caption}</caption>
+          <tbody>
+            {data.map((d) => (
+              <tr key={d.key}><th scope="row">{d.label}</th><td>{integer.format(d.value)}{d.peak ? " (busiest)" : ""}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </figure>
   );
 }
@@ -61,14 +63,16 @@ export function MiniHeatmap({ days, caption }: { days: readonly { date: string; 
         ))}
       </svg>
       <figcaption className="muted wr-chart-caption">{caption}</figcaption>
-      <table className="sr-only">
-        <caption>{caption}: days per activity level</caption>
-        <tbody>
-          {LEVEL_TEXT.map((t, level) => (
-            <tr key={t}><th scope="row">{t}</th><td>{counts[level] ?? 0} days</td></tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="sr-only">
+        <table>
+          <caption>{caption}: days per activity level</caption>
+          <tbody>
+            {LEVEL_TEXT.map((t, level) => (
+              <tr key={t}><th scope="row">{t}</th><td>{counts[level] ?? 0} days</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </figure>
   );
 }

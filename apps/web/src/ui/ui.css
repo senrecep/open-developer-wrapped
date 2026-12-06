@@ -45,7 +45,7 @@ a.btn { display: inline-block; text-decoration: none; }
 .notice.ok { border-color: var(--ok); }
 .notice.error { border-color: var(--danger); }
 .notice.info { border-color: var(--accent); }
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-3); margin: 0; }
+.facts { display: grid; grid-template-columns: minmax(min-content, max-content) 1fr; gap: var(--space-1) var(--space-3); margin: 0; }
 .facts dt { font-weight: 600; }
 .facts dd { margin: 0; }
 .progress-row { display: flex; gap: var(--space-3); align-items: center; }
