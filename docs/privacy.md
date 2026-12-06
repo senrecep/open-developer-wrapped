@@ -106,10 +106,11 @@ must carry read-only scopes (`read_api` and `read_user`); a credential with `api
 anything is stored ([gitlab-setup.md](gitlab-setup.md)).
 
 For GitHub Enterprise Server and self-managed GitLab, every request of a connection, OAuth included, goes to the
-configured instance it was created against, never to another one.
-A connection name you set on the Connections page stays on this server and is never sent to a provider. Its host is checked before a connection is created: loopback, link-local, metadata and reserved
-addresses are refused, and private-network addresses need `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`
-([security.md](security.md)).
+configured instance it was created against, never to another one. The instance's host is checked before a connection
+is created: loopback, link-local, metadata and reserved addresses are refused, and private-network addresses need
+`ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1` ([security.md](security.md)).
+
+A connection name you set on the Connections page stays on this server and is never sent to a provider.
 
 ## Credentials
 

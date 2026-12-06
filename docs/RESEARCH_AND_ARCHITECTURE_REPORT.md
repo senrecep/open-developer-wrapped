@@ -5790,6 +5790,9 @@ Superseded and closed entries (the earlier rows above this section are unchanged
   connection) stays in force.
 - P7 section C rows closed: "`instance_version_too_old` as its own connection-check code" (P8-A22), "Rejecting
   `ODW_GITLAB_BASE_URL` ending in `/api/v4`" (P8-A16) and "Several instances of one provider on one server" (P8-A31).
+- **P6-A24** says the P6-A25 wording fixes make affected pre-1.0 snapshots report `changed` once. A read never
+  rewrites the stored digest (P5-A16), so such a snapshot reports `data_changed` on every read until a fresh Wrapped
+  is created for the period. The same holds for snapshots whose contributions figure changed under P8-A32.
 - The §5.1 "Several accounts" row lists "several fine-grained PATs for one account (one per owner)" as a typical case.
   That case is corrected by P8-A31: GitHub fine-grained tokens share the credential scope key `fg:<login>`, so a
   second such token of one account re-authorizes the first connection (see section C below).

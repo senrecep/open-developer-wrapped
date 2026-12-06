@@ -19,8 +19,9 @@ ACC-A8) in the architecture report; several connections of one provider are P8-A
 ### Upgrade note
 
 Wrapped snapshots created before 1.0 whose period had a tie for the busiest month, or whose pull request or review
-figures were unavailable, report as changed (`data_changed`) once after the upgrade, because the summary text for
-those cases was corrected (P6-A25). Create a fresh Wrapped for the period; the old snapshot can be deleted.
+figures were unavailable, report as changed (`data_changed`) after the upgrade, because the summary text for those
+cases was corrected (P6-A25). A read never updates the stored snapshot, so it keeps reporting `data_changed` on every
+read. Create a fresh Wrapped for the period; the old snapshot can be deleted.
 
 Migration `0006_p8_seen_author_is_bot.sql` marks every stored graph row as pending (`author_is_bot_pending`): the
 build that stored it did not keep the provider's bot flag, and later incremental walks do not list those rows again.
@@ -34,7 +35,7 @@ Migration `0008_multi_connection_label.sql` adds a nullable `label` (connection 
 `provider_connection`; existing connections keep no name and are shown as before. Contribution calendars are now
 counted once per account (P8-A32): where two connections of the same account were both synced, the contributions
 figure drops to the account's real count, and a Wrapped snapshot of such a period reports as changed (`data_changed`)
-once. Create a fresh Wrapped for the period.
+on every read until you create a fresh Wrapped for the period.
 
 ### Known limitations
 

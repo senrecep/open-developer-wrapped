@@ -1,5 +1,5 @@
-// Operator instructions that must stay correct (OPS-1, OPS-3, OPS-5, OPS-6, OPS-7, OPS-8). Each check pins the one
-// fact that a wrong copy-paste would break, not the prose around it.
+// Operator instructions that must stay correct (OPS-1, OPS-3, OPS-5, OPS-6, OPS-7, OPS-8, MC-2, MC-3). Each check pins
+// the one fact that a wrong copy-paste would break, not the prose around it.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -83,5 +83,24 @@ describe('.env.example', () => {
     expect(head).toContain('docker/.env');
     expect(head).toMatch(/loads no\s+(#\s*)?\.env file/);
     expect(head).not.toMatch(/Copy to \.env for local use/);
+  });
+});
+
+describe('CHANGELOG.md upgrade note', () => {
+  it('says an affected Wrapped snapshot reports data_changed on every read, not once (MC-3)', () => {
+    // A read recomputes the digest and compares it with the stored one, which no read rewrites (P5-A16).
+    const note = section(read('CHANGELOG.md'), '### Upgrade note');
+    expect(note).not.toMatch(/`data_changed`\)\s+once/);
+    const snapshotParagraphs = note.split('\n\n').filter((p) => p.includes('`data_changed`'));
+    expect(snapshotParagraphs.length).toBeGreaterThanOrEqual(2);
+    for (const p of snapshotParagraphs) expect(p.replace(/\s+/g, ' '), p).toContain('on every read');
+  });
+});
+
+describe('docs/privacy.md', () => {
+  it('ties the host check to the instance, not to the connection name (MC-2)', () => {
+    const doc = read('docs/privacy.md').replace(/\s+/g, ' ');
+    expect(doc).toContain("The instance's host is checked before a connection is created");
+    expect(doc).not.toMatch(/never sent to a provider\. Its host/);
   });
 });
