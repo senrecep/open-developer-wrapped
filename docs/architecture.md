@@ -33,7 +33,7 @@ share card never calls a provider; only a sync does.
 | Package | Role | May import (workspace) |
 |---|---|---|
 | `packages/domain` | Pure types and rules: identities, instants and local dates, repositories, commits, pull requests, reviews | Nothing |
-| `packages/provider-sdk` | The provider contract (version 1.1.0), registry, capability model, error classes, the only HTTP client (with redirect handling, governor and audit hook) | `domain` |
+| `packages/provider-sdk` | The provider contract (version 1.2.0), registry, capability model, error classes, the only HTTP client (with redirect handling, governor and audit hook) | `domain` |
 | `packages/provider-github` | GitHub adapter for github.com and GitHub Enterprise Server (`ODW_GITHUB_BASE_URL`, P7): REST and GraphQL, fine-grained tokens, GitHub App user tokens, OAuth | `provider-sdk`, `domain` |
 | `packages/provider-bitbucket` | Bitbucket Cloud adapter: REST 2.0, API tokens, OAuth | `provider-sdk`, `domain` |
 | `packages/provider-gitlab` | GitLab adapter for GitLab.com and self-managed CE and EE 16.0 or later (`ODW_GITLAB_BASE_URL`, P7): REST v4, personal access tokens, OAuth with PKCE | `provider-sdk`, `domain` |

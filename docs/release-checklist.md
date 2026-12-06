@@ -14,8 +14,8 @@ item there. Every item must be done; an item that cannot be done blocks the rele
 - [ ] **The security checklist has no unexplained row**: every row in [security.md](security.md) is either Done with
   an existing path as evidence, or Deferred with a P6 amendment id that explains why.
 - [ ] **Versions are 1.0.0**: every workspace package (`packages/*/package.json`) and app (`apps/*/package.json`) is at `1.0.0`, except
-  `@odw/provider-sdk`, which keeps its own version; the provider contract (`PROVIDER_CONTRACT_VERSION` in
-  `packages/provider-sdk/src/contract.ts`) stays `1.1.0`.
+  `@odw/provider-sdk`, which is already `1.0.0` and keeps its own version; the provider contract (`PROVIDER_CONTRACT_VERSION` in
+  `packages/provider-sdk/src/contract.ts`) is `1.2.0`.
 - [ ] **The CHANGELOG date is the tag date**: the `## [1.0.0] - YYYY-MM-DD` heading in [CHANGELOG.md](../CHANGELOG.md)
   carries the date on which the tag is created.
 - [ ] **`THIRD_PARTY_NOTICES` is regenerated** with `node scripts/generate-notices.mjs` from the release lockfile, and
