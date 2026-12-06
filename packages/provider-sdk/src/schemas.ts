@@ -38,7 +38,7 @@ function availability<S extends z.ZodType>(value: S) {
     z.strictObject({ status: z.literal('unavailable'), reason: nonEmpty, detail: z.string().exactOptional() }),
     z.strictObject({
       status: z.literal('not_collected'),
-      reason: z.enum(['disabled_by_user', 'not_synced_yet', 'expensive_opt_in', 'out_of_range']).exactOptional(),
+      reason: z.enum(['disabled_by_user', 'not_synced_yet', 'expensive_opt_in', 'out_of_range', 'out_of_scope']).exactOptional(),
     }),
   ]);
 }

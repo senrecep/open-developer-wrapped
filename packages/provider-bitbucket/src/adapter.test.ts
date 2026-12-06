@@ -175,7 +175,7 @@ describe('commits', () => {
 });
 
 describe('commit stats (diffstat)', () => {
-  it('sums lines over pages, never leaks paths, follows same-origin redirects and maps 404 to unavailable', async () => {
+  it('sums lines over pages, never leaks paths, follows same-origin redirects and maps 404 to unavailable commit_not_found', async () => {
     useFixtures('diffstat');
     const { deps, adapter } = setup();
     const cross = await failureOf(drain(adapter.getCommitStats(HELLO, [SHA.c] as never, signal())));
@@ -189,9 +189,9 @@ describe('commit stats (diffstat)', () => {
       {
         sha: SHA.d,
         stats: {
-          additions: { status: 'unavailable', reason: 'access_lost' },
-          deletions: { status: 'unavailable', reason: 'access_lost' },
-          changedFiles: { status: 'unavailable', reason: 'access_lost' },
+          additions: { status: 'unavailable', reason: 'commit_not_found', detail: 'diffstat returned 404' },
+          deletions: { status: 'unavailable', reason: 'commit_not_found', detail: 'diffstat returned 404' },
+          changedFiles: { status: 'unavailable', reason: 'commit_not_found', detail: 'diffstat returned 404' },
         },
       },
     ]);

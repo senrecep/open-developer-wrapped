@@ -131,6 +131,24 @@ describe('pull requests', () => {
     expect(h.script.detailCalls).toContain('commits #6');
   });
 
+  it("a reviewed-only pull request stores its commit count as not_collected 'out_of_scope', even when the listing has one", async () => {
+    const theirs = pullRequest(7, 1, 'ext-someone-else', 12, { commitCount: { status: 'available', value: 4 } });
+    h = harness({ ...fullScript(), reviewedPrs: [{ pr: theirs, reviewedAt: '2026-01-13T00:00:00.000Z' }] });
+    await sync(h);
+    const stored = () =>
+      rows(
+        h,
+        `SELECT json_extract(source_json, '$.stream') AS stream, commit_count_status AS status, commit_count_reason AS reason,
+           commit_count AS count FROM pull_request WHERE number = 7`,
+      );
+    expect(stored()).toEqual([{ stream: 'reviewed_prs', status: 'not_collected', reason: 'out_of_scope', count: null }]);
+    h.clock.advance(86_400_000);
+    await sync(h);
+    expect(stored()).toEqual([{ stream: 'reviewed_prs', status: 'not_collected', reason: 'out_of_scope', count: null }]);
+    // The viewer's own pull requests keep the counts their listing carries.
+    expect(n(h, "SELECT COUNT(*) AS n FROM pull_request WHERE json_extract(source_json, '$.stream') = 'prs' AND commit_count_status <> 'available'")).toBe(0);
+  });
+
   it('a lasting failure of the reviewed listing costs only the reviews given and keeps its range for the next run', async () => {
     h = harness({ ...fullScript(), reviewedPrs: [], reviewedQueries: [], reviewedFails: { kind: 'Forbidden', cause: 'unknown' } });
     await sync(h);

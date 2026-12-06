@@ -8,7 +8,7 @@
   },
   "type": "module",
   "scripts": {
-    "build": "pnpm -r --filter ./packages/** --filter ./apps/** run build",
+    "build": "pnpm -r --filter \"./packages/**\" --filter \"./apps/**\" run build",
     "typecheck": "tsc -b",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "test": "vitest run",

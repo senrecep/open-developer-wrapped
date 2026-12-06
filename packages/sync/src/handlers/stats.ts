@@ -3,6 +3,7 @@
 import type { Availability, CapabilityOptIn, Sha } from '@odw/domain';
 import type { CommitDetailDTO, CommitStatsDTO, RepoRef } from '@odw/provider-sdk';
 import { messageColumns, verificationColumns } from '../commit-detail.js';
+import { recomputeCanonicalStats } from '../observation.js';
 import type { OdwDatabase } from '@odw/db';
 import { recordIssue, Store } from '../store.js';
 import type { HandlerContext, HandlerResult } from './context.js';
@@ -13,8 +14,16 @@ export const STATS_BATCH_SIZE = 100;
 export const COMMIT_STATS = 'commitStats';
 
 /**
- * Attributed observations of a repository whose line stats are still missing, in SHA order. With an opt-in that skips
- * merge commits, observations with more than one parent are never selected.
+ * Line-stats reasons that settle an observation for good: the provider has no stats, or no longer has the commit
+ * (a diffstat 404). An observation unavailable for another reason (such as 'access_lost') stays selectable, so it
+ * heals once the repository is readable again.
+ */
+const SETTLED_REASONS = `('provider_does_not_support', 'commit_not_found')`;
+
+/**
+ * Attributed observations of a repository whose line stats are still missing, in SHA order. Observations settled as
+ * unavailable for good are never selected; with an opt-in that skips merge commits, neither are observations with
+ * more than one parent.
  */
 export function shasMissingStats(
   store: Store,
@@ -28,7 +37,7 @@ export function shasMissingStats(
     .all<{ sha: string }>(
       `SELECT o.sha FROM commit_observation o JOIN commit_attribution a ON a.sha = o.sha AND a.developer_id = ?
        WHERE o.connection_id = ? AND o.repository_id = ? AND o.lines_status <> 'available'
-         AND (o.lines_reason IS NULL OR o.lines_reason <> 'provider_does_not_support') ${skipMerges}
+         AND (o.lines_reason IS NULL OR o.lines_reason NOT IN ${SETTLED_REASONS}) ${skipMerges}
        ORDER BY o.sha`,
       developerId,
       connectionId,
@@ -204,31 +213,15 @@ function applyStats(ctx: HandlerContext, repositoryId: string, s: CommitStatsDTO
     s.sha,
   );
   if (s.detail !== undefined) applyDetail(ctx, repositoryId, s.sha, s.detail);
-  const prev = store.get<{ ls: string; a: number | null; d: number | null }>(
-    'SELECT stats_lines_status AS ls, stats_additions AS a, stats_deletions AS d FROM canonical_commit WHERE sha = ?',
-    s.sha,
-  );
-  if (prev === undefined) return;
-  // Two observations of one commit disagreeing on its sums is flagged, not silently overwritten (§8 stats_conflict).
-  const conflict =
-    prev.ls === 'available' && linesS === 'available' && (prev.a !== additions || prev.d !== deletions) ? 1 : 0;
-  store.run(
-    `UPDATE canonical_commit SET stats_lines_status = ?, stats_lines_reason = ?, stats_additions = ?, stats_deletions = ?,
-       stats_files_status = ?, stats_files_reason = ?, stats_changed_files = ?, stats_conflict = MAX(COALESCE(stats_conflict, 0), ?)
-     WHERE sha = ?`,
-    linesS,
-    linesR,
-    linesS === 'available' ? additions : null,
-    linesS === 'available' ? deletions : null,
-    filesS,
-    filesR,
-    files,
-    conflict,
-    s.sha,
-  );
+  // The canonical stats follow every observation of the SHA in priority order: a connection whose diffstat answered
+  // 404 never downgrades stats another connection holds; disagreeing sums are flagged (§8 stats_conflict).
+  recomputeCanonicalStats(store, s.sha);
 }
 
-/** The payload SHAs, in payload order, minus those already holding line stats (and merge commits when skipped). */
+/**
+ * The payload SHAs, in payload order, minus those already holding line stats or settled as unavailable for good (and
+ * merge commits when skipped).
+ */
 function pendingShas(
   store: Store,
   connectionId: string,
@@ -242,7 +235,8 @@ function pendingShas(
       .all<{ sha: string }>(
         `SELECT o.sha FROM commit_observation o, json_each(?) j
           WHERE o.connection_id = ? AND o.repository_id = ? AND o.sha = j.value
-            AND (o.lines_status = 'available' ${skipMerges ? 'OR json_array_length(o.parent_shas_json) > 1' : ''})`,
+            AND (o.lines_status = 'available' OR (o.lines_status = 'unavailable' AND o.lines_reason IN ${SETTLED_REASONS})
+              ${skipMerges ? 'OR json_array_length(o.parent_shas_json) > 1' : ''})`,
         JSON.stringify(shas),
         connectionId,
         repositoryId,
@@ -297,6 +291,10 @@ export async function commitStats(
         ctx.now(),
       );
     }
+    // The gate is read again (fresh from provider_connection) before the next page is pulled: once the opt-in is
+    // turned off (or stats become unavailable), the loop ends here, so the adapter makes no further request and
+    // nothing more is stored. Like a gate found off at the start, this finishes the job without marking anything.
+    if (!statsGate(store, conn, adapter).enabled) break;
   }
   return result;
 }

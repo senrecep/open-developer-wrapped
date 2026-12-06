@@ -253,6 +253,38 @@ describe('dtoSchemas', () => {
   });
 });
 
+describe('not_collected reasons', () => {
+  const pr = (commitCount: unknown) => ({
+    externalPullRequestId: 'PR3',
+    repo: { externalRepositoryId: 'R1', fullName: 'octocat-1/repo-1' },
+    number: 9,
+    author,
+    title: null,
+    state: 'open',
+    originalState: 'OPEN',
+    isDraft: avail(false),
+    createdAt: T,
+    mergedAt: avail(null),
+    closedAt: avail(null),
+    commitCount,
+    stats,
+  });
+
+  it.each(['disabled_by_user', 'not_synced_yet', 'expensive_opt_in', 'out_of_range', 'out_of_scope'])('accepts %s', (reason) => {
+    const value = pr({ status: 'not_collected', reason });
+    expect(parseDto(dtoSchemas.pullRequest, value)).toEqual(value);
+  });
+
+  it('accepts out_of_scope on a third-party pull request commit count', () => {
+    const parsed = parseDto(dtoSchemas.pullRequest, pr({ status: 'not_collected', reason: 'out_of_scope' }));
+    expect(parsed.commitCount).toEqual({ status: 'not_collected', reason: 'out_of_scope' });
+  });
+
+  it('rejects a reason outside the closed union', () => {
+    expect(() => parseDto(dtoSchemas.pullRequest, pr({ status: 'not_collected', reason: 'not_relevant' }))).toThrow();
+  });
+});
+
 describe('viewer schema', () => {
   it('matches the getViewer contract type exactly', () => {
     type Viewer = ProviderAccount & { emails: ViewerEmails };

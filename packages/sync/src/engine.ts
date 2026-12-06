@@ -10,6 +10,7 @@ import { repoLanguages } from './handlers/languages.js';
 import { pullRequestDetails, pullRequests } from './handlers/prs.js';
 import { commitDetail } from './handlers/detail.js';
 import { commitStats } from './handlers/stats.js';
+import { repairCanonicalCommits } from './observation.js';
 import { JOB_PRIORITY, dedupeKey, isJobType, parsePayload, type JobSpec, type JobType } from './jobs.js';
 import { reattribute, type AdapterMethods } from './reattribute.js';
 import { id, recordIssue, Store } from './store.js';
@@ -165,6 +166,9 @@ class Engine implements TestableSyncEngine {
         return { runId: open.id, deduped: true };
       }
       const runId = id(this.nowMs());
+      // Canonical commits written in write order (an older build, or a path that rebuilds them another way) are put
+      // back into priority order before the run adds anything; idempotent, inside the transaction that opens the run.
+      repairCanonicalCommits(this.store);
       this.store.run(
         'INSERT INTO sync_run (id, connection_id, trigger, started_at) VALUES (?, ?, ?, ?)',
         runId,

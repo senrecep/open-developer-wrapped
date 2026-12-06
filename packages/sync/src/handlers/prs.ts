@@ -72,6 +72,14 @@ const COUNT_FROM_COMMITS = 'commits';
 const countColumn = (col: string): string =>
   `${col} = CASE WHEN excluded.commit_count_status <> 'available' AND pull_request.commit_count_status = 'available'
      THEN pull_request.${col} ELSE excluded.${col} END`;
+/**
+ * A pull request someone else opened, kept only because the viewer reviewed or took part in it: its commits are not
+ * the developer's work, so its commit count is never collected ('out_of_scope'), whatever an earlier listing stored.
+ * A row the viewer's own walk stored ('prs') keeps its count.
+ */
+const reviewedCountColumn = (col: string): string =>
+  `${col} = CASE WHEN json_extract(pull_request.source_json, '$.stream') = '${STREAM}' THEN pull_request.${col} ELSE excluded.${col} END`;
+const OUT_OF_SCOPE = 'out_of_scope';
 
 function statusOf(a: Availability<unknown>): [string, string | null] {
   if (a.status === 'unavailable') return ['unavailable', a.reason];
@@ -125,7 +133,10 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
   const [draftS, draftR] = statusOf(pr.isDraft);
   const draft = value(pr.isDraft);
   const [closedS, closedR] = statusOf(pr.closedAt);
-  const [countS, countR] = statusOf(pr.commitCount);
+  const reviewedOnly = stream === REVIEWED_STREAM;
+  const [countS, countR] = reviewedOnly ? ['not_collected', OUT_OF_SCOPE] : statusOf(pr.commitCount);
+  const count = reviewedOnly ? null : value(pr.commitCount);
+  const countCol = reviewedOnly ? reviewedCountColumn : countColumn;
   const [linesS, linesR] = statusOf(pr.stats.additions);
   const [filesS, filesR] = statusOf(pr.stats.changedFiles);
   const additions = value(pr.stats.additions);
@@ -142,8 +153,8 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
        state = excluded.state, original_state = excluded.original_state, draft_status = excluded.draft_status,
        draft_reason = excluded.draft_reason, draft = excluded.draft, created_at = excluded.created_at,
        updated_at = excluded.updated_at, closed_at_status = excluded.closed_at_status, closed_at_reason = excluded.closed_at_reason,
-       closed_at = excluded.closed_at, ${countColumn('commit_count_status')}, ${countColumn('commit_count_reason')},
-       ${countColumn('commit_count')},
+       closed_at = excluded.closed_at, ${countCol('commit_count_status')}, ${countCol('commit_count_reason')},
+       ${countCol('commit_count')},
        ${mergeColumn('pull_request', 'merged_at_status')}, ${mergeColumn('pull_request', 'merged_at_reason')},
        ${mergeColumn('pull_request', 'merged_at')}, ${mergeColumn('pull_request', 'merged_at_method')},
        title_mode = excluded.title_mode,
@@ -173,7 +184,7 @@ function upsertPullRequest(ctx: HandlerContext, repositoryId: string, pr: PullRe
     value(pr.closedAt),
     countS,
     countR,
-    value(pr.commitCount),
+    count,
     mergedS,
     mergedR,
     merged,

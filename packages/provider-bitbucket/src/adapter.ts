@@ -312,7 +312,9 @@ export class BitbucketAdapter implements ProviderAdapter {
 
   /**
    * Line sums per commit from `/diffstat/{sha}` (one request per commit, more for large diffs). File paths are read
-   * only to count entries and never leave this method. A commit the API no longer has (404) yields unavailable stats.
+   * only to count entries and never leave this method. A commit whose diffstat answers 404 yields unavailable
+   * 'commit_not_found' stats: the repository is still readable, the commit is not (a rewritten or pruned SHA), so
+   * sync settles it instead of asking again.
    */
   async *getCommitStats(repo: RepoRef, shas: Sha[], signal: AbortSignal): AsyncIterable<Page<CommitStatsDTO>> {
     const base = repoPath(repo.fullName);
@@ -333,7 +335,7 @@ export class BitbucketAdapter implements ProviderAdapter {
         item = { sha: commit, stats: { additions: available(additions), deletions: available(deletions), changedFiles: available(files) } };
       } catch (e) {
         if (failureOf(e)?.kind !== 'NotFound') throw e;
-        const gone = unavailable<number>('access_lost');
+        const gone = unavailable<number>('commit_not_found', 'diffstat returned 404');
         item = { sha: commit, stats: { additions: gone, deletions: gone, changedFiles: gone } };
       }
       yield { items: [item] };
