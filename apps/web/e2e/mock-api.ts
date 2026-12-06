@@ -7,6 +7,8 @@ import type {
   ConnectionView,
   CoverageReport,
   DeviceStartResponse,
+  MonthlyReportResponse,
+  OptInView,
   ProviderView,
   ProvidersResponse,
   ReattributeResult,
@@ -15,7 +17,12 @@ import type {
   ReposResponse,
   RunView,
   SyncOverview,
+  WrappedListResponse,
+  WrappedReportResponse,
+  WrappedViewModel,
 } from "../src/api-client";
+import { wrappedFull } from "./fixtures/wrapped-full";
+import { wrappedMonthly } from "./fixtures/wrapped-monthly";
 import { admin, authStatePath, completeSetupWizard } from "./helpers";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -43,7 +50,14 @@ export function stamp<T>(value: T, now: number = Date.now()): T {
   return value;
 }
 
-interface ConnectionsFixture { connections: ConnectionView[]; createdByMethod: Record<string, ConnectionView> }
+interface ConnectionsFixture {
+  connections: ConnectionView[];
+  createdByMethod: Record<string, ConnectionView>;
+  /** A connection with resolved capabilities and an opt-in (P4), not in the default list. */
+  withOptIn: ConnectionView;
+  /** GET /api/connections/:id/opt-ins answers by connection id. */
+  optIns: Record<string, OptInView[]>;
+}
 interface DeviceFixture { start: DeviceStartResponse }
 
 /** The provider under test and its methods, picked by contract fields (never by hard-coded ids). */
@@ -69,6 +83,11 @@ export function providerFixture(): {
   };
 }
 
+/** The connection with resolved capabilities and a line-stats opt-in, freshly stamped. */
+export function optInConnection(): ConnectionView {
+  return stamp(readFixture<ConnectionsFixture>("connections").withOptIn);
+}
+
 export function initialConnections(): ConnectionView[] {
   return stamp(readFixture<ConnectionsFixture>("connections").connections);
 }
@@ -91,7 +110,8 @@ export type MockHandler = (req: MockRequest) => MockReply | undefined;
 export interface SeenRequest { method: string; url: string; body: string | null }
 
 /** Paths owned by the P2/P3 screens. Everything under them is answered here; nothing reaches the real server. */
-const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos)(\/|$)/;
+const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos|wrapped|reports)(\/|$)/;
+const YEAR_MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 const SCOPES = new Set(["all_branches", "default_branch"]);
 const GROUP_KINDS = new Set(["mirror_set", "lineage", "custom"]);
@@ -115,6 +135,17 @@ export class MockApi {
   /** GET /api/dashboard answer; the empty instance by default, specs swap in dashboard-mixed. */
   dashboard: unknown = stamp(readFixture<unknown>("dashboard-empty"));
   repos: ReposResponse = stamp(readFixture<ReposResponse>("repos"));
+  /** GET /api/connections/:id/opt-ins answers (PUT updates them). */
+  optIns: Record<string, OptInView[]> = structuredClone(readFixture<ConnectionsFixture>("connections").optIns);
+  /** GET /api/wrapped answer. */
+  wrappedList: WrappedListResponse = { reports: [], availableYears: [2025, 2024], defaultYear: 2025 };
+  /** GET /api/wrapped/:id answers by id; unknown ids get 404 not_found. */
+  wrappedReports: Record<string, WrappedReportResponse> = {};
+  /** The view a POST /api/wrapped snapshot stores. */
+  wrappedCreatedView: WrappedViewModel = wrappedFull;
+  /** GET /api/reports/monthly/:yyyy-mm views by month; other past months get `monthlyDefault`. */
+  monthly: Record<string, WrappedViewModel> = {};
+  monthlyDefault: WrappedViewModel = wrappedMonthly;
   /** What every identity mutation reports as its attribution recompute. */
   reattribution: ReattributeResult = { attributed: 42, unattributed: 0, promoted: 3, statsJobsEnqueued: 2 };
 
@@ -122,6 +153,7 @@ export class MockApi {
   private runSeq = 0;
   private groupSeq = 0;
   private aliasSeq = 0;
+  private wrappedSeq = 0;
 
   constructor(private readonly origin: string) {}
 
@@ -200,6 +232,15 @@ export class MockApi {
     const { method, path } = req;
     let m: RegExpExecArray | null;
     if (method === "GET" && path === "/api/providers") return { json: this.providers };
+    const wrapped = this.wrappedReply(req);
+    if (wrapped) return wrapped;
+    if (method === "GET" && (m = /^\/api\/connections\/([^/]+)\/opt-ins$/.exec(path))) {
+      const list = this.optIns[decodeURIComponent(m[1] ?? "")];
+      return list ? { json: { optIns: list } } : err(404, "not_found");
+    }
+    if (method === "PUT" && (m = /^\/api\/connections\/([^/]+)\/opt-ins\/([^/]+)$/.exec(path))) {
+      return this.setOptIn(decodeURIComponent(m[1] ?? ""), decodeURIComponent(m[2] ?? ""), req.body);
+    }
     if (method === "GET" && path === "/api/connections") return { json: { connections: this.connections } };
     if (method === "POST" && path === "/api/connections/token") return this.connectToken(req.body);
     if (method === "POST" && path === "/api/connections/device/start") return { json: this.deviceStart() };
@@ -332,6 +373,63 @@ export class MockApi {
     return { status: 201, json: group };
   }
 
+  /** Wrapped snapshots (K3): list, create, read (404 for unknown ids), delete, and the live monthly report. */
+  private wrappedReply(req: MockRequest): MockReply | undefined {
+    const { method, path } = req;
+    let m: RegExpExecArray | null;
+    if (method === "GET" && path === "/api/wrapped") return { json: this.wrappedList };
+    if (method === "POST" && path === "/api/wrapped") {
+      const b = req.body;
+      if (b === null || typeof b !== "object") return err(400, "invalid_body");
+      const year = (b as Record<string, unknown>)["year"];
+      if (year !== undefined && (typeof year !== "number" || !this.wrappedList.availableYears.includes(year))) return err(400, "invalid_body");
+      this.wrappedSeq += 1;
+      const id = `wr-new-${this.wrappedSeq}`;
+      const view = this.wrappedCreatedView;
+      const createdAt = new Date().toISOString();
+      this.wrappedReports[id] = { meta: { id, kind: "wrapped", createdAt, config: b as WrappedReportResponse["meta"]["config"] }, view, stale: { stale: false, reason: null } };
+      this.wrappedList = {
+        ...this.wrappedList,
+        reports: [{ id, kind: "wrapped", periodLabel: view.period.label, periodStart: view.period.start, periodEnd: view.period.end, createdAt }, ...this.wrappedList.reports],
+      };
+      return { status: 201, json: { id } };
+    }
+    if ((m = /^\/api\/wrapped\/([^/]+)$/.exec(path))) {
+      const id = decodeURIComponent(m[1] ?? "");
+      const report = this.wrappedReports[id];
+      if (method === "GET") return report ? { json: report } : err(404, "not_found");
+      if (method === "DELETE") {
+        if (!report && !this.wrappedList.reports.some((r) => r.id === id)) return err(404, "not_found");
+        delete this.wrappedReports[id];
+        this.wrappedList = { ...this.wrappedList, reports: this.wrappedList.reports.filter((r) => r.id !== id) };
+        return { status: 204, json: null };
+      }
+    }
+    if (method === "GET" && (m = /^\/api\/reports\/monthly\/([^/]+)$/.exec(path))) {
+      const raw = decodeURIComponent(m[1] ?? "");
+      const ym = YEAR_MONTH.exec(raw);
+      if (!ym) return err(400, "invalid_period");
+      const now = new Date();
+      const asked = Number(ym[1]) * 12 + Number(ym[2]);
+      if (asked > now.getUTCFullYear() * 12 + now.getUTCMonth() + 1) return err(400, "future_period");
+      const view = this.monthly[raw] ?? this.monthlyDefault;
+      const reply: MonthlyReportResponse = { view };
+      return { json: reply };
+    }
+    return undefined;
+  }
+
+  private setOptIn(connectionId: string, capability: string, body: unknown): MockReply {
+    const list = this.optIns[connectionId];
+    const current = list?.find((o) => o.capability === capability);
+    if (!list || !current) return err(404, "not_found");
+    const enabled = body !== null && typeof body === "object" ? (body as Record<string, unknown>)["enabled"] : undefined;
+    if (typeof enabled !== "boolean") return err(400, "invalid_body");
+    const next: OptInView = { ...current, enabled };
+    this.optIns[connectionId] = list.map((o) => (o.capability === capability ? next : o));
+    return { json: next };
+  }
+
   private connectToken(body: unknown): MockReply {
     if (body === null || typeof body !== "object") return err(400, "invalid_body");
     const b = body as Record<string, unknown>;
@@ -339,6 +437,7 @@ export class MockApi {
     const method = provider?.authMethods.find((m) => m.id === b["authMethodId"]);
     if (!provider || !method || method.kind !== "token" || typeof b["token"] !== "string" || b["token"] === "") return err(400, "invalid_body");
     if (method.access !== "read_only" && b["acknowledgeWriteScope"] !== true) return err(422, "write_scope_not_acknowledged");
+    for (const f of method.extraFields ?? []) if (typeof b[f] !== "string" || b[f] === "") return err(400, "invalid_body");
     const connection = this.created(method.id);
     if (this.connections.some((c) => c.id === connection.id)) return err(409, "already_connected");
     this.connections = [...this.connections, connection];

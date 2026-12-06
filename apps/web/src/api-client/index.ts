@@ -1,9 +1,9 @@
 import { createAuthClient } from "better-auth/react";
 import { passkeyClient } from "@better-auth/passkey/client";
 // Type-only: the dashboard view model is built on the server; no analytics or reports code ships to the browser.
-import type { DashboardViewModel, RepoScope } from "@odw/reports";
+import type { DashboardViewModel, RepoScope, WrappedViewModel } from "@odw/reports";
 
-export type { DashboardViewModel, RepoScope };
+export type { DashboardViewModel, RepoScope, WrappedViewModel };
 
 /** Retry-After of the last 429 from `/api/auth/*`, in seconds (null when absent or unparsable). */
 let lastRetryAfterSeconds: number | null = null;
@@ -277,6 +277,30 @@ export interface RepoPatch { scope?: RepoScope | null; excluded?: boolean }
 export interface RepoSettingsPatch { defaultScope?: RepoScope; exclusionMode?: ExclusionMode }
 export interface CreateGroupRequest { name: string; kind: RepoGroupKind; repositoryIds: string[] }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Wrapped and monthly reports (P5). Admin-only, JSON; the view model is built on the server (type-only import above).
+// ---------------------------------------------------------------------------------------------------------------
+
+/** POST /api/wrapped body: the same semantics as the GET /api/dashboard query keys. */
+export interface CreateWrappedRequest {
+  year?: number;
+  from?: string;
+  to?: string;
+  scope?: string;
+  connections?: string[];
+  basis?: string;
+  activity?: string;
+}
+export interface WrappedListItem { id: string; kind: "wrapped"; periodLabel: string; periodStart: string; periodEnd: string; createdAt: string }
+export interface WrappedListResponse { reports: WrappedListItem[]; availableYears: number[]; defaultYear: number | null }
+export type WrappedStaleReason = "data_changed" | "schema_changed";
+export interface WrappedReportResponse {
+  meta: { id: string; kind: "wrapped" | "monthly"; createdAt: string; config: CreateWrappedRequest };
+  view: WrappedViewModel;
+  stale: { stale: boolean; reason: WrappedStaleReason | null };
+}
+export interface MonthlyReportResponse { view: WrappedViewModel }
+
 const enc = encodeURIComponent;
 
 export const api = {
@@ -294,6 +318,13 @@ export const api = {
     createGroup: (b: CreateGroupRequest) => request<RepoGroup>("POST", "/api/repos/groups", b),
     deleteGroup: (id: string) => request<unknown>("DELETE", `/api/repos/groups/${enc(id)}`),
   },
+
+  createWrapped: (b: CreateWrappedRequest) => request<{ id: string }>("POST", "/api/wrapped", b),
+  listWrapped: () => request<WrappedListResponse>("GET", "/api/wrapped"),
+  getWrapped: (id: string) => request<WrappedReportResponse>("GET", `/api/wrapped/${enc(id)}`),
+  deleteWrapped: (id: string) => request<unknown>("DELETE", `/api/wrapped/${enc(id)}`),
+  /** Live (not stored) monthly report; `yyyyMm` is "YYYY-MM". */
+  getMonthly: (yyyyMm: string) => request<MonthlyReportResponse>("GET", `/api/reports/monthly/${enc(yyyyMm)}`),
 
   providers: () => request<ProvidersResponse>("GET", "/api/providers"),
   connections: () => request<ConnectionsResponse>("GET", "/api/connections"),
@@ -376,6 +407,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   group_not_found: "That group no longer exists. Reload the page.",
   repository_not_found: "That repository no longer exists. Reload the page.",
   group_conflict: "One of these repositories is already in a group of this kind. Remove it from that group first.",
+  // Wrapped and monthly reports (P5).
+  future_period: "That month has not happened yet.",
+  invalid_period: "That period was not understood.",
 };
 
 /** Known error code → message. Unknown codes are never rendered raw (an `?error=` query value is user-controlled). */

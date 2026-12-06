@@ -93,6 +93,76 @@
       "createdAt": "@now+0s",
       "lastRun": null,
       "activeRun": null
+    },
+    "bitbucket_api_token": {
+      "id": "conn-bb-token",
+      "provider": "bitbucket",
+      "login": "octo-bb",
+      "authMethodId": "bitbucket_api_token",
+      "status": "active",
+      "writeCapable": false,
+      "scopes": [
+        "read:repository:bitbucket",
+        "read:pullrequest:bitbucket"
+      ],
+      "tokenExpiresAt": "@now+2592000s",
+      "createdAt": "@now+0s",
+      "lastRun": null,
+      "activeRun": null
     }
+  },
+  "withOptIn": {
+    "id": "conn-optin",
+    "provider": "bitbucket",
+    "login": "octo-bb",
+    "authMethodId": "bitbucket_api_token",
+    "status": "active",
+    "writeCapable": false,
+    "scopes": [
+      "read:repository:bitbucket",
+      "read:pullrequest:bitbucket"
+    ],
+    "tokenExpiresAt": "@now+2592000s",
+    "createdAt": "@now-864000s",
+    "lastRun": null,
+    "activeRun": null,
+    "capabilities": {
+      "states": {
+        "commits": {
+          "support": "native",
+          "display": {
+            "label": "Commits"
+          }
+        },
+        "commitStats": {
+          "support": "computed",
+          "costHint": "per_item",
+          "display": {
+            "label": "Line stats",
+            "caveat": "One request per commit."
+          },
+          "optIn": {
+            "requestsPerItem": 1,
+            "requestsPerHour": 800,
+            "skipMergeCommits": true
+          }
+        }
+      },
+      "semantics": {
+        "commitDateKind": "author"
+      }
+    }
+  },
+  "optIns": {
+    "conn-optin": [
+      {
+        "capability": "commitStats",
+        "enabled": false,
+        "pendingItems": 2400,
+        "requestsPerItem": 1,
+        "requestsPerHour": 800,
+        "estimatedHours": 3
+      }
+    ]
   }
 }

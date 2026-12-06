@@ -47,6 +47,34 @@ export function providerLabel(id: string, displayName?: string): string {
   return displayName ?? lookup(PROVIDER_NAMES, id) ?? humanize(id);
 }
 
+const PROVIDER_INITIALS: Record<string, string> = {
+  github: "GH",
+  bitbucket: "BB",
+  gitlab: "GL",
+};
+
+/** One or two letters drawn inside a provider badge (no logo images are loaded from anywhere). */
+export function providerInitials(id: string, displayName?: string): string {
+  const known = displayName === undefined ? lookup(PROVIDER_INITIALS, id) : undefined;
+  if (known) return known;
+  const words = providerLabel(id, displayName).split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  if (words.length === 1) return (words[0] ?? "?").slice(0, 2).toUpperCase();
+  return words.slice(0, 2).map((w) => w.charAt(0).toUpperCase()).join("");
+}
+
+/** The token report templates put where a provider name belongs (report strings never name providers). */
+export const PROVIDER_TOKEN = "{provider}";
+
+/**
+ * Replaces every `{provider}` token of a Wrapped insight with the provider's display name. Without a provider id the
+ * token becomes the neutral "one code host", so a raw token never reaches the screen.
+ */
+export function resolveProviderToken(text: string, providerId?: string | null, displayName?: string): string {
+  const name = providerId ? providerLabel(providerId, displayName) : "one code host";
+  return text.split(PROVIDER_TOKEN).join(name);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Auth methods
 // ---------------------------------------------------------------------------------------------------------------
@@ -465,6 +493,7 @@ const NOT_COLLECTED_REASONS: Record<string, string> = {
   not_synced_yet: "Not synced yet.",
   expensive_opt_in: "Needs an opt-in because collecting it takes many requests.",
   out_of_range: "Outside the synced period.",
+  out_of_scope: "Outside what this account can see.",
 };
 
 export function notCollectedReasonLabel(reason: string): string {

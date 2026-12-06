@@ -32,6 +32,31 @@
           "available": true
         }
       ]
+    },
+    {
+      "id": "bitbucket",
+      "displayName": "Bitbucket",
+      "authMethods": [
+        {
+          "id": "bitbucket_api_token",
+          "kind": "token",
+          "access": "read_only",
+          "coverage": "all_accessible",
+          "createUrl": "https://id.atlassian.com/manage-profile/security/api-tokens",
+          "requiredScopes": [
+            "read:user:bitbucket",
+            "read:workspace:bitbucket",
+            "read:repository:bitbucket",
+            "read:pullrequest:bitbucket"
+          ],
+          "available": true,
+          "tokenLabel": "API token",
+          "extraFields": [
+            "username"
+          ],
+          "expiry": "mandatory"
+        }
+      ]
     }
   ]
 }

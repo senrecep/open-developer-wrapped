@@ -1,6 +1,9 @@
 // Provider-specific copy lives only in this folder (R12); these tests pin the known entries and the generic fallbacks.
 import { describe, expect, it } from "vitest";
 import {
+  notCollectedReasonLabel,
+  providerInitials,
+  resolveProviderToken,
   authMethodLabel,
   authMethodPresentation,
   capabilityLabel,
@@ -143,5 +146,30 @@ describe("capability labels", () => {
     expect(costHintLabel("odd_cost")).toBe("Odd cost");
     expect(commitDateKindLabel("unknown")).toContain("does not say");
     expect(commitDateKindLabel("author")).toBe("Author date");
+  });
+});
+
+describe("Wrapped provider helpers (P5)", () => {
+  it("labels the out_of_scope reason", () => {
+    expect(notCollectedReasonLabel("out_of_scope")).toBe("Outside what this account can see.");
+  });
+
+  it("draws known initials and derives the others from the label", () => {
+    expect(providerInitials("github")).toBe("GH");
+    expect(providerInitials("bitbucket")).toBe("BB");
+    expect(providerInitials("gitlab")).toBe("GL");
+    expect(providerInitials("prov-alpha")).toBe("PA");
+    expect(providerInitials("forge")).toBe("FO");
+    expect(providerInitials("github", "Example Forge")).toBe("EF");
+    expect(providerInitials("---")).toBe("UN");
+  });
+
+  it("replaces every {provider} token with the display name", () => {
+    expect(resolveProviderToken("Most of it on {provider}.", "github")).toBe("Most of it on GitHub.");
+    expect(resolveProviderToken("{provider}, then {provider}", "bitbucket")).toBe("Bitbucket, then Bitbucket");
+    expect(resolveProviderToken("On {provider}.", "prov-alpha")).toBe("On Prov alpha.");
+    expect(resolveProviderToken("On {provider}.", "prov-alpha", "Alpha Forge")).toBe("On Alpha Forge.");
+    expect(resolveProviderToken("On {provider}.", undefined)).toBe("On one code host.");
+    expect(resolveProviderToken("No token here.", "github")).toBe("No token here.");
   });
 });

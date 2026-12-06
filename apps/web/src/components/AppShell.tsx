@@ -36,6 +36,7 @@ export function AppHeader({ me }: { me: Me }) {
         <NavLink to="/sync">Sync</NavLink>
         <NavLink to="/repos">Repositories</NavLink>
         <NavLink to="/identity">Identity</NavLink>
+        <NavLink to="/wrapped">Wrapped</NavLink>
         <NavLink to="/about-data">About data</NavLink>
       </nav>
       <div className="row">
