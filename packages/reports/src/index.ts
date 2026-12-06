@@ -4,3 +4,7 @@ export type * from './types.js';
 // and domain only).
 export type { RepoScope } from '@odw/analytics';
 export { GENERIC_DATE_KIND_CAVEAT, KPI_ORDER, buildDashboard, formatNumber, linesCoverageDetail, notCollectedCta, periodLabel, staleDetail } from './dashboard.js';
+// Wrapped (§13.3, P5 contract K2).
+export type * from './wrapped-types.js';
+export type { WrappedBuildContext } from './wrapped.js';
+export { ARCHETYPE_NAMES, WRAPPED_SCREEN_ORDER, WRAPPED_THRESHOLDS, buildWrapped, wrappedDigest } from './wrapped.js';

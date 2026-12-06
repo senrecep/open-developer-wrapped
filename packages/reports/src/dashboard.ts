@@ -15,7 +15,7 @@ import type { ChartPoint, DashboardViewModel, HeatmapModel, KpiId, Section, Tile
 
 export const KPI_ORDER: readonly KpiId[] = ['commits', 'active_days', 'current_streak', 'longest_streak', 'active_repos', 'prs_merged', 'reviews_given', 'lines_changed'];
 
-const KPI_LABELS: Readonly<Record<KpiId, string>> = {
+export const KPI_LABELS: Readonly<Record<KpiId, string>> = {
   commits: 'Commits',
   active_days: 'Active days',
   current_streak: 'Current streak',
@@ -27,7 +27,7 @@ const KPI_LABELS: Readonly<Record<KpiId, string>> = {
 };
 
 /** Capability whose support decides a KPI's availability (used for the unavailable tile's provider list and caveat). */
-const KPI_CAPABILITY: Readonly<Record<KpiId, CapabilityKey>> = {
+export const KPI_CAPABILITY: Readonly<Record<KpiId, CapabilityKey>> = {
   commits: 'commits',
   active_days: 'commits',
   current_streak: 'commits',
@@ -39,10 +39,10 @@ const KPI_CAPABILITY: Readonly<Record<KpiId, CapabilityKey>> = {
 };
 
 /** KPIs that are lower bounds when sync coverage has gaps. */
-const PARTIAL_KPIS: ReadonlySet<KpiId> = new Set<KpiId>(['commits', 'active_days', 'active_repos', 'lines_changed']);
+export const PARTIAL_KPIS: ReadonlySet<KpiId> = new Set<KpiId>(['commits', 'active_days', 'active_repos', 'lines_changed']);
 
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const STALE_MS = 24 * 3_600_000;
 
 export const IDENTITY_CTA = { label: 'Confirm your emails', href: '/identity' } as const;
@@ -52,7 +52,7 @@ export function aboutHref(anchor: string): string {
   return `/about-data#${anchor.replace(/_/g, '-')}`;
 }
 
-/** Call to action for a not-collected value. `out_of_range` has no destination (label only). */
+/** Call to action for a not-collected value. `out_of_range` and `out_of_scope` have no destination (label only). */
 export function notCollectedCta(reason: NotCollectedReason): { label: string; href: string } {
   switch (reason) {
     case 'not_synced_yet':
@@ -63,6 +63,8 @@ export function notCollectedCta(reason: NotCollectedReason): { label: string; hr
       return { label: 'Enable line stats in Connections', href: '/connections' };
     case 'out_of_range':
       return { label: 'Outside the selected period', href: '' };
+    case 'out_of_scope':
+      return { label: 'Outside what this account can see', href: '' };
   }
 }
 
@@ -202,7 +204,7 @@ function section<T, U>(ctx: Ctx, cap: CapabilityKey, a: Availability<T>, isEmpty
  * Quartile levels over the non-zero days: 0 for no activity, otherwise the quartile (1..4) of the day's count in the
  * empirical distribution of non-zero days, ceil(4 · |{x ≤ n}| / N). The busiest day is always level 4.
  */
-function levelFn(counts: readonly number[]): (n: number) => 0 | 1 | 2 | 3 | 4 {
+export function levelFn(counts: readonly number[]): (n: number) => 0 | 1 | 2 | 3 | 4 {
   const nz = counts.filter((n) => n > 0).sort((a, b) => a - b);
   return (n) => {
     if (n <= 0 || nz.length === 0) return 0;
@@ -291,7 +293,7 @@ function orNull(a: Availability<number>): number | null {
   return a.status === 'available' ? a.value : null;
 }
 
-function hasData(input: AnalyticsInput): boolean {
+export function hasData(input: AnalyticsInput): boolean {
   return (
     input.observations.length > 0 ||
     input.manualAttributions.length > 0 ||

@@ -94,9 +94,13 @@ export function buildFacts(input: AnalyticsInput, params: AnalyticsParams): Fact
   const shaState = new Map<string, RepoShaState>();
   for (const r of input.repoShas) shaState.set(`${r.repositoryId}\u0000${r.sha.toLowerCase()}`, r);
   const tz = params.timezone;
+  const asOfMs = params.asOf === undefined ? null : Date.parse(params.asOf);
+  /** True for an instant after params.asOf (never when asOf is unset). */
+  const afterAsOf = (at: string): boolean => asOfMs !== null && Date.parse(at) > asOfMs;
 
   const commits: CommitFact[] = [];
   for (const [sha, commit] of build.commits) {
+    if (afterAsOf(commit.activityAt)) continue;
     const obs: CommitObservation[] = groups.get(sha) ?? [];
     const date = localDateOrNull(commit.activityAt, tz);
     if (date === null) continue;
@@ -192,10 +196,11 @@ export function buildFacts(input: AnalyticsInput, params: AnalyticsParams): Fact
       : selection.connectionIds.has(connectionId) && params.repositoryIds === undefined && params.repositoryGroupIds === undefined;
   const authoredCanonical = new Set<string>();
   const prs: PrFact[] = [];
-  for (const pr of prByCanonical.values()) {
-    if (matchRef(pr.author, aliases) === null) continue;
-    authoredCanonical.add(pr.canonicalPullRequestId);
-    if (!prUsable(pr)) continue;
+  for (const stored of prByCanonical.values()) {
+    if (matchRef(stored.author, aliases) === null) continue;
+    authoredCanonical.add(stored.canonicalPullRequestId);
+    if (!prUsable(stored) || afterAsOf(stored.createdAt)) continue;
+    const pr = asOfPr(stored, afterAsOf);
     const created = localDateOrNull(pr.createdAt, tz);
     if (created === null) continue;
     let merged: PrFact['merged'] = null;
@@ -229,6 +234,7 @@ export function buildFacts(input: AnalyticsInput, params: AnalyticsParams): Fact
   );
   for (const review of sortedReviews) {
     if (matchRef(review.reviewer, aliases) === null) continue;
+    if (review.eventDate.status === 'available' && afterAsOf(review.eventDate.value)) continue;
     const key = `${review.canonicalPullRequestId}\u0000${review.id}`;
     if (seenReview.has(key)) continue;
     const pr = prByCanonical.get(review.canonicalPullRequestId);
@@ -249,7 +255,7 @@ export function buildFacts(input: AnalyticsInput, params: AnalyticsParams): Fact
   const seenComment = new Set<string>();
   const comments: Facts['comments'] = [];
   for (const comment of input.reviewComments) {
-    if (matchRef(comment.author, aliases) === null) continue;
+    if (matchRef(comment.author, aliases) === null || afterAsOf(comment.createdAt)) continue;
     const key = `${comment.canonicalPullRequestId}\u0000${comment.id}`;
     if (seenComment.has(key)) continue;
     const pr = prByCanonical.get(comment.canonicalPullRequestId);
@@ -277,6 +283,19 @@ export function buildFacts(input: AnalyticsInput, params: AnalyticsParams): Fact
   for (const c of comments) bump(c.date, false);
 
   return { build, selection, aliases, commits, prs, reviews, comments, authoredCanonical, days };
+}
+
+/**
+ * A pull request as it stood at params.asOf: a merge or close dated after it had not happened yet, so the pull
+ * request was open. A merge without a usable date cannot be placed in time and is kept.
+ */
+function asOfPr(pr: PullRequest, afterAsOf: (at: string) => boolean): PullRequest {
+  const m = pr.mergedAt;
+  const c = pr.closedAt;
+  const mergedLater = m.status === 'available' && m.value !== null && afterAsOf(m.value);
+  const closedLater = c.status === 'available' && c.value !== null && afterAsOf(c.value);
+  if (!mergedLater && !(closedLater && pr.state === 'closed')) return pr;
+  return { ...pr, state: 'open', mergedAt: { status: 'available', value: null }, closedAt: { status: 'available', value: null } };
 }
 
 /** Counted commits (§10.1): attributed, in scope, non-merge. */

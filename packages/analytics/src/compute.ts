@@ -497,10 +497,28 @@ function coAuthoredCommits(commitGate: ReturnType<Gate['check']>): Availability<
 }
 
 /**
+ * The result together with the internal state it was derived from: the facts, the capability gate, the period window
+ * and the counted commits. Internal to @odw/analytics (the story signals read these instead of re-counting).
+ */
+export interface ComputeState {
+  result: AnalyticsResult;
+  facts: Facts;
+  gate: Gate;
+  window: Window;
+  counted: readonly CommitFact[];
+  todayTz: CivilDate;
+}
+
+/**
  * Computes every metric of the period. Pure: time comes from `params.now` only; the result is a function of
  * (input, params). Period membership is `localDate ∈ [start, periodEnd)` with periodEnd = min(endExclusive, todayTz + 1).
  */
 export function computeAnalytics(input: AnalyticsInput, params: AnalyticsParams): AnalyticsResult {
+  return computeWithFacts(input, params).result;
+}
+
+/** computeAnalytics plus the facts, gate and window behind it (one pass; see ComputeState). */
+export function computeWithFacts(input: AnalyticsInput, params: AnalyticsParams): ComputeState {
   const todayTz = toLocalDate(params.now, params.timezone);
   const w = makeWindow(params.period.start, params.period.endExclusive, todayTz);
   const facts = buildFacts(input, params);
@@ -518,7 +536,7 @@ export function computeAnalytics(input: AnalyticsInput, params: AnalyticsParams)
   const commitGate = gate.check('commits');
   const ranking: LineageCount[] = lineageRanking(facts, w);
 
-  return {
+  const result: AnalyticsResult = {
     period: { start: w.start, endExclusive: w.endExclusive, periodEnd: w.periodEnd, todayTz, elapsedDays: daysBetween(w.start, w.periodEnd) },
     configHash: configHash(input, params),
     commits,
@@ -543,5 +561,6 @@ export function computeAnalytics(input: AnalyticsInput, params: AnalyticsParams)
     yoy: yoy(input, facts, gate, w, params, coverage),
     issues: facts.build.issues,
   };
+  return { result, facts, gate, window: w, counted, todayTz };
 }
 

@@ -51,6 +51,12 @@ export interface AnalyticsParams {
   exclusionMode: 'sha_set' | 'this_copy_only'; forkCredit: 'upstream' | 'both';
   includeOrphaned: boolean; activeDayBasis: 'all_events' | 'commits_only';
   now: InstantUtc;
+  /**
+   * Optional as-of instant (frozen reports): commits, pull requests, reviews and review comments dated after it are
+   * left out, and a merge or close dated after it is undone (the pull request counts as open). Day-level data
+   * (contribution calendars), languages and coverage carry no instant and are not cut. Unset: nothing is cut.
+   */
+  asOf?: InstantUtc;
 }
 export interface CanonicalBuild {
   commits: ReadonlyMap<Sha, CanonicalCommit>;

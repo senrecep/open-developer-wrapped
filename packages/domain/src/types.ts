@@ -25,7 +25,7 @@ export type Availability<T> =
   | { status: 'unavailable'; reason: UnavailableReason; detail?: string }
   | { status: 'not_collected'; reason?: NotCollectedReason };
 
-export type NotCollectedReason = 'disabled_by_user' | 'not_synced_yet' | 'expensive_opt_in' | 'out_of_range';
+export type NotCollectedReason = 'disabled_by_user' | 'not_synced_yet' | 'expensive_opt_in' | 'out_of_range' | 'out_of_scope';
 
 /** Open union: providers may add reasons; analytics only branches on the known ones and renders others generically. */
 export type UnavailableReason =

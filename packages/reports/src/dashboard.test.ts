@@ -124,6 +124,7 @@ describe('kpi tiles', () => {
     expect(notCollectedCta('disabled_by_user')).toEqual({ label: 'Enable in connections', href: '/connections' });
     expect(notCollectedCta('expensive_opt_in')).toEqual({ label: 'Enable line stats in Connections', href: '/connections' });
     expect(notCollectedCta('out_of_range')).toEqual({ label: 'Outside the selected period', href: '' });
+    expect(notCollectedCta('out_of_scope')).toEqual({ label: 'Outside what this account can see', href: '' });
   });
 
   it('identity_unresolved: no confirmed alias for the connection', () => {

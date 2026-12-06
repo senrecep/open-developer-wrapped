@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { asDeveloperId } from '@odw/domain';
 import { buildCanonical, computeAnalytics, configHash } from './index.js';
-import { DEV_EMAIL, DEVELOPER_ID, FixtureBuilder, OTHER_EMAIL, PROV_ALPHA, PROV_BETA, makeParams, sha, value, yearParams } from './test-support/index.js';
+import { DEV_EMAIL, DEVELOPER_ID, FixtureBuilder, OTHER_EMAIL, PROV_ALPHA, PROV_BETA, instant, makeParams, sha, value, yearParams } from './test-support/index.js';
 
 const NOW = '2026-12-05T12:00:00Z';
 const Y2026 = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'];
@@ -215,6 +215,36 @@ describe('pull requests', () => {
     expect(r.pullRequests.draft).toEqual({ status: 'unavailable', reason: 'provider_does_not_support' });
     // PR 2: 24 h.
     expect(r.pullRequests.lifetimeMedianHours).toEqual({ status: 'available', value: 24 });
+  });
+});
+
+describe('asOf: an instant cut for frozen reports (P5-R3-03)', () => {
+  function build(): FixtureBuilder {
+    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('r1', 'c1');
+    f.commit('r1', '2026-06-15T09:00:00Z');
+    f.commit('r1', '2026-06-15T15:00:00Z');
+    f.pr('r1', { number: 1, createdAt: '2026-06-01T00:00:00Z', mergedAt: '2026-06-15T16:00:00Z' });
+    f.pr('r1', { number: 2, createdAt: '2026-06-15T14:00:00Z', state: 'open' });
+    f.review('c1', { canonicalPr: 'cpr-upstream-9', at: '2026-06-15T10:00:00Z' });
+    f.review('c1', { canonicalPr: 'cpr-upstream-9', at: '2026-06-15T17:00:00Z', id: 'rv-late' });
+    return f;
+  }
+
+  it('drops commits, PRs and reviews after the instant and reopens a PR merged after it', () => {
+    const r = computeAnalytics(build().build(), { ...yearParams(2026, NOW), asOf: instant('2026-06-15T12:00:00Z') });
+    expect(commits(r)).toBe(1);
+    expect(r.pullRequests.authored).toEqual({ status: 'available', value: 1 });
+    expect(r.pullRequests.merged).toEqual({ status: 'available', value: 0 });
+    expect(r.pullRequests.open).toEqual({ status: 'available', value: 1 });
+    expect(r.reviews.reviewEvents).toEqual({ status: 'available', value: 1 });
+  });
+
+  it('leaves the result unchanged when asOf is unset', () => {
+    const r = computeAnalytics(build().build(), yearParams(2026, NOW));
+    expect(commits(r)).toBe(2);
+    expect(r.pullRequests.authored).toEqual({ status: 'available', value: 2 });
+    expect(r.pullRequests.merged).toEqual({ status: 'available', value: 1 });
+    expect(r.reviews.reviewEvents).toEqual({ status: 'available', value: 2 });
   });
 });
 
