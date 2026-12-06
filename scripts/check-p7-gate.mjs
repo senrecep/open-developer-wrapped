@@ -3,10 +3,9 @@
 // core: if the provider contract really abstracts providers, a new provider needs no change in analytics, domain,
 // reports, db, sync, provider-sdk, another provider, or the web app outside capability-presentation.
 //
-// Changed paths are the union of
-//   - `git diff --name-only --no-renames <base>`: working tree against the base commit, committed and uncommitted
-//     changes, both sides of a rename (a rename is reported as a deletion plus an addition);
-//   - `git ls-files --others --exclude-standard`: new files not yet added.
+// Changed paths are `git diff --name-only --no-renames <base>..<head>`: the committed P7 range only, both sides of a
+// rename (a rename is reported as a deletion plus an addition). The range is pinned at both ends, so neither later
+// commits nor uncommitted changes affect the result and the check does not go stale.
 //
 // Forbidden (everything else is allowed: root configs, docs, fixtures, scripts, docker, apps/web outside src):
 //   - packages/<name>/** for any <name> other than provider-gitlab and provider-github;
@@ -15,14 +14,18 @@
 //     sync-e2e/, read-e2e/, test-support/) are allowed; they mirror the exclude list of apps/server/tsconfig.json;
 //   - the guard scripts, which may not be loosened.
 //
-//   node scripts/check-p7-gate.mjs        (base: $ODW_P7_BASE, default b758eaa, the last commit before P7)
+//   node scripts/check-p7-gate.mjs
+//     base: $ODW_P7_BASE, default b758eaa, the last commit before P7
+//     head: $ODW_P7_HEAD, default 1b7021a, the last P7 commit
 //
-// Exit codes: 0 no violation, 1 violations (printed as `path: rule`), 2 the base cannot be resolved or git failed.
-// This gate is phase-scoped and deliberately not part of CI: later phases legitimately change the core.
+// Exit codes: 0 no violation, 1 violations (printed as `path: rule`), 2 base or head cannot be resolved or git failed.
+// This gate is a historical check of the P7 range and deliberately not part of CI (CI clones may be shallow and lack
+// both commits).
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 export const DEFAULT_P7_BASE = "b758eaa";
+export const DEFAULT_P7_HEAD = "1b7021a";
 
 /** Packages P7 may change. Every other `packages/<name>/` is core or another provider. */
 const ALLOWED_PACKAGES = new Set(["provider-gitlab", "provider-github"]);
@@ -130,6 +133,16 @@ export function isSafeRevision(base) {
   return base !== "" && !base.startsWith("-") && !/[\s\0]/.test(base);
 }
 
+/**
+ * The `git diff` arguments that list the paths changed in the committed range `base..head`, NUL-terminated.
+ * @param {string} base
+ * @param {string} head
+ * @returns {string[]}
+ */
+export function rangeDiffArgs(base, head) {
+  return ["diff", "--name-only", "--no-renames", "-z", `${base}..${head}`, "--"];
+}
+
 class GateError extends Error {}
 
 function git(args, cwd) {
@@ -140,40 +153,54 @@ function git(args, cwd) {
 }
 
 /**
- * Lists the paths changed since `base`, relative to the repository top level.
+ * Lists the paths changed in the committed range `base..head`, relative to the repository top level.
  * @param {string} base
+ * @param {string} head
  * @param {string} [cwd]
  * @returns {string[]}
  */
-export function changedPaths(base, cwd = process.cwd()) {
+export function changedPaths(base, head, cwd = process.cwd()) {
   const top = git(["rev-parse", "--show-toplevel"], cwd).trim();
-  const diff = parseNulList(git(["diff", "--name-only", "--no-renames", "-z", base, "--"], top));
-  const untracked = parseNulList(git(["ls-files", "--others", "--exclude-standard", "-z"], top));
-  return [...new Set([...diff, ...untracked])].sort();
+  return [...new Set(parseNulList(git(rangeDiffArgs(base, head), top)))].sort();
+}
+
+function commitExists(rev, cwd) {
+  const probe = spawnSync("git", ["cat-file", "-e", `${rev}^{commit}`], { cwd, encoding: "utf8" });
+  return !probe.error && probe.status === 0;
 }
 
 /**
  * Runs the gate and returns the process exit code.
- * @param {{ base?: string, cwd?: string }} [o]
+ * @param {{ base?: string, head?: string, cwd?: string }} [o]
  * @returns {number}
  */
 export function run(o = {}) {
   const base = o.base ?? DEFAULT_P7_BASE;
+  const head = o.head ?? DEFAULT_P7_HEAD;
   const cwd = o.cwd ?? process.cwd();
   if (!isSafeRevision(base)) {
     console.error(`check-p7-gate: invalid base revision ${JSON.stringify(base)}`);
     return 2;
   }
-  const probe = spawnSync("git", ["cat-file", "-e", `${base}^{commit}`], { cwd, encoding: "utf8" });
-  if (probe.error || probe.status !== 0) {
+  if (!isSafeRevision(head)) {
+    console.error(`check-p7-gate: invalid head revision ${JSON.stringify(head)}`);
+    return 2;
+  }
+  if (!commitExists(base, cwd)) {
     console.error(
       `check-p7-gate: base commit ${base} not found (set ODW_P7_BASE to the last commit before P7; a shallow clone may lack it)`,
     );
     return 2;
   }
+  if (!commitExists(head, cwd)) {
+    console.error(
+      `check-p7-gate: head commit ${head} not found (set ODW_P7_HEAD to the last P7 commit; a shallow clone may lack it)`,
+    );
+    return 2;
+  }
   let paths;
   try {
-    paths = changedPaths(base, cwd);
+    paths = changedPaths(base, head, cwd);
   } catch (e) {
     console.error(`check-p7-gate: ${e instanceof Error ? e.message : String(e)}`);
     return 2;
@@ -181,14 +208,20 @@ export function run(o = {}) {
   const { violations } = evaluateP7Gate(paths);
   if (violations.length > 0) {
     for (const v of violations) console.error(`${v.path}: ${v.rule}`);
-    console.error(`check-p7-gate: ${violations.length} violation(s) in ${paths.length} changed path(s) since ${base}`);
+    console.error(`check-p7-gate: ${violations.length} violation(s) in ${paths.length} changed path(s) in ${base}..${head}`);
     return 1;
   }
-  console.log(`check-p7-gate: ok (${paths.length} changed path(s) since ${base}, 0 violations)`);
+  console.log(`check-p7-gate: ok (${paths.length} changed path(s) in ${base}..${head}, 0 violations)`);
   return 0;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const envBase = process.env.ODW_P7_BASE;
-  process.exit(run({ base: envBase !== undefined && envBase !== "" ? envBase : DEFAULT_P7_BASE }));
+  const envHead = process.env.ODW_P7_HEAD;
+  process.exit(
+    run({
+      base: envBase !== undefined && envBase !== "" ? envBase : DEFAULT_P7_BASE,
+      head: envHead !== undefined && envHead !== "" ? envHead : DEFAULT_P7_HEAD,
+    }),
+  );
 }

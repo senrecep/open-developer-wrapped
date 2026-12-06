@@ -5725,3 +5725,8 @@ provider packages, `apps/server/src/providers.ts` and `apps/web/src/capability-p
 | Approvals without `approved_at` and without a matching system note (P7-A11) | Date unavailable | The approval is counted; its date is shown as unavailable |
 | Contributed-only GitLab projects that answer `403`/`404` as coverage items (P7-A13, found at integration) | Not implemented: `discoverContributed` creates coverage rows only for yielded items and turns `Page.partial` into a `partial_listing` issue without the affected ids. Showing them needs a core change in `packages/sync`, which the P7 gate forbids (P7-A24) | A `partial_listing` sync issue (reason `access_lost`) and a partial run; listed member projects that answer `404` still become unreachable coverage rows |
 | Rejecting `ODW_GITLAB_BASE_URL` ending in `/api/v4` in `config.ts` (found at integration) | Not implemented: R12 keeps provider-specific literals out of `config.ts` | `createGitlabProvider` throws a `TypeError` at startup, so the server still refuses to start; the message comes from the provider, not from a `ConfigError` |
+
+- Deviation from §16 P7 gate ("CI check on the PR"): the project has no remote and no pull-request flow, so there is no
+  PR for a CI check to run on. The gate is instead a pinned local check of the P7 commit range: `scripts/check-p7-gate.mjs`
+  compares `ODW_P7_BASE..ODW_P7_HEAD` (defaults `b758eaa..1b7021a`, the last commit before P7 and the last P7 commit),
+  ignores the working tree, and therefore keeps its result after later commits. It stays out of CI (see P7-A19).

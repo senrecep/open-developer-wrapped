@@ -1,7 +1,16 @@
-// The P7 gate's classifier is pure: these tests never run git, so they pass in shallow CI clones where the P7 base
-// commit does not exist.
+// The P7 gate's classifier and argument builders are pure: these tests never run git, so they pass in shallow CI clones
+// where the P7 commits do not exist.
 import { describe, expect, it } from 'vitest';
-import { classifyP7Path, evaluateP7Gate, isSafeRevision, normalizeP7Path, parseNulList } from './check-p7-gate.mjs';
+import {
+  classifyP7Path,
+  DEFAULT_P7_BASE,
+  DEFAULT_P7_HEAD,
+  evaluateP7Gate,
+  isSafeRevision,
+  normalizeP7Path,
+  parseNulList,
+  rangeDiffArgs,
+} from './check-p7-gate.mjs';
 
 const FORBIDDEN = [
   'packages/sync/src/x.ts',
@@ -233,5 +242,16 @@ describe('git output helpers', () => {
     expect(isSafeRevision('')).toBe(false);
     expect(isSafeRevision('--output=/tmp/x')).toBe(false);
     expect(isSafeRevision('a b')).toBe(false);
+  });
+
+  it('rangeDiffArgs compares the committed range base..head, NUL-terminated, without rename pairing', () => {
+    expect(rangeDiffArgs('b758eaa', '1b7021a')).toEqual(['diff', '--name-only', '--no-renames', '-z', 'b758eaa..1b7021a', '--']);
+  });
+
+  it('the default range is pinned to commit ids, not to a moving ref', () => {
+    expect(DEFAULT_P7_BASE).toBe('b758eaa');
+    expect(DEFAULT_P7_HEAD).toBe('1b7021a');
+    expect(isSafeRevision(DEFAULT_P7_HEAD)).toBe(true);
+    expect(rangeDiffArgs(DEFAULT_P7_BASE, DEFAULT_P7_HEAD)).toContain('b758eaa..1b7021a');
   });
 });
