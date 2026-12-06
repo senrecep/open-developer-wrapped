@@ -41,7 +41,8 @@ that an earlier build already promoted keep their NULL flag.
   commit beyond them stays `observation_unavailable` (the repository reads as incomplete) instead of being promoted.
   In a filtered-mode repository there is no observation pass: the filtered walk lists only your commits since 30 days
   before the start of the synced range, so a pending own commit older than that stays `observation_unavailable` and
-  the repository reads as incomplete.
+  the repository reads as incomplete. The issue and the incomplete reading clear on the first walk that leaves no
+  such commit (P8-A30).
   Observations an earlier build promoted from graph rows keep a NULL bot flag, so a bot commit among them stays
   attributed if its email is a confirmed alias.
 
@@ -204,6 +205,9 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
   Rows stored before the upgrade carry no flag; they are marked pending and never promoted. Retroactive attribution
   queues a `repo.commits` for their repository instead, whose observation pass fetches them in full (see the
   Upgrade note).
+- The `observation_unavailable` sync issue is resolved by the first commit walk of the repository that leaves no own
+  commit unavailable (unfiltered or filtered mode), instead of staying open after those commits were observed. While
+  some remain unavailable the one issue stays open and its count is updated (P8-A30).
 - A Bitbucket commit walk stopped by the per-run page cap resumes its saved position even when the branch got new
   commits between runs, instead of starting over from the new tip.
 - A commit-detail job parked in `blocked_auth` after its run was re-attributed is queued again by the next sync of
