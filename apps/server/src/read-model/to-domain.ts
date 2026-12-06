@@ -64,6 +64,7 @@ import type {
   AnalyticsRows,
   ReviewRecord,
 } from '@odw/db';
+import { instanceRootKey } from '../connections/instances.js';
 
 /** Id of the developer synthesized when no developer row exists yet (no connection was ever made). */
 export const FALLBACK_DEVELOPER_ID = 'primary';
@@ -211,6 +212,14 @@ export function analyticsConnectionStatus(status: string): ConnectionInfo['statu
 }
 
 /**
+ * The provider account a connection reads as: provider, instance root and external account id. Two connections of
+ * one account on one instance share it; the same account id on another instance does not (P8-A31).
+ */
+export function accountKeyOf(r: Pick<ConnectionRecordRow, 'provider' | 'instanceBaseUrl' | 'externalAccountId'>): string {
+  return JSON.stringify([r.provider, instanceRootKey(r.instanceBaseUrl) ?? r.instanceBaseUrl, r.externalAccountId]);
+}
+
+/**
  * Connections in (created_at, id) order; `providerPriority` is the 0-based rank in that order (lower = preferred
  * when two connections observed the same commit).
  */
@@ -222,6 +231,7 @@ export function toConnectionInfos(rows: readonly ConnectionRecordRow[], lastSucc
     providerPriority: i,
     lastSuccessfulSyncAt: instantOrNull(lastSuccessfulSyncAt.get(r.id)),
     status: analyticsConnectionStatus(r.status),
+    accountKey: accountKeyOf(r),
   }));
 }
 

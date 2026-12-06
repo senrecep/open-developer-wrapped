@@ -442,6 +442,12 @@ export interface ConnectionOptions {
   authMethodId?: string;
   /** Stored resolved capabilities (provider_connection.capabilities_json); discovery overwrites them. */
   capabilities?: unknown;
+  /** The provider account the connection reads as (default `ext-<id>`): two connections may share one account. */
+  externalAccountId?: string;
+  /** Instance the connection was created against (default BASE_URL). */
+  instanceBaseUrl?: string;
+  /** Distinguishes two credentials of one account on one instance (default 'default'). */
+  credentialScopeKey?: string;
 }
 
 export interface Harness {
@@ -508,26 +514,33 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, op
     },
     addConnection(id, opts = {}) {
       const s = h.handle.sqlite;
+      const instance = opts.instanceBaseUrl ?? BASE_URL;
+      const external = opts.externalAccountId ?? `ext-${id}`;
       s.prepare("INSERT OR IGNORE INTO developer (id, display_name) VALUES ('dev-1', 'Dev')").run();
+      // A second connection of an account already connected reuses its account and alias (like connectionsRepo.create).
       s.prepare(
-        "INSERT INTO provider_account (id, developer_id, provider, instance_base_url, external_account_id, username) VALUES (?, 'dev-1', ?, ?, ?, 'octocat')",
-      ).run(`acc-${id}`, PROVIDER, BASE_URL, `ext-${id}`);
+        "INSERT OR IGNORE INTO provider_account (id, developer_id, provider, instance_base_url, external_account_id, username) VALUES (?, 'dev-1', ?, ?, ?, 'octocat')",
+      ).run(`acc-${id}`, PROVIDER, instance, external);
+      const account = s
+        .prepare('SELECT id FROM provider_account WHERE provider = ? AND instance_base_url = ? AND external_account_id = ?')
+        .get(PROVIDER, instance, external) as { id: string };
       s.prepare(
         `INSERT INTO provider_connection (id, developer_id, provider_account_id, provider, instance_base_url, external_account_id,
-           credential_scope_key, auth_kind, auth_method_id, capabilities_json) VALUES (?, 'dev-1', ?, ?, ?, ?, 'default', 'pat', ?, ?)`,
+           credential_scope_key, auth_kind, auth_method_id, capabilities_json) VALUES (?, 'dev-1', ?, ?, ?, ?, ?, 'pat', ?, ?)`,
       ).run(
         id,
-        `acc-${id}`,
+        account.id,
         PROVIDER,
-        BASE_URL,
-        `ext-${id}`,
+        instance,
+        external,
+        opts.credentialScopeKey ?? 'default',
         opts.authMethodId ?? 'pat',
         opts.capabilities === undefined ? null : JSON.stringify(opts.capabilities),
       );
       s.prepare(
-        `INSERT INTO identity_alias (id, developer_id, kind, provider, instance_base_url, external_user_id, username, status, source, confirmed_at, connection_id)
+        `INSERT OR IGNORE INTO identity_alias (id, developer_id, kind, provider, instance_base_url, external_user_id, username, status, source, confirmed_at, connection_id)
          VALUES (?, 'dev-1', 'provider_account', ?, ?, ?, 'octocat', 'confirmed', 'connected_account', '2026-01-01T00:00:00.000Z', ?)`,
-      ).run(`alias-${id}`, PROVIDER, BASE_URL, `ext-${id}`, id);
+      ).run(`alias-${id}`, PROVIDER, instance, external, id);
     },
     count: (table) =>
       (

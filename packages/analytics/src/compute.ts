@@ -354,12 +354,20 @@ function lineMetrics(gate: Gate, counted: readonly CommitFact[]): AnalyticsResul
 function contributions(input: AnalyticsInput, gate: Gate, w: Window): AnalyticsResult['contributions'] {
   return gated(gate.check('contributionCalendar'), () => {
     const conns = gate.usable('contributionCalendar');
-    const ids = new Set<string>(conns.map((c) => c.connectionId));
-    const byDate = new Map<string, number>();
+    // The calendar belongs to a provider account, not to a credential: two connections of one account (two tokens,
+    // or a token next to the App) report the same days. Per account a day counts once, with the highest count any of
+    // its connections reported (a narrower credential may see fewer); accounts are then added up (P8-A31).
+    const accountOf = new Map<string, string>(conns.map((c) => [c.connectionId, c.accountKey ?? `connection:${c.connectionId}`]));
+    const perAccount = new Map<string, Map<string, number>>();
     for (const day of input.calendar) {
-      if (!ids.has(day.connectionId) || day.date < w.start || day.date >= w.periodEnd) continue;
-      byDate.set(day.date, (byDate.get(day.date) ?? 0) + day.count);
+      const account = accountOf.get(day.connectionId);
+      if (account === undefined || day.date < w.start || day.date >= w.periodEnd) continue;
+      let days = perAccount.get(account);
+      if (days === undefined) perAccount.set(account, (days = new Map()));
+      days.set(day.date, Math.max(days.get(day.date) ?? 0, day.count));
     }
+    const byDate = new Map<string, number>();
+    for (const days of perAccount.values()) for (const [date, count] of days) byDate.set(date, (byDate.get(date) ?? 0) + count);
     const daily = [...byDate].map(([date, count]) => ({ date, count })).sort((a, b) => cmp(a.date, b.date));
     const first = conns[0];
     const semantics = first === undefined ? undefined : input.capabilities[first.connectionId]?.semantics;

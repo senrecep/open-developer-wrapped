@@ -284,6 +284,29 @@ describe('contributions', () => {
     expect(c.calendarLabel).toBe('Contributions');
     expect(c.caveat).toBe('Provider-defined.');
   });
+
+  it('counts a day once per provider account when two connections read the same account (P8-A31)', () => {
+    // c1 and c2 are two credentials of one account (narrower c2 sees fewer); c3 is another account.
+    const f = new FixtureBuilder()
+      .connection('c1', PROV_ALPHA, { accountKey: 'alpha/one' })
+      .connection('c2', PROV_ALPHA, { accountKey: 'alpha/one' })
+      .connection('c3', PROV_ALPHA, { accountKey: 'alpha/two' });
+    f.contribution('c1', '2026-03-02', 4).contribution('c2', '2026-03-02', 3).contribution('c2', '2026-03-03', 2);
+    f.contribution('c3', '2026-03-02', 5);
+    const c = value(computeAnalytics(f.build(), yearParams(2026, NOW)).contributions);
+    // 2026-03-02: max(4, 3) for alpha/one + 5 for alpha/two; 2026-03-03: 2 (only c2 reported it).
+    expect(c.daily).toEqual([
+      { date: '2026-03-02', count: 9 },
+      { date: '2026-03-03', count: 2 },
+    ]);
+    expect(c.total).toBe(11);
+  });
+
+  it('adds up connections without an account key, as before', () => {
+    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).connection('c2', PROV_BETA);
+    f.contribution('c1', '2026-03-02', 4).contribution('c2', '2026-03-02', 3);
+    expect(value(computeAnalytics(f.build(), yearParams(2026, NOW)).contributions).total).toBe(7);
+  });
 });
 
 describe('config hash', () => {

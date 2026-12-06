@@ -2,7 +2,7 @@ import { available, notCollected, unavailable } from '@odw/domain';
 import type { PullRequestRecord } from '@odw/db';
 import { describe, expect, it } from 'vitest';
 import { FAKE_PROVIDER_ID } from '../test-support/fixtures/provider.js';
-import { facet, MISSING_VALUE_REASON, toPullRequest, type ConnectionContext, type ConnectionIndex } from './to-domain.js';
+import { accountKeyOf, facet, MISSING_VALUE_REASON, toPullRequest, type ConnectionContext, type ConnectionIndex } from './to-domain.js';
 
 const CONN: ConnectionContext = {
   id: 'conn-1' as ConnectionContext['id'],
@@ -83,5 +83,22 @@ describe('toPullRequest', () => {
 
   it('keeps an available commit count', () => {
     expect(toPullRequest(prRow({}), CONNS)?.commitCount).toEqual(available(3));
+  });
+});
+
+describe('accountKeyOf (P8-A31)', () => {
+  // Synthetic provider ids (R12): the key does not depend on which provider it is.
+  const row = (instanceBaseUrl: string, externalAccountId = '101', provider = FAKE_PROVIDER_ID) => ({ provider, instanceBaseUrl, externalAccountId });
+
+  it('is one key for two connections of one account on one instance, however the instance root is spelled', () => {
+    expect(accountKeyOf(row('https://api.github.com'))).toBe(accountKeyOf(row('https://API.github.com/')));
+    expect(accountKeyOf(row('https://example.test/gitlab/'))).toBe(accountKeyOf(row('https://example.test/gitlab')));
+  });
+
+  it('tells accounts, instances and providers apart', () => {
+    const base = accountKeyOf(row('https://api.github.com'));
+    expect(accountKeyOf(row('https://api.github.com', '202'))).not.toBe(base);
+    expect(accountKeyOf(row('https://ghe.example.test/api/v3'))).not.toBe(base);
+    expect(accountKeyOf(row('https://api.github.com', '101', `${FAKE_PROVIDER_ID}-other`))).not.toBe(base);
   });
 });

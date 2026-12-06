@@ -110,6 +110,8 @@ export interface ConnectionOptions {
   priority?: number;
   lastSync?: string | null;
   capabilities?: CapabilityOverrides;
+  /** The provider account the connection reads as (ConnectionInfo.accountKey); unset: its own account. */
+  accountKey?: string;
 }
 
 export interface RepoOptions {
@@ -195,6 +197,7 @@ export class FixtureBuilder {
       providerPriority: o.priority ?? this.connections.length,
       lastSuccessfulSyncAt: o.lastSync === null ? null : instant(o.lastSync ?? '2026-12-05T06:00:00Z'),
       status: 'active',
+      ...(o.accountKey === undefined ? {} : { accountKey: o.accountKey }),
     });
     this.caps[connectionId] = capabilities(o.capabilities);
     return this;

@@ -38,7 +38,7 @@ describe('loadAnalyticsInput', () => {
     ]);
     expect(input.aliases[0]?.alias).toEqual({ kind: 'provider_account', provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://api.example.test', externalUserId: d.externalAccountId, username: d.login });
 
-    expect(input.connections).toEqual([{ connectionId: d.connectionId, providerId: FAKE_PROVIDER_ID, providerPriority: 0, lastSuccessfulSyncAt: '2026-12-01T06:00:00.000Z', status: 'active' }]);
+    expect(input.connections).toEqual([{ connectionId: d.connectionId, providerId: FAKE_PROVIDER_ID, providerPriority: 0, lastSuccessfulSyncAt: '2026-12-01T06:00:00.000Z', status: 'active', accountKey: expect.any(String) }]);
     expect(Object.keys(input.capabilities)).toEqual([d.connectionId]);
 
     // 5 own 2026 + 2 own 2025 + 1 other author + 1 merge in lib.
