@@ -4,6 +4,7 @@ import type { InstantUtc } from '@odw/domain';
 import {
   isProviderFailure,
   ProviderFailure,
+  tokenRequestRefused,
   type AuthStrategy,
   type ConnectionCheck,
   type ConnectionConfig,
@@ -176,7 +177,8 @@ function createFakeAdapter(deps: ProviderDeps, conn: ConnectionConfig, app: Fake
         { client_id: clientId(), client_secret: app.clientSecret, grant_type: 'refresh_token', refresh_token: t.refreshToken.reveal() },
         signal,
       );
-      if (body['error'] !== undefined) throw authExpired();
+      // Like the real providers: only a refused grant is flagged grantRevoked, a client error is not.
+      if (body['error'] !== undefined) throw tokenRequestRefused(typeof body['error'] === 'string' ? body['error'] : null);
       return tokensFrom(body);
     },
 

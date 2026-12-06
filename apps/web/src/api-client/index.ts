@@ -30,6 +30,9 @@ export function tooManyAttemptsMessage(seconds: number | null, base = "Too many 
   return `${base} Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
 }
 
+/** Shown when a sign-in request rejects (network down, server unreachable) instead of answering. */
+export const SIGN_IN_UNREACHABLE = "Could not reach the server. Check your connection and try again.";
+
 /** Message for a failed Better Auth sign-in result: the lockout text on 429 (Retry-After aware), else `fallback`. */
 export function signInErrorMessage(error: { status?: number } | null | undefined, fallback: string): string {
   return error?.status === 429 ? tooManyAttemptsMessage(lastRetryAfterSeconds) : fallback;
@@ -201,8 +204,10 @@ export type DevicePollResponse =
 /**
  * What happened to the credential at the code host when a connection was disconnected. `skipped_instance_changed`:
  * the connection belongs to a different instance than the one the server is configured for, so it sent nothing.
+ * `no_credentials`: no credential was stored any more (a refused refresh or a purge deleted it), so there was nothing
+ * to revoke with; the grant may still exist at the code host.
  */
-export type DisconnectRevoke = "revoked" | "not_supported" | "failed" | "skipped_instance_changed";
+export type DisconnectRevoke = "revoked" | "not_supported" | "failed" | "skipped_instance_changed" | "no_credentials";
 /** The same union under its earlier name. */
 export type RevokeResult = DisconnectRevoke;
 /** `instanceBaseUrl` is the instance the connection belongs to, as stored on the server (not necessarily a web root). */

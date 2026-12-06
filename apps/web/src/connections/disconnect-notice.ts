@@ -14,6 +14,8 @@ function notRevokedText(revoke: DisconnectResponse["revoke"], providerName: stri
       return `${providerName} does not let this server revoke the credential. It stays valid until you revoke it.`;
     case "failed":
       return `Revoking the credential at ${providerName} failed. It may still be valid until you revoke it.`;
+    case "no_credentials":
+      return `This server held no credential for this connection any more, so it had nothing to revoke at ${providerName}. Access you granted earlier may still be listed there. It may still be valid until you revoke it.`;
     case "skipped_instance_changed":
       return `The credential was not revoked: this connection belongs to a different ${providerName} instance than the one this server is now configured for, so ODW sent it nowhere. It stays valid until you revoke it on that instance.`;
     default:

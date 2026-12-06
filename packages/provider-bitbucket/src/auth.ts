@@ -9,7 +9,9 @@ import { bbTokenResponse, bbUser, parseJson, parseOrThrow } from './schemas.js';
 import {
   ProviderFailure,
   makeSecret,
+  oauthErrorCodeOf,
   throwIfAborted,
+  tokenRequestRefused,
   type AuthStrategy,
   type AuthValidation,
   type BucketKey,
@@ -150,8 +152,9 @@ export class BitbucketAuth implements AuthStrategy {
     this.ctx.deps.governor.observe(key, res.status === 429 ? { status: res.status, limited: 'unknown' } : { status: res.status });
     if (res.status === 429) throw new ProviderFailure({ kind: 'RateLimited', scope: 'unknown' });
     if (res.status >= 500) throw new ProviderFailure({ kind: 'Transient', status: res.status, retryable: true });
-    // invalid_grant / invalid_client: the grant cannot be used again.
-    if (res.status === 400 || res.status === 401 || res.status === 403) throw new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
+    // invalid_grant: the grant cannot be used again (grantRevoked). invalid_client or a bare 401/403 (a proxy) may be
+    // this server's own client configuration, so the stored tokens must survive it.
+    if (res.status === 400 || res.status === 401 || res.status === 403) throw tokenRequestRefused(oauthErrorCodeOf(res.bodyText));
     if (res.status !== 200) throw new ProviderFailure({ kind: 'InvalidResponse', detail: `http_${res.status}` });
     return parseJson(res.bodyText, 'oauth');
   }

@@ -83,7 +83,8 @@ describe('connection flows', () => {
     h.engine.failRequestSync = new Error(`queue rejected ${fg}`);
     expect((await h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: fg }, cookie)).status).toBe(201);
     h.engine.failRequestSync = undefined;
-    expect((await h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: fg }, cookie)).status).toBe(409);
+    // Connecting the same account again renews its credential in place.
+    expect((await h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: fg }, cookie)).status).toBe(201);
     const classic = fakeToken.classic();
     pasted.push(classic);
     hub.grant(classic, { id: 2, login: 'hubot', scopes: 'repo, read:user, user:email' });
@@ -149,9 +150,21 @@ describe('connection flows', () => {
     server.use(http.delete(`${API_BASE}/applications/:clientId/grant`, () => (revokeDown ? HttpResponse.error() : undefined)));
     const conns = h.connections.list().filter((c) => c.authMethodId === METHOD.app);
     expect(conns).toHaveLength(2);
+    // The device connection's credentials were deleted by the refused refresh, so the web-flow connection is the one
+    // with a grant to revoke; it is reconnected after the failed attempt to revoke it once more.
     const [first, second] = conns;
-    expect(await (await h.del(`/api/connections/${first?.id}?data=keep`, cookie)).json()).toEqual({ revoke: 'failed', dataDeleted: false, instanceBaseUrl: API_BASE });
+    expect(await (await h.del(`/api/connections/${second?.id}?data=keep`, cookie)).json()).toEqual({ revoke: 'failed', dataDeleted: false, instanceBaseUrl: API_BASE });
     revokeDown = false;
+    // Nothing was stored to revoke with: not "the provider does not support revocation" (SC-3).
+    expect(await (await h.del(`/api/connections/${first?.id}?data=delete`, cookie)).json()).toEqual({ revoke: 'no_credentials', dataDeleted: true, instanceBaseUrl: API_BASE });
+    hub.oauthAccount = { id: 4, login: 'monalisa' };
+    {
+      const s = await h.get(`/api/connections/oauth/${FAKE_PROVIDER_ID}/start`, cookie);
+      const state = new URL(s.headers.get('location') ?? '').searchParams.get('state') ?? '';
+      hub.webCodes.add('code-again');
+      await h.get(`/api/connections/oauth/callback?code=code-again&state=${state}`, cookie);
+    }
+    expect(h.connections.get(second?.id as never)?.status).toBe('active');
     expect(await (await h.del(`/api/connections/${second?.id}?data=delete`, cookie)).json()).toEqual({ revoke: 'revoked', dataDeleted: true, instanceBaseUrl: API_BASE });
 
     const secrets = [...pasted, ...hub.issued, hub.deviceCode, FAKE_CLIENT_SECRET, verifier];

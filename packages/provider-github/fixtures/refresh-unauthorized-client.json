@@ -1,0 +1,26 @@
+{
+  "description": "Refresh-token grant rejected for a client configuration error (the App does not accept this client): not a dead grant.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://github.com/login/oauth/access_token"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10"
+        },
+        "body": {
+          "error": "unauthorized_client",
+          "error_description": "The client is not authorized to refresh this token."
+        }
+      }
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import { asConnectionId, toInstantUtc, type CapabilityMap, type ResolvedCapabili
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { purgeCredentials } from '../cli/run.js';
 import { createKeyring, generateKeyMaterial, MasterKey } from '../secrets/index.js';
 import { finishRun } from '../test-support/fake-engine.js';
 import { API_BASE, AUTH_BASE, createFakeHub, FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FAKE_PROVIDER_ID, fakeToken, METHOD, type FakeHub } from '../test-support/fixtures/provider.js';
@@ -222,18 +223,53 @@ describe('POST /api/connections/token', () => {
     expect(await json(res)).toEqual({ error: 'provider_unavailable' });
   });
 
-  it('refuses a second connection of the same account and credential scope', async () => {
+  it('renews the credential of a live connection in place when the same account connects again (SC-1)', async () => {
     const c = await setup();
-    await connectFineGrained(c);
-    const token = fakeToken.fineGrained();
-    c.hub.grant(token, OCTOCAT);
-    const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token }, c.cookie);
-    expect(res.status).toBe(409);
-    expect(await json(res)).toEqual({ error: 'already_connected' });
+    const { conn } = await connectFineGrained(c);
+    const before = c.h.engine.calls.requestSync.length;
+    // A new token for the same account, before the old one expires (docs/bitbucket-setup.md "create a new token and
+    // reconnect"): not a 409, the same connection with the new credential and its history kept.
+    const { conn: again, token: newToken } = await connectFineGrained(c);
+    expect(again.id).toBe(conn.id);
+    expect(again.status).toBe('active');
     expect(c.h.connections.list()).toHaveLength(1);
+    expect(credentialRows(c.h).map((r) => r.field)).toEqual(['api_token']);
+    const stored = c.h.connections.get(asConnectionId(conn.id));
+    const creds = stored !== undefined ? c.h.credentials.read(stored) : undefined;
+    expect(creds?.kind === 'token' ? creds.token.reveal() : undefined).toBe(newToken);
+    expect(c.h.engine.calls.requestSync.slice(before)).toEqual([expect.objectContaining({ connectionId: conn.id })]);
+    expect(c.h.logs.join('\n')).toContain('connection.reconnected');
     // A different account is a separate connection.
     await connectFineGrained(c, { id: 1, login: 'hubot' });
     expect(c.h.connections.list()).toHaveLength(2);
+  });
+
+  it('re-authorizes a connection whose credentials were purged, keeping the connection and its data', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    expect(purgeCredentials(c.h.handle).deleted).toBeGreaterThan(0);
+    expect(c.h.connections.list().map((x) => x.status)).toEqual(['needs_reauth']);
+    const before = c.h.engine.calls.requestSync.length;
+
+    const { conn: again } = await connectFineGrained(c);
+    expect(again.id).toBe(conn.id);
+    expect(again.status).toBe('active');
+    expect(c.h.connections.list()).toHaveLength(1);
+    expect(c.h.handle.db.select().from(providerCredential).all().length).toBeGreaterThan(0);
+    expect(c.h.engine.calls.requestSync.slice(before)).toEqual([expect.objectContaining({ connectionId: conn.id })]);
+  });
+
+  it('re-authorizes a connection disconnected with its data kept', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const del = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
+    expect(del.status).toBe(200);
+    expect(c.h.connections.list().map((x) => x.status)).toEqual(['disabled']);
+
+    const { conn: again } = await connectFineGrained(c);
+    expect(again.id).toBe(conn.id);
+    expect(again.status).toBe('active');
+    expect(c.h.connections.list().map((x) => x.status)).toEqual(['active']);
   });
 
   it('rejects invalid bodies and unknown providers or methods with 400', async () => {
@@ -664,6 +700,28 @@ describe('DELETE /api/connections/:id', () => {
     const res2 = await c2.h.del(`/api/connections/${conn2.id}?data=delete`, c2.cookie);
     expect(await json(res2)).toEqual({ revoke: 'failed', dataDeleted: true, instanceBaseUrl: API_BASE });
     expect(c2.h.connections.list()).toEqual([]);
+  });
+
+  it('refreshes an expired access token before revoking the grant with it', async () => {
+    const c = await setup();
+    const conn = await connectDevice(c);
+    const original = c.hub.issued[0];
+    // Past the 8 h access-token lifetime: the stored token can no longer identify the grant.
+    c.h.clock.advance(9 * 3600_000);
+    const sent: unknown[] = [];
+    server.use(
+      http.delete(`${API_BASE}/applications/:clientId/grant`, async ({ request }) => {
+        sent.push(((await request.clone().json()) as { access_token?: unknown }).access_token);
+        return undefined;
+      }),
+    );
+    const res = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
+    expect(await json(res)).toEqual({ revoke: 'revoked', dataDeleted: false, instanceBaseUrl: API_BASE });
+    expect(c.hub.counts.refresh).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toBe(original);
+    expect(sent[0]).toBe(c.hub.issued[2]);
+    expect(credentialRows(c.h)).toEqual([]);
   });
 
   it('still disconnects when the revocation endpoint cannot be reached', async () => {

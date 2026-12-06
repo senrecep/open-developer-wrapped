@@ -51,6 +51,8 @@ export {
   dtoSchemas,
   isAbortError,
   isProviderFailure,
+  oauthErrorCodeOf,
+  tokenRequestRefused,
   parseCoAuthorTrailers,
   parseDto,
   throwIfAborted,

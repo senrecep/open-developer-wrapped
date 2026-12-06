@@ -141,10 +141,16 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
 
   const expiresSoon = (iso: string | undefined) => iso !== undefined && Date.parse(iso) < o.clock.now().getTime() + skew;
 
-  /** A disconnected (disabled) or deleted connection keeps its status: a late refresh failure must not revive it. */
-  function needsReauth(conn: ConnectionRecord): ProviderFailure {
+  /**
+   * A disconnected (disabled) or deleted connection keeps its status: a late refresh failure must not revive it.
+   * `refreshRevoked`: the refresh token expired or the provider refused the grant (`grantRevoked`), so the stored
+   * tokens are dead and their rows are deleted (§12.7 "Refresh revoked: needs_reauth; credential rows cleared"). Other
+   * causes (no refresh token, a token credential, a 401, a refused client) keep the rows (§12.7 "401: needs_reauth").
+   */
+  function needsReauth(conn: ConnectionRecord, refreshRevoked = false): ProviderFailure {
     const current = o.connections.get(conn.id);
     if (current === undefined || current.status === 'disabled') return authExpired();
+    if (refreshRevoked) o.rows.deleteForConnection(conn.id);
     o.connections.setStatus(conn.id, 'needs_reauth');
     o.logger.warn({ event: 'credential.needs_reauth', connectionId: conn.id }, 'credentials can no longer be refreshed; reconnect required');
     return authExpired();
@@ -162,7 +168,7 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
     const current = read(conn);
     if (current === undefined || current.kind !== 'oauth' || current.tokens.refreshToken === undefined) throw needsReauth(conn);
     if (current.tokens.refreshTokenExpiresAt !== undefined && Date.parse(current.tokens.refreshTokenExpiresAt) <= o.clock.now().getTime()) {
-      throw needsReauth(conn);
+      throw needsReauth(conn, true);
     }
     const signal = AbortSignal.any([cancel, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
     const auth = await o.authFor(conn, signal);
@@ -171,7 +177,10 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
     try {
       fresh = await auth.refresh(current.tokens, signal);
     } catch (err) {
-      if (!cancel.aborted && isProviderFailure(err) && err.error.kind === 'AuthExpired') throw needsReauth(conn);
+      // Only a refused grant (invalid_grant / bad_refresh_token) kills the stored tokens. invalid_client,
+      // unauthorized_client or a bare 401/403 may be this server's own client configuration (a rotated client
+      // secret, a proxy), which the operator can fix: the rows stay so a later sync recovers without reconnecting.
+      if (!cancel.aborted && isProviderFailure(err) && err.error.kind === 'AuthExpired') throw needsReauth(conn, err.error.grantRevoked === true);
       throw err;
     }
     const tokens: TokenSet = {

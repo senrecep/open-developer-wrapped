@@ -79,6 +79,7 @@ function setup(s: Setup = {}) {
   };
   const connections: ConnectionStore = {
     create: notInThisTest('create'),
+    reconnect: notInThisTest('reconnect'),
     get: (id) => (s.stored !== undefined && s.stored.id === id ? s.stored : undefined),
     list: () => (s.stored !== undefined ? [s.stored] : []),
     setStatus: notInThisTest('setStatus'),

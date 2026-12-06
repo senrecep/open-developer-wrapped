@@ -33,6 +33,7 @@ export function dbConnectionStore(db: OdwDatabase): ConnectionStore {
         throw err;
       }
     },
+    reconnect: (c) => connectionsRepo.reconnect(db, c),
     get: (id) => connectionsRepo.get(db, id),
     list: () => connectionsRepo.list(db),
     setStatus: (id, s) => connectionsRepo.setStatus(db, id, s),
@@ -61,6 +62,9 @@ export function dbOptInStore(db: OdwDatabase, pendingCount: (id: ConnectionId, c
 export function dbCredentialRowStore(db: OdwDatabase): CredentialRowStore {
   return {
     listForConnection: (id) => credentials.listForConnection(db, id),
+    deleteForConnection(id) {
+      credentials.deleteForConnection(db, id);
+    },
     upsertAll(rows) {
       db.transaction((tx) => {
         for (const r of rows) credentials.upsert(tx, r);

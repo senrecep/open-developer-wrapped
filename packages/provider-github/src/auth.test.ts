@@ -257,8 +257,14 @@ describe('refresh', () => {
     expect(formOf(deps.requests[0]?.body)).toEqual({ client_id: 'Iv1.synthetic0001', grant_type: 'refresh_token', refresh_token: SYNTHETIC.refresh });
   });
 
-  it('invalid_grant is AuthExpired and not refreshable', async () => {
+  it('invalid_grant is AuthExpired, not refreshable, and flags the grant as revoked', async () => {
     useFixtures('refresh-invalid-grant');
+    const { auth } = setup(oauthCredentials());
+    expect(await failure(auth.refresh!(oauthTokens(), signal()))).toEqual({ kind: 'AuthExpired', refreshable: false, grantRevoked: true });
+  });
+
+  it('unauthorized_client is AuthExpired without grantRevoked: a configuration error keeps the stored tokens (SC-3)', async () => {
+    useFixtures('refresh-unauthorized-client');
     const { auth } = setup(oauthCredentials());
     expect(await failure(auth.refresh!(oauthTokens(), signal()))).toEqual({ kind: 'AuthExpired', refreshable: false });
   });
@@ -297,6 +303,12 @@ describe('revoke', () => {
     expect(deps.requests).toHaveLength(1);
     expect(deps.requests[0]?.headers['authorization']).toBe('[masked]');
     useExchanges([{ request: { method: 'DELETE', url: grant }, response: { status: 422, body: { message: 'Invalid' } } }]);
+    expect(await setup(oauthCredentials()).auth.revoke!(oauthCredentials(), signal())).toBe('failed');
+  });
+
+  it('reports a 404 as failed, not revoked: GitHub could not resolve the token, so the grant may still be live', async () => {
+    const grant = `${API}/applications/Iv1.synthetic0001/grant`;
+    useExchanges([{ request: { method: 'DELETE', url: grant }, response: { status: 404, body: { message: 'Not Found' } } }]);
     expect(await setup(oauthCredentials()).auth.revoke!(oauthCredentials(), signal())).toBe('failed');
   });
 });

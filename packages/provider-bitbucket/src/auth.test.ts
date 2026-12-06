@@ -246,7 +246,20 @@ describe('OAuth consumer flow', () => {
   it('a revoked refresh token is not refreshable again', async () => {
     useFixtures('oauth-invalid-grant');
     const { auth } = setup(oauthCredentials());
-    expect(await failure(auth.refresh(oauthTokens(), signal()))).toEqual({ kind: 'AuthExpired', refreshable: false });
+    expect(await failure(auth.refresh(oauthTokens(), signal()))).toEqual({ kind: 'AuthExpired', refreshable: false, grantRevoked: true });
+  });
+
+  it('a client error on refresh is AuthExpired without grantRevoked, so the stored tokens survive (SC-3)', async () => {
+    const answers: Array<() => Response> = [
+      () => HttpResponse.json({ error: 'invalid_client', error_description: 'Invalid OAuth client credentials' }, { status: 401 }),
+      () => HttpResponse.json({ error: 'unauthorized_client' }, { status: 400 }),
+      // A proxy in front of the token endpoint: no OAuth error body.
+      () => new HttpResponse('forbidden', { status: 403, headers: { 'content-type': 'text/plain' } }),
+    ];
+    for (const answer of answers) {
+      server.resetHandlers(http.post(TOKEN_URL, answer));
+      expect(await failure(setup(oauthCredentials()).auth.refresh(oauthTokens(), signal()))).toEqual({ kind: 'AuthExpired', refreshable: false });
+    }
   });
 
   it('maps token endpoint 429 and 5xx', async () => {

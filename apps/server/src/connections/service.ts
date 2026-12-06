@@ -20,7 +20,7 @@ import {
 import type { CapabilityOptIn, CapabilityState, ResolvedCapabilities } from '@odw/domain';
 import type { CoverageReport, RunView } from '@odw/sync';
 import { z } from 'zod';
-import { inMemoryCredentials, type ConnectionCredentials } from './credential-source.js';
+import { inMemoryCredentials, REFRESH_SKEW_MS, type ConnectionCredentials } from './credential-source.js';
 import type { ProviderDepsFactory, ProviderTarget } from './deps-factory.js';
 import {
   ConnectionError,
@@ -105,11 +105,13 @@ export interface DeviceStartView {
 export type DevicePollView = { status: 'pending' | 'slow_down' | 'expired' | 'denied' } | { status: 'complete'; connection: ConnectionView };
 
 /**
- * Outcome of the provider-side revocation on disconnect: the SDK's RevokeResult, or `skipped_instance_changed` when
+ * Outcome of the provider-side revocation on disconnect: the SDK's RevokeResult, `skipped_instance_changed` when
  * the connection was created against another instance than the configured one, so no revoke request was sent
- * (P7-SEC-1). Only the server reports it; the provider contract is unchanged.
+ * (P7-SEC-1), or `no_credentials` when no credential was stored (a refused refresh or `odw credentials purge`
+ * deleted it), so there was nothing to revoke with, whatever the provider supports. Only the server reports these;
+ * the provider contract is unchanged.
  */
-export type DisconnectRevoke = RevokeResult | 'skipped_instance_changed';
+export type DisconnectRevoke = RevokeResult | 'skipped_instance_changed' | 'no_credentials';
 
 export interface DisconnectView {
   revoke: DisconnectRevoke;
@@ -335,35 +337,54 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     } catch (err) {
       throw toConnectError(err);
     }
+    const fields = {
+      id: target.id,
+      provider: target.provider,
+      instanceBaseUrl: target.instanceBaseUrl,
+      authMethodId: target.authMethodId,
+      externalAccountId: validation.account.externalAccountId,
+      login: validation.account.username,
+      credentialScopeKey: validation.credentialScopeKey,
+      scopes: [...(validation.scopes ?? checkScopes ?? [])],
+      writeCapable: descriptor.access === 'read_write',
+    };
     let created: ConnectionRecord;
+    let reconnected: ConnectionRecord['status'] | undefined;
     try {
-      created = o.connections.create({
-        id: target.id,
-        provider: target.provider,
-        instanceBaseUrl: target.instanceBaseUrl,
-        authMethodId: target.authMethodId,
-        externalAccountId: validation.account.externalAccountId,
-        login: validation.account.username,
-        credentialScopeKey: validation.credentialScopeKey,
-        scopes: [...(validation.scopes ?? checkScopes ?? [])],
-        writeCapable: descriptor.access === 'read_write',
-      });
+      created = o.connections.create(fields);
     } catch (err) {
-      if (err instanceof DuplicateConnection) throw new ConnectionError(409, 'already_connected');
-      throw err;
+      if (!(err instanceof DuplicateConnection)) throw err;
+      // The same account is connected already with the same kind of credential. The connection is re-authorized in
+      // place, so its synced history stays (§12.3, K8): one that lost its credentials (needs_reauth), one disconnected
+      // with its data kept, and a live one whose credential is renewed before it expires (bitbucket-setup.md).
+      const again = o.connections.reconnect(fields);
+      // Only when the conflicting row vanished in between (deleted by a concurrent disconnect).
+      if (again === undefined) throw new ConnectionError(409, 'already_connected');
+      created = again.connection;
+      reconnected = again.previousStatus;
+      // A refresh still running on the replaced tokens must not write them back over the new credentials. The abort
+      // is synchronous; the refresh checks it right before it stores.
+      void o.credentials.invalidate(created.id);
     }
     const stored: Credentials =
       creds.kind === 'token' && validation.expiresAt !== undefined && creds.expiresAt === undefined ? { ...creds, expiresAt: validation.expiresAt } : creds;
     try {
       o.credentials.store(created, stored);
     } catch (err) {
-      // No connection without credentials: undo the insert.
-      o.connections.disconnect(created.id, 'delete_data');
+      // No connection without credentials: undo the insert, or put a re-authorized connection back (its synced data
+      // is never deleted here). Its old credential rows are gone, so a live one now needs re-authorization.
+      if (reconnected === undefined) o.connections.disconnect(created.id, 'delete_data');
+      else o.connections.setStatus(created.id, reconnected === 'disabled' ? 'disabled' : 'needs_reauth');
       throw err;
     }
     o.logger.info(
-      { event: 'connection.created', connectionId: created.id, provider: created.provider, authMethodId: created.authMethodId },
-      'provider connection created',
+      {
+        event: reconnected === undefined ? 'connection.created' : 'connection.reconnected',
+        connectionId: created.id,
+        provider: created.provider,
+        authMethodId: created.authMethodId,
+      },
+      reconnected === undefined ? 'provider connection created' : 'provider connection re-authorized',
     );
     try {
       o.engine.requestSync(created.id, 'initial');
@@ -371,6 +392,29 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       o.logger.warn({ event: 'connection.initial_sync_failed', connectionId: created.id, err }, 'could not queue the initial sync');
     }
     return view(created);
+  }
+
+  /**
+   * The credentials to revoke with. A stored access token that has expired (an App token lasts hours, the daily sync
+   * refreshes it once) cannot identify the grant, so it is refreshed first when a live refresh token allows it. The
+   * fresh tokens are not stored: disconnect deletes the credentials right after. A failed refresh falls back to the
+   * stored tokens (revocation is best effort).
+   */
+  async function liveForRevoke(conn: ConnectionRecord, auth: AuthStrategy, creds: Credentials, signal: AbortSignal): Promise<Credentials> {
+    if (creds.kind !== 'oauth' || auth.refresh === undefined) return creds;
+    const { tokens } = creds;
+    const now = o.clock.now().getTime();
+    if (tokens.expiresAt === undefined || Date.parse(tokens.expiresAt) > now + REFRESH_SKEW_MS) return creds;
+    if (tokens.refreshToken === undefined) return creds;
+    if (tokens.refreshTokenExpiresAt !== undefined && Date.parse(tokens.refreshTokenExpiresAt) <= now) return creds;
+    try {
+      const fresh = await auth.refresh(tokens, signal);
+      return { ...creds, tokens: { ...fresh, ...(fresh.refreshToken === undefined ? { refreshToken: tokens.refreshToken } : {}) } };
+    } catch (err) {
+      if (signal.aborted) throw err;
+      o.logger.warn({ event: 'connection.revoke_refresh_failed', connectionId: conn.id, err }, 'could not refresh the access token before revoking it');
+      return creds;
+    }
   }
 
   function oauthMethod(provider: string, authMethodId: string | undefined, flow: 'web' | 'device') {
@@ -580,10 +624,11 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
           o.logger.warn({ event: 'connection.revoke_unreadable', connectionId: conn.id, err }, 'stored credentials could not be decrypted');
           revoke = 'failed';
         }
+        if (creds === undefined && revoke !== 'failed') revoke = 'no_credentials';
         if (creds !== undefined) {
           try {
             const auth = await o.factory.authFor(conn, signal);
-            revoke = auth.revoke === undefined ? 'not_supported' : await auth.revoke(creds, signal);
+            revoke = auth.revoke === undefined ? 'not_supported' : await auth.revoke(await liveForRevoke(conn, auth, creds, signal), signal);
           } catch (err) {
             // Revocation is best effort; the local credentials are deleted regardless.
             o.logger.warn({ event: 'connection.revoke_failed', connectionId: conn.id, err }, 'credential revocation failed');

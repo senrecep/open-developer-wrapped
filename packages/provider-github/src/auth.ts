@@ -10,6 +10,7 @@ import { deviceCode, oauthError, oauthToken, parseJson, parseOrThrow, restUser }
 import {
   ProviderFailure,
   makeSecret,
+  tokenRequestRefused,
   type AuthStrategy,
   type AuthValidation,
   type BucketKey,
@@ -269,9 +270,9 @@ export class GithubAuth implements AuthStrategy {
     );
     const code = this.oauthErrorCode(body);
     if (code !== null) {
-      if (code === 'bad_refresh_token' || code === 'invalid_grant' || code === 'unauthorized_client') {
-        throw new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
-      }
+      // bad_refresh_token / invalid_grant: the refresh grant is dead (grantRevoked). unauthorized_client may be this
+      // server's App configuration, so the stored tokens must survive it.
+      if (code === 'bad_refresh_token' || code === 'invalid_grant' || code === 'unauthorized_client') throw tokenRequestRefused(code);
       throw new ProviderFailure({ kind: 'Forbidden', cause: 'unknown', detail: safeCode(code) });
     }
     return this.toTokenSet(body, 'refresh_token');
@@ -303,8 +304,9 @@ export class GithubAuth implements AuthStrategy {
       if (signal.aborted) throw e;
       return 'failed';
     }
-    // 204: revoked. 404: the grant is already gone.
-    return res.status === 204 || res.status === 404 ? 'revoked' : 'failed';
+    // 204: revoked. Anything else, 404 included (GitHub could not resolve the token, for example an expired one), is
+    // not proof that the grant is gone: the admin is told to check and revoke it manually.
+    return res.status === 204 ? 'revoked' : 'failed';
   }
 
   // ---------- validation ----------

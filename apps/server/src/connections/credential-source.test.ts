@@ -139,8 +139,27 @@ describe('credential source', () => {
     expect(c.hub.counts.refresh).toBe(1);
     expect(c.h.connections.get(c.id)?.status).toBe('needs_reauth');
     expect(c.h.logs.join('\n')).toContain('credential.needs_reauth');
-    // The stored credentials are left as they were (a reconnect replaces them).
+    // The dead tokens are deleted, not carried into backups (§12.7 "Refresh revoked").
+    expect(c.h.handle.db.select().from(providerCredential).all()).toHaveLength(0);
+  });
+
+  it('keeps the stored tokens when the refresh is refused for a client error, so fixing the config recovers (SC-3)', async () => {
+    const c = await setup();
+    const before = stored(c);
+    // A rotated client secret (invalid_client) or an App misconfiguration (unauthorized_client) is not a dead grant.
+    c.hub.refreshFails = true;
+    c.hub.refreshErrorCode = 'invalid_client';
+    c.h.clock.advance(ACCESS_TTL_MS);
+    const handle = await c.h.credentials.forConnection(c.id, signal());
+    expect(await authFailure(handle.get(signal()))).toBe('AuthExpired');
+    expect(c.h.connections.get(c.id)?.status).toBe('needs_reauth');
     expect(c.h.handle.db.select().from(providerCredential).all()).toHaveLength(2);
+    expect(refreshTokenOf(stored(c))).toBe(refreshTokenOf(before));
+    // The operator fixes the configuration: the next refresh succeeds with the kept refresh token.
+    c.hub.refreshFails = false;
+    const fresh = await handle.refresh(signal());
+    expect(accessTokenOf(fresh)).not.toBe(accessTokenOf(before));
+    expect(c.hub.counts.refresh).toBe(2);
   });
 
   it('marks needs_reauth without a request when the refresh token itself has expired', async () => {
@@ -150,6 +169,7 @@ describe('credential source', () => {
     expect(await authFailure(handle.get(signal()))).toBe('AuthExpired');
     expect(c.hub.counts.refresh).toBe(0);
     expect(c.h.connections.get(c.id)?.status).toBe('needs_reauth');
+    expect(c.h.handle.db.select().from(providerCredential).all()).toHaveLength(0);
   });
 
   it('marks needs_reauth when no credentials are stored, and refuses refresh of a token credential', async () => {
@@ -157,6 +177,8 @@ describe('credential source', () => {
     const handle = await c.h.credentials.forConnection(c.id, signal());
     expect(await authFailure(handle.refresh(signal()))).toBe('AuthExpired');
     expect(c.h.connections.get(c.id)?.status).toBe('needs_reauth');
+    // Not a revoked refresh (§12.7 "401"): the token credential stays stored.
+    expect(c.h.handle.db.select().from(providerCredential).all().length).toBeGreaterThan(0);
 
     const d = await setup();
     d.h.handle.db.delete(providerCredential).run();

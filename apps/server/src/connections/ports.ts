@@ -20,6 +20,12 @@ export class DuplicateConnection extends Error {
 export interface ConnectionStore {
   /** Throws {@link DuplicateConnection} on the natural key. */
   create(c: NewConnection): ConnectionRecord;
+  /**
+   * Re-authorizes the connection with `c`'s natural key, whatever its status (a live one is renewing its credential):
+   * deletes its credentials, stores the new login and scopes and sets it active, keeping its synced data. Undefined
+   * when no connection has the key; otherwise the updated connection and the status it had.
+   */
+  reconnect(c: NewConnection): { connection: ConnectionRecord; previousStatus: ConnectionStatus } | undefined;
   get(id: ConnectionId): ConnectionRecord | undefined;
   list(): ConnectionRecord[];
   setStatus(id: ConnectionId, status: ConnectionStatus): void;
@@ -45,6 +51,8 @@ export interface CredentialRowStore {
   listForConnection(id: ConnectionId): EncryptedCredential[];
   /** Writes every row in one transaction. */
   upsertAll(rows: readonly EncryptedCredential[]): void;
+  /** Deletes every row of the connection. */
+  deleteForConnection(id: ConnectionId): void;
 }
 
 export type AliasView = ReturnType<(typeof aliasesRepo)['list']>[number];

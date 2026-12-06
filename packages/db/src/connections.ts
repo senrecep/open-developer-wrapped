@@ -267,6 +267,51 @@ export const connectionsRepo = {
     });
   },
 
+  /**
+   * Re-authorizes the connection with `c`'s natural key in place, whatever its status: one that can no longer sync on
+   * its own credentials (`needs_reauth`, or `disabled` by a keep-data disconnect), and a live one whose credential is
+   * being replaced by a new one for the same account (a Bitbucket API token or a GitHub fine-grained token renewed
+   * before it expires). Deletes its credential rows, stores the new login, scopes and auth method and sets it
+   * `active`, keeping every synced row (§12.3 "user re-authorizes", K8). Returns the updated row with the status it
+   * had, or undefined when no connection has the key. The caller stores the new credentials next.
+   */
+  reconnect(db: OdwDatabase, c: NewConnection): { connection: ConnectionRow; previousStatus: ConnectionStatus } | undefined {
+    return db.transaction((tx) => {
+      const existing = tx
+        .select()
+        .from(providerConnection)
+        .where(
+          and(
+            eq(providerConnection.provider, c.provider),
+            eq(providerConnection.instanceBaseUrl, c.instanceBaseUrl),
+            eq(providerConnection.externalAccountId, c.externalAccountId),
+            eq(providerConnection.credentialScopeKey, c.credentialScopeKey),
+          ),
+        )
+        .get();
+      if (!existing) return undefined;
+      const now = new Date().toISOString();
+      tx.delete(providerCredential).where(eq(providerCredential.connectionId, existing.id)).run();
+      tx.update(providerConnection)
+        .set({
+          status: 'active',
+          authKind: c.authMethodId,
+          authMethodId: c.authMethodId,
+          login: c.login,
+          displayName: c.login,
+          scopesJson: JSON.stringify(c.scopes),
+          writeCapable: c.writeCapable,
+          updatedAt: now,
+        })
+        .where(eq(providerConnection.id, existing.id))
+        .run();
+      tx.update(providerAccount).set({ username: c.login, updatedAt: now }).where(eq(providerAccount.id, existing.providerAccountId)).run();
+      const row = tx.select().from(providerConnection).where(eq(providerConnection.id, existing.id)).get();
+      if (!row) throw new Error('connection update did not persist');
+      return { connection: toConnectionRow(row), previousStatus: toConnectionRow(existing).status };
+    });
+  },
+
   get(db: DbExecutor, id: ConnectionId): ConnectionRow | undefined {
     const row = db.select().from(providerConnection).where(eq(providerConnection.id, id)).get();
     return row ? toConnectionRow(row) : undefined;

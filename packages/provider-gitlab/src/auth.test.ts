@@ -162,9 +162,9 @@ describe('OAuth authorization code + PKCE', () => {
       useExchanges([post(TOKEN_URL, form({ grant_type: 'authorization_code', code: 'c', redirect_uri: REDIRECT, code_verifier: 'v', client_id: SYNTHETIC.clientId, client_secret: SYNTHETIC.clientSecret }), json({ error: 'invalid_grant' }, headers, status))]);
     const run = (): Promise<unknown> => adapter.auth.completeAuthorization!({ code: 'c', redirectUri: REDIRECT, codeVerifier: 'v' });
     exchange(400);
-    expect(await failure(run())).toEqual({ kind: 'AuthExpired', refreshable: false });
+    expect(await failure(run())).toEqual({ kind: 'AuthExpired', refreshable: false, grantRevoked: true });
     exchange(401);
-    expect(await failure(run())).toEqual({ kind: 'AuthExpired', refreshable: false });
+    expect(await failure(run())).toEqual({ kind: 'AuthExpired', refreshable: false, grantRevoked: true });
     exchange(503);
     expect(await failure(run())).toEqual({ kind: 'Transient', status: 503, retryable: true });
     exchange(429, { 'retry-after': '5' });
@@ -184,6 +184,18 @@ describe('OAuth authorization code + PKCE', () => {
     expect(kept.refreshToken?.reveal()).toBe(SYNTHETIC.refresh);
     expect(kept.scopes).toEqual(['read_api', 'read_user']);
     expectNoSecrets(deps);
+  });
+
+  it('flags only invalid_grant on refresh as a revoked grant; client errors keep the stored tokens (SC-3)', async () => {
+    const { adapter } = setup();
+    const body = form({ grant_type: 'refresh_token', refresh_token: SYNTHETIC.refresh, client_id: SYNTHETIC.clientId, client_secret: SYNTHETIC.clientSecret });
+    const refreshWith = async (answer: Parameters<typeof post>[2]): Promise<unknown> => {
+      useExchanges([post(TOKEN_URL, body, answer)]);
+      return failure(adapter.auth.refresh!(oauthTokens(), signal()));
+    };
+    expect(await refreshWith(json({ error: 'invalid_grant' }, {}, 400))).toEqual({ kind: 'AuthExpired', refreshable: false, grantRevoked: true });
+    expect(await refreshWith(json({ error: 'invalid_client' }, {}, 401))).toEqual({ kind: 'AuthExpired', refreshable: false });
+    expect(await refreshWith(json({ message: '403 Forbidden' }, {}, 403))).toEqual({ kind: 'AuthExpired', refreshable: false });
   });
 
   it('cannot refresh without a refresh token', async () => {

@@ -140,8 +140,10 @@ export interface FakeHub {
   readonly webCodes: Set<string>;
   /** Form of the last web code exchange. */
   lastExchange: URLSearchParams | undefined;
-  /** Refresh answers bad_refresh_token while true. */
+  /** Refresh answers `refreshErrorCode` while true. */
   refreshFails: boolean;
+  /** OAuth error code of a failing refresh. Default bad_refresh_token (a dead grant); invalid_client is a config error. */
+  refreshErrorCode: string;
   /** Status of the grant revocation endpoint. */
   revokeStatus: number;
   /** Every access and refresh token issued so far. */
@@ -169,6 +171,7 @@ export function createFakeHub(): FakeHub {
     webCodes: new Set(),
     lastExchange: undefined,
     refreshFails: false,
+    refreshErrorCode: 'bad_refresh_token',
     revokeStatus: 204,
     issued: [],
     validRefresh: new Set(),
@@ -236,7 +239,8 @@ export function createFakeHub(): FakeHub {
       if (grantType === 'refresh_token') {
         hub.counts.refresh++;
         const rt = form.get('refresh_token') ?? '';
-        if (hub.refreshFails || !hub.validRefresh.has(rt)) return oauthError('bad_refresh_token');
+        if (hub.refreshFails) return oauthError(hub.refreshErrorCode);
+        if (!hub.validRefresh.has(rt)) return oauthError('bad_refresh_token');
         hub.validRefresh.delete(rt);
         return tokenResponse();
       }

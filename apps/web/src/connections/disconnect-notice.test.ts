@@ -47,9 +47,17 @@ describe("disconnectNotice", () => {
     expect(n.link?.href).toBe(`${SELF_MANAGED_URL}${P.tokensPath}`);
   });
 
+  it("no_credentials: says nothing was stored to revoke, never that the provider cannot revoke (SC-3)", () => {
+    const n = notice(result("no_credentials"));
+    expect(n.tone).toBe("info");
+    expect(n.text).toContain(`This server held no credential for this connection any more, so it had nothing to revoke at ${P.name}.`);
+    expect(n.text).not.toContain("does not let this server revoke");
+    expect(n.link?.href).toBe(`${SELF_MANAGED_URL}${P.tokensPath}`);
+  });
+
   it("every non-revoked result, including one this client does not know yet, says the credential may still work", () => {
     const unknown = "some_future_result" as DisconnectRevoke;
-    for (const revoke of ["not_supported", "failed", "skipped_instance_changed", unknown] as DisconnectRevoke[]) {
+    for (const revoke of ["not_supported", "failed", "skipped_instance_changed", "no_credentials", unknown] as DisconnectRevoke[]) {
       const n = notice(result(revoke));
       expect(n.text).toMatch(STILL_VALID);
       expect(n.text).not.toContain("was revoked at");

@@ -53,6 +53,8 @@ export {
   dtoSchemas,
   isAbortError,
   isProviderFailure,
+  oauthErrorCodeOf,
+  tokenRequestRefused,
   nextLinkUrl,
   parseCoAuthorTrailers,
   parseDto,
