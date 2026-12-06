@@ -175,13 +175,16 @@ function run(id: string, connectionId: string, outcome: string | null, finishedA
     .run();
 }
 
-function job(id: string, o: { type?: string; payload?: string; state?: string; updatedAt: string; lastErrorJson?: string | null }): void {
+function job(
+  id: string,
+  o: { type?: string; payload?: string; state?: string; updatedAt: string; lastErrorJson?: string | null; runId?: string | null },
+): void {
   handle.db
     .insert(syncJob)
     .values({
       id,
       connectionId: null,
-      runId: null,
+      runId: o.runId ?? null,
       type: o.type ?? REPO_COMMITS_JOB,
       dedupeKey: `k-${id}`,
       state: o.state ?? 'succeeded',
@@ -312,6 +315,38 @@ describe('pruneFinishedSyncJobs and coverage', () => {
     expect(pruneFinishedSyncJobs(handle, new Date('2026-06-01T00:00:00.000Z'))).toBe(1);
     const left = handle.db.select({ id: syncJob.id }).from(syncJob).all().map((r) => r.id);
     expect(left).toEqual(['keep-r1']);
+  });
+
+  it('never prunes a terminal job of a run that is still open or finished after the cutoff', () => {
+    conn('c1', '101');
+    const old = '2026-01-10T00:00:00.000Z';
+    run('open-run', 'c1', null, null);
+    run('late-run', 'c1', 'ok', '2026-06-15T00:00:00.000Z');
+    run('done-run', 'c1', 'partial', '2026-01-20T00:00:00.000Z');
+    for (const state of ['succeeded', 'partial', 'failed']) {
+      job(`open-${state}`, { type: 'repo.pulls', state, updatedAt: old, runId: 'open-run' });
+      job(`late-${state}`, { type: 'repo.pulls', state, updatedAt: old, runId: 'late-run' });
+      job(`done-${state}`, { type: 'repo.pulls', state, updatedAt: old, runId: 'done-run' });
+    }
+    job('open-queued', { type: 'repo.pulls', state: 'queued', updatedAt: old, runId: 'open-run' });
+    // The coverage rule still holds for a job of a finished run: the newest repo.commits job of r1 stays.
+    job('done-commits-r1', { payload: JSON.stringify({ repositoryId: 'r1' }), state: 'failed', updatedAt: old, runId: 'done-run' });
+    job('no-run', { type: 'repo.pulls', state: 'succeeded', updatedAt: old });
+
+    expect(pruneFinishedSyncJobs(handle, new Date('2026-06-01T00:00:00.000Z'))).toBe(4);
+    const left = handle.db.select({ id: syncJob.id }).from(syncJob).all().map((r) => r.id).sort();
+    expect(left).toEqual(
+      [
+        'done-commits-r1',
+        'late-failed',
+        'late-partial',
+        'late-succeeded',
+        'open-failed',
+        'open-partial',
+        'open-queued',
+        'open-succeeded',
+      ].sort(),
+    );
   });
 });
 

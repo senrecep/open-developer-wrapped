@@ -86,7 +86,8 @@ export function enqueueJob(db: DbExecutor, input: EnqueueJobInput): EnqueueJobRe
 
 /**
  * Deletes jobs in a terminal state whose `finished_at` (or, when unset, `updated_at`) is before `olderThan`
- * (maintenance job). Non-terminal jobs are never removed. The newest `repo.commits` job of each repository (the
+ * (maintenance job). Non-terminal jobs are never removed, and neither is any job of a run that is still open or that
+ * finished at or after `olderThan`: only jobs without a run, or of a run finished before the cutoff, go. The newest `repo.commits` job of each repository (the
  * order of `readModel.latestCommitJobs`: `updated_at`, then `id`, descending) is kept whatever its age: coverage reads
  * its state, and deleting a failed one would show a walk that never completed as synced. Returns the number of deleted
  * rows.
@@ -98,6 +99,13 @@ export function pruneFinishedSyncJobs(handle: Pick<DatabaseHandle, 'sqlite'>, ol
       `DELETE FROM sync_job
         WHERE state IN (${placeholders})
           AND coalesce(finished_at, updated_at) < ?
+          AND (
+            run_id IS NULL
+            OR EXISTS (
+              SELECT 1 FROM sync_run
+               WHERE sync_run.id = sync_job.run_id AND sync_run.finished_at IS NOT NULL AND sync_run.finished_at < ?
+            )
+          )
           AND id NOT IN (
             SELECT id FROM (
               SELECT id, row_number() OVER (
@@ -108,5 +116,5 @@ export function pruneFinishedSyncJobs(handle: Pick<DatabaseHandle, 'sqlite'>, ol
             ) WHERE rn = 1
           )`,
     )
-    .run(...TERMINAL_JOB_STATES, olderThan.toISOString(), REPO_COMMITS_JOB).changes;
+    .run(...TERMINAL_JOB_STATES, olderThan.toISOString(), olderThan.toISOString(), REPO_COMMITS_JOB).changes;
 }
