@@ -1,0 +1,108 @@
+# Sharing a Wrapped
+
+A Wrapped can be turned into a share card: a single image that summarises the period without exposing private
+details. Sharing happens entirely on your instance and in your browser. ODW has no public links, no share service and
+no third-party renderer; you download a file and decide yourself where it goes.
+
+The design decisions behind this page are recorded in the
+[P6 amendments](RESEARCH_AND_ARCHITECTURE_REPORT.md#p6-amendments-2026-12-06) (P6-A2 to P6-A11) and in report §11.5.
+
+## Opening the composer
+
+Open a Wrapped and choose **Share**. The composer lives at `/wrapped/:id/share`, needs the admin session like every
+other page, and shows:
+
+- a live preview of the card;
+- the redaction options (below), all starting at the private defaults;
+- a "What's in this image" list that states, line by line, what the current card shows and what it hides;
+- the download buttons.
+
+Options are not stored (P6-A7). Every time you open the composer it starts again from the defaults, so a choice made
+for one card never carries over silently to the next.
+
+Only a Wrapped can be shared, not the dashboard or a monthly report (P6-A8).
+
+## Card sizes
+
+| Size | Pixels | Typical use |
+|---|---|---|
+| Story | 1080 × 1920 | Phone stories, vertical posts |
+| Landscape | 1200 × 630 | Link previews, social posts |
+| Square | 1080 × 1080 | Feeds that crop to a square |
+
+## What the card can contain
+
+The card is built from an allow-list (P6-A3), not by removing fields from the full Wrapped. It can contain only:
+
+- the period (`2025`, `March 2025`, or a custom range such as `1 Jan 2025 – 30 Jun 2025`);
+- your display name, or its initials;
+- up to six figures, in this order, each only when your accounts provide it: commits, active days, longest streak
+  (days), pull requests opened, pull requests merged, reviews given. While coverage has gaps a figure is shown as a
+  lower bound (`1,234+`);
+- up to three top repositories with their commit count and share of commits;
+- up to three top languages with their share;
+- the archetype;
+- the provider split (only when more than one provider contributed);
+- the activity pattern (contribution heatmap and by-hour profile);
+- the fixed title and the footer "Made with Open Developer Wrapped".
+
+It never contains email addresses, commit messages, pull request titles, descriptions, avatars, profile images or
+any other free text from your providers. The "What's in this image" list always ends with
+"Never included: emails, commit messages, pull request titles".
+
+## Redaction defaults and options
+
+| Element | Default | Option |
+|---|---|---|
+| Private repository names | Hidden: shown as `Private repo #n`, where `n` is the repository's rank among your private repositories in the Wrapped | Reveal the names of private repositories you pick by rank (ranks 1 to 50) |
+| Owners (organisations) of private repositories | Hidden | Show them: `Private repo #2 · acme` |
+| Public repository names | Shown | Hide them: `Public repo #n` |
+| Email addresses, commit messages, pull request titles | Never included | None |
+| Counts | Exact (`1,234`) | Round to a bucket: `under 10`, `250+`, `1k+`, `2.5k+` |
+| Activity pattern | Automatic: hidden when any private repository contributed to the period, shown otherwise | Always hide, or show |
+| Name | Display name | Initials only |
+| Avatar | Never included | None |
+| Provider split | Shown | Hide it |
+
+How the rules are applied:
+
+- **"Private" means "not provably public"** (P6-A4). A repository counts as public only when its provider reported it
+  as public. Anything else, including `internal` repositories and repositories whose visibility is unknown, is
+  treated as private. A repository that was renamed or moved counts as public only when every name it had is public.
+- **Activity "automatic"** (P6-A5) fails closed: if the server cannot tell whether private repositories contributed
+  to the heatmap or hour profile, the pattern is hidden. "Show" is an explicit choice you make in the composer.
+- **A display name that looks like an email address** is never printed; the card falls back to initials (P6-A6).
+- Public names are shown exactly as the provider reports them. A revealed private repository shows only its
+  repository name, without its owner or any group path (`tool`, not `acme/tool`); the full name appears only when
+  "Show organisation" is also on (§11.5: owners hidden for private repositories). Language names that do not match a
+  plain-name pattern are left out.
+- Reveal limit: only private repositories ranked 1 to 50 can be revealed; the card itself shows at most three
+  repositories.
+
+## Downloading
+
+| Output | What you get |
+|---|---|
+| PNG | `odw-wrapped-<period>-<size>.png`, drawn in your browser from the card's SVG (P6-A9). No server-side renderer and no extra dependency |
+| Static HTML | `odw-wrapped-<period>.html`: one self-contained page with the card as inline SVG, no scripts, and its own Content Security Policy `default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'` plus `referrer: no-referrer` (P6-A10). It makes no network requests when opened |
+| Print / PDF | The browser's print dialog with a print stylesheet; choose "Save as PDF" to get a PDF (P6-A11) |
+
+Producing any of these makes **zero external requests**: no fonts, images or scripts are loaded from anywhere but
+your instance, and the card uses system fonts (P5-A7).
+
+## Stale Wrapped
+
+A Wrapped is a snapshot. When newer synced data or a changed setting makes it stale, it cannot be shared: the
+composer refuses with a "snapshot stale" message (P6-A2). Create a fresh Wrapped for the period, then share that one.
+This keeps a card from showing figures that no longer match what the instance holds.
+
+## What sharing does not do
+
+- It does not publish anything. There is no public URL, no link shortener and no upload.
+- It does not contact any third party, including the providers.
+- It does not change the Wrapped or store the options.
+
+What you post after downloading is up to you. Check the "What's in this image" list before you post. Once a file has
+left your machine, ODW cannot recall it.
+
+See also [privacy.md](privacy.md), "Share and export", and [security.md](security.md).

@@ -6,7 +6,7 @@ All configuration is by environment variable. Values are never committed; `.env.
 |---|---|---|
 | `ODW_PUBLIC_URL` | `http://localhost:$PORT` (compose: `http://localhost:3000`) | External origin. Better Auth `baseURL`, trusted origin and CSRF origin check. Use the real `https://` URL behind a proxy (cookies become `Secure`). |
 | `ODW_ALLOWED_HOSTS` | host of `ODW_PUBLIC_URL` | Comma-separated Host header allow-list. |
-| `ODW_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges (IPv4 and IPv6, e.g. `172.18.0.3, ::1`) of reverse proxies allowed to report the client address in `X-Forwarded-For`. Empty means only the TCP peer address counts. An invalid entry stops startup with a `ConfigError` naming the variable and the entry's position. See "Client address and login lockout" below. |
+| `ODW_TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDR ranges (IPv4 and IPv6, e.g. `192.0.2.10, 2001:db8::10`) of reverse proxies allowed to report the client address in `X-Forwarded-For`. Empty means only the TCP peer address counts. An invalid entry stops startup with a `ConfigError` naming the variable and the entry's position. See "Client address and login lockout" below. |
 | `PORT` | `3000` | Listen port. |
 | `ODW_DATA_DIR` | `./data` (container `/data`) | Holds the SQLite file `odw.db` and the one-time `setup-token`. |
 | `ODW_DATABASE_PATH` | `$ODW_DATA_DIR/odw.db` | Override the database path. |
@@ -20,6 +20,10 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `BETTER_AUTH_TELEMETRY` | `0` | Leave at `0`. |
 | `ODW_PROVIDERS` | `github,bitbucket` | Comma-separated provider adapters to load (known ids: `github`, `bitbucket`). An unknown id stops startup; duplicates are ignored, and an empty value means the default. Set `ODW_PROVIDERS=github` to hide Bitbucket. GitLab (P7) is added here when it ships. |
 | `ODW_SYNC_CRON` | `0 3 * * *` | Schedule of the daily sync, in cron syntax and the server's timezone (default 03:00). Each run requests a scheduled sync for every active connection; "Sync now" works at any time. |
+| `ODW_BACKUP_DIR` | unset (scheduled backups off); `/backups` with the `docker/compose.backup.yaml` overlay | Directory for the daily `VACUUM INTO` backups `odw-YYYY-MM-DD.db`. Unset means no scheduled backups; `odw backup now` still works with `--dir`. See "Backups and maintenance" below. |
+| `ODW_BACKUP_RETENTION_DAYS` | `7` | Number of most recent backup dates to keep in `ODW_BACKUP_DIR` (integer, `1` to `365`). Older `odw-*.db` files there are deleted after each scheduled backup. |
+| `ODW_MAINTENANCE_CRON` | `30 3 * * *` | Schedule of the daily maintenance job, in cron syntax and the server's timezone (default 03:30). It writes the backup when `ODW_BACKUP_DIR` is set, prunes finished sync history older than 14 days and checks the database size. |
+| `ODW_DB_SIZE_WARN_MB` | `2048` | Database size in MB above which the maintenance job logs a `db.size_warning` event. `0` disables the check. |
 | `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS` | `0` | `1` allows provider base URLs that resolve to private addresses (RFC 1918, `100.64/10`, `fc00::/7`), for self-managed provider instances on your own network. Loopback, link-local, cloud metadata, multicast and reserved addresses stay blocked either way, and base URLs must be `https://`. |
 | `ODW_GITHUB_CLIENT_ID` | unset | Client ID of **your own** GitHub App (docs/github-setup.md). Enables the "GitHub App" sign-in method with the device flow. Without it only token methods are offered. |
 | `ODW_GITHUB_CLIENT_SECRET` | unset | Client secret of the same App. Also enables the browser (web) flow, whose callback is `/api/connections/oauth/callback`, and provider-side revocation on disconnect. Never written to the database or logged. |
@@ -35,6 +39,43 @@ See also: [auth-setup.md](auth-setup.md) (which credential to use), [github-setu
 the App and creating tokens), [bitbucket-setup.md](bitbucket-setup.md) (Atlassian API token and OAuth consumer),
 [api-limitations.md](api-limitations.md) (what each provider cannot report) and [privacy.md](privacy.md) (what is
 collected).
+
+## Backups and maintenance
+
+One daily job, scheduled by `ODW_MAINTENANCE_CRON` (default `30 3 * * *`, the server's timezone), does three things:
+
+1. **Backup**, only when `ODW_BACKUP_DIR` is set: `VACUUM INTO` a consistent copy named `odw-YYYY-MM-DD.db` (the UTC
+   date of the run), file mode 0600. A second run on the same date replaces that date's file. Then only the newest
+   `ODW_BACKUP_RETENTION_DAYS` dates (default 7) are kept.
+2. **Pruning**: finished sync history older than 14 days is deleted. Collected activity data is not
+   touched.
+3. **Size check**: when the database file is larger than `ODW_DB_SIZE_WARN_MB` (default 2048), a `db.size_warning`
+   event is logged. `0` turns the check off.
+
+| Variable | Default | Valid values |
+|---|---|---|
+| `ODW_BACKUP_DIR` | unset: no scheduled backups | A directory writable by the server (created with mode 0700 if missing). The `docker/compose.backup.yaml` overlay sets `/backups` (volume `odw-backups`) |
+| `ODW_BACKUP_RETENTION_DAYS` | `7` | Integer from `1` to `365` |
+| `ODW_MAINTENANCE_CRON` | `30 3 * * *` | A five-field cron expression |
+| `ODW_DB_SIZE_WARN_MB` | `2048` | Non-negative integer; `0` disables |
+
+A backup holds **plaintext activity metadata** and the **encrypted** provider credentials. It does not hold the
+master key: back up the `odw-secrets` volume separately, or a restored database cannot decrypt its credentials and
+startup fails with `ODW_KEY_MISSING`. Restore, verification and the manual `odw backup now` command are described in
+[backup-restore.md](backup-restore.md).
+
+### Litestream overlay only
+
+These variables are read only by the opt-in `docker/compose.litestream.yaml` overlay, never by the ODW server. Put
+them in the `.env` file next to the compose files (Docker Compose reads it for variable substitution); they are not
+listed in `.env.example`.
+
+- `LITESTREAM_REPLICA_URL`: replica destination, for example `s3://odw-replica.example.com/odw`.
+- `LITESTREAM_ACCESS_KEY_ID`: access key id for the replica storage.
+- `LITESTREAM_SECRET_ACCESS_KEY`: secret key for the replica storage. Never commit it.
+
+Replicas hold **plaintext** private metadata and keep deleted data until their own retention expires. Encrypt the
+target storage. The master key is never replicated. See [backup-restore.md](backup-restore.md), "Litestream".
 
 ## Key handling
 

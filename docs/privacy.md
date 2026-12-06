@@ -26,13 +26,16 @@ At ingest the message is parsed into its length, its conventional-commit type (f
 `Co-authored-by` trailers. With the default setting `not_collected` the text itself is then dropped: the database
 keeps those derived columns and marks the message `not_collected`. Storing full messages is an opt-in (`store`).
 
-Switching from `store` back to `not_collected` clears the stored text in existing rows and runs the secure-delete
-steps below.
+In 1.0 these collection settings keep their defaults: there is no screen, API or CLI command to change them, so
+commit messages are never stored (P6-A33 in the architecture report). When a way to switch them is added, switching
+from `store` back to `not_collected` is meant to clear the stored text in existing rows and run the secure-delete
+steps below; that downgrade is not implemented in 1.0.
 
 ### Pull request titles and repository descriptions
 
-Both default to `store`, so dashboard lists can show them locally. They can be switched to `not_collected`. They are
-never part of a share: shares are built from an allow-list of aggregates and names you explicitly reveal.
+Both default to `store`, so dashboard lists can show them locally. In 1.0 the setting cannot be changed (P6-A33):
+both are always stored. They are never part of a share: share cards are built from an allow-list of aggregates and
+names you explicitly reveal (see "Share and export").
 
 ### Bitbucket line stats: off by default
 
@@ -127,7 +130,7 @@ no commit messages or other text beyond what your settings already keep (see "Pu
 descriptions" above). The labels it does contain come from data the instance already stores: repository names,
 including **private repository names**, the heading and initials on the welcome screen, and the label of your
 biggest pull request. Private names appear because a Wrapped is visible to the admin only and is not a share; share
-cards, which redact private names by default, come in a later release.
+cards redact private names by default (see "Share and export").
 
 The monthly report (`GET /api/reports/monthly/:yyyy-mm`) is computed live on each request and is **not stored**.
 
@@ -154,6 +157,77 @@ no `@font-face`), show an initials avatar instead of a provider avatar image, dr
 initials, and contain no analytics or third-party scripts. Animations are CSS only and respect
 `prefers-reduced-motion`; the Content Security Policy keeps `style-src 'self'`. On the server, building or opening a
 Wrapped reads the database only and makes no provider request.
+
+## Share and export
+
+A share card is the only way to take a Wrapped off the instance in a form meant for other people. Its rules are in
+[sharing.md](sharing.md); in short:
+
+- The card is built from an allow-list of figures, shares, dates and names, not by trimming the full Wrapped.
+- Private repositories appear as `Private repo #n` unless you reveal a name; their owners are hidden unless you show
+  them. Email addresses, commit messages, pull request titles and avatars are never included.
+- The activity pattern is hidden automatically when any private repository contributed to it.
+- The card is produced in your browser (PNG, a static HTML page with no scripts, or Print / PDF). There are no public
+  links, the server stores nothing about the card, and producing it makes no external request.
+- A stale Wrapped cannot be shared.
+
+Once you have downloaded a card, where it goes is up to you.
+
+## Export my data
+
+**Data settings → Export my data** (`/settings/data`) downloads one JSON file, `odw-export-YYYY-MM-DD.json`, with every row of the
+instance's data tables: settings, identities and aliases, provider accounts and connections, repositories, commits,
+pull requests, reviews, languages, contribution days, sync history and coverage, rate-limit state and Wrapped
+snapshots. It never contains provider credentials (encrypted or not), password hashes, passkeys, sessions, OAuth
+tokens or any other authentication data.
+
+The export is plaintext and holds everything the database holds about your activity, including private repository
+names and, if stored, pull request titles. Treat the file like a backup.
+
+The action is available to the admin only and asks for your password again. A wrong password counts toward the same
+lockout as the sign-in page (five failures in 15 minutes).
+
+## Delete everything
+
+**Data settings → Delete everything** (`/settings/data`) removes all data from the instance in one step. It asks for your password
+again (with the same lockout as the sign-in page) and for the confirmation phrase `DELETE EVERYTHING`, and it refuses
+while a sync, a backup or an export download is running (an open export would keep the old pages in the database file).
+
+It then:
+
+1. empties every table (activity, repositories, connections and their encrypted credentials, settings, Wrapped
+   snapshots, the admin account, passkeys and sessions); the schema and its migration history stay;
+2. runs a write-ahead-log checkpoint, `VACUUM` and another checkpoint, so with `secure_delete` the deleted content is
+   overwritten in the database file and does not remain in the `-wal` file. If another process still holds the
+   database open with a read in progress, the last checkpoint cannot finish: the app then does **not** report success.
+   It says the erase is unfinished and asks you to restart the server, which completes the checkpoint;
+3. signs you out;
+4. writes a new one-time setup token, so the instance starts again at first-run setup.
+
+What it does **not** delete:
+
+- **The master key file.** It stays, so a later restore of an older backup can still decrypt that backup's
+  credentials. Delete the `odw-secrets` volume yourself if you want the key gone as well.
+- **Backups and replicas.** Files in `ODW_BACKUP_DIR`, copies you made elsewhere, and Litestream replicas keep the
+  data until you delete them; after the deletion the app tells you when backups still exist in `ODW_BACKUP_DIR`. How to remove
+  them: [backup-restore.md](backup-restore.md), "After Delete everything".
+- **Grants at the providers.** Tokens you created at GitHub or Atlassian stay valid until you revoke them there.
+
+## Backups
+
+Backups are off until the operator sets `ODW_BACKUP_DIR` (the backup overlay sets `/backups`). When on, the daily
+maintenance job writes a full copy of the database, `odw-YYYY-MM-DD.db` with file mode 0600, and keeps the newest
+`ODW_BACKUP_RETENTION_DAYS` copies (default 7).
+
+A backup contains the same data as the database: plaintext activity metadata (private repository names included),
+encrypted provider credentials, the admin account and sessions. It never contains the master key, which must be
+backed up separately. Deleting data in the app, including "Delete everything", does not change backups that already
+exist; a deleted item disappears from backups only when the last backup made before the deletion is rotated out or
+removed.
+
+The optional Litestream overlay replicates the database continuously to object storage you choose. Replicas are
+plaintext and keep deleted data until their own retention expires; encrypt the target storage. Details:
+[backup-restore.md](backup-restore.md).
 
 ## Logs
 

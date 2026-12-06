@@ -1,0 +1,171 @@
+# Security
+
+This page describes what Open Developer Wrapped (ODW) protects, what it does not protect, and how each control of the
+architecture report's security model (§11) is enforced in 1.0. To report a vulnerability, see
+[SECURITY.md](../SECURITY.md).
+
+## Threat statement
+
+ODW is a single-user, self-hosted application. Its assets, most valuable first:
+
+1. **Provider tokens.** They give read access to private code. A classic GitHub token or a Bitbucket credential can
+   also write or comment.
+2. **Private repository metadata**: repository names, pull request titles (stored by default), commit messages (only
+   if you opt in) and email addresses.
+3. **The admin session.**
+4. **Exported share files** (PNG, static HTML page, PDF).
+
+Provider tokens are encrypted at rest (AES-256-GCM) with a master key kept in a separate file on a separate volume.
+This protects tokens when **only the database file or only a backup** leaks. It does **not** protect against
+compromise of the host or the container: there the key file is readable and every token can be decrypted. Activity
+metadata (repository names, dates, counts, titles you chose to store) is **plaintext** in the database, in backups and
+in Litestream replicas. Protect the host, the volumes and every backup location accordingly.
+
+Out of scope by design:
+
+- Anyone who can write the data volume owns the instance (a modified database or backup can inject data).
+- A malicious operator of the same instance.
+- Multi-user isolation: there is exactly one admin, and sign-up is disabled.
+
+## Reading the checklist
+
+Each row below is one control from the architecture report, §11.1 (STRIDE), §11.2 (retention), §11.3 (key
+management), §11.4 (sensitive-field toggles), §11.5 (share redaction), §11.6 (deletion and backups) and §11.7
+(hardening). **Status** is one of:
+
+- **Done**: the Evidence column names the code or test that enforces it.
+- **Deferred (P6-Ann)**: not in 1.0. The amendment with that id, in the architecture report's
+  [P6 amendments](RESEARCH_AND_ARCHITECTURE_REPORT.md#p6-amendments-2026-12-06), says why and what applies instead.
+
+Where 1.0 differs from the report's original wording, the row names the amendment (P1-Ann to P6-Ann) that records the
+change. Entries P6-A30 to P6-A33 are controls that the P6 survey found unimplemented; their deferral is proposed and
+waits for the owner's confirmation.
+
+## §11.1 Threats (STRIDE)
+
+| Control | Status | Evidence |
+|---|---|---|
+| S: authentication is always on (no "auth off" mode); Better Auth with password or passkey; sign-up disabled | Done | `apps/server/src/auth.ts` (`disableSignUp`), `apps/server/src/admin.ts`, `apps/web/e2e/02-auth.spec.ts` |
+| S: the port is published on `127.0.0.1` only; public exposure goes through a TLS reverse proxy | Done (P1-A10) | `docker/compose.yaml`, `scripts/check-image.sh`, [reverse-proxy.md](reverse-proxy.md) |
+| S: the `Host` header is checked on every request against `ODW_PUBLIC_URL` / `ODW_ALLOWED_HOSTS` (DNS rebinding); `/healthz` is exempt and returns only `{status}` | Done (P1-A2) | `apps/server/src/http/security.ts` (`hostGuard`), `apps/server/src/app.test.ts` |
+| S: OAuth `state` is random, single-use, expires after 10 minutes and is bound to the signed-in admin; PKCE S256 where the provider supports it; exact redirect URI | Done (P4-A9: Bitbucket has no PKCE) | `apps/server/src/connections/service.ts` (`WEB_FLOW_TTL_MS`), `apps/server/src/connections/connections.test.ts`, `packages/provider-github/src/auth.ts`, `packages/provider-bitbucket/src/auth.ts` |
+| T: a ciphertext copied to another row fails to decrypt (AAD binding) | Done | `apps/server/src/secrets/aead.ts`, `apps/server/src/secrets/secrets.test.ts` |
+| T: a backup is checked before it replaces the live database (integrity, schema, key ids) | Done (P6-A17) | `apps/server/src/cli/lifecycle.ts`, `packages/db/src/backup.ts`, `packages/db/src/lifecycle.test.ts`, `scripts/restore-drill.sh` |
+| T: every provider response is validated with zod before use | Done | `packages/provider-github/src/schemas.ts`, `packages/provider-bitbucket/src/schemas.ts` |
+| T: the HTTP client pins hosts, follows no redirects by itself and checks base URLs (no private, loopback or metadata addresses unless allowed) | Done | `packages/provider-sdk/src/http/guard.ts`, `packages/provider-sdk/src/http/guard.test.ts`, `packages/provider-sdk/src/http/fetch-client.ts`, `packages/provider-sdk/src/http/base-url.ts`, `packages/provider-sdk/src/http/base-url.test.ts` |
+| T: response size caps on provider responses | Deferred (P6-A30) | Requests have a timeout; bodies have no byte cap (`packages/provider-sdk/src/http/fetch-client.ts`) |
+| T: provider strings are never rendered as HTML | Done | The web app renders text through React only (no `dangerouslySetInnerHTML` in `apps/web/src`); the CSP allows scripts from the instance only (`apps/server/src/http/security.ts`) |
+| R: route allow-list: each provider manifest lists every allowed `{category, method, pathPattern, query}`; anything else is refused before it leaves the server | Done | `packages/provider-sdk/src/http/guard.ts`, `packages/provider-sdk/src/http/guard.test.ts`, `packages/provider-github/src/manifest.ts`, `packages/provider-bitbucket/src/manifest.ts` |
+| R: route categories: sync uses only `read` and `graphql_read`; the connections module uses `token` and `revoke` | Done | `packages/provider-sdk/src/http/guard.ts`, `packages/provider-sdk/src/contract.ts`, `apps/server/src/connections/service.ts` |
+| R: outbound audit log: an info-level `provider.request` event with method, host, route pattern, category, status and duration; never tokens, query values or path values | Done (P6-A20) | Optional `audit` hook of the provider-sdk HTTP client (`packages/provider-sdk/src/http/guard.ts`), wired by the server (`apps/server/src/bootstrap.ts`, `apps/server/src/connections/deps-factory.ts`) |
+| R: revocation on disconnect where the provider documents it; otherwise the UI links to manual revocation; the local credential is deleted even if revocation fails | Done (OQ-SEC1: Bitbucket has no revoke endpoint) | `apps/server/src/connections/service.ts`, `apps/server/src/connections/connections.test.ts`, `apps/web/src/connections/DisconnectDialog.tsx` |
+| I: tokens never reach logs, errors or API responses (typed serializers; pino `redact` as a backstop) | Done | `apps/server/src/logger.ts`, `apps/server/src/logger.test.ts`, `apps/server/src/connections/leak.test.ts` |
+| I: no telemetry | Done | `apps/server/src/auth.ts` (Better Auth telemetry forced off), `scripts/check-no-fetch.mjs` |
+| I: share output never leaks a private repository name, email, commit message or PR title (`ShareViewModel` built by allow-list) | Done (P6-A3) | `packages/reports/src/share/types.ts`, `apps/server/src/read-model/share.ts`, `apps/server/src/read-e2e/share-allow-list.test.ts` |
+| I: a database-only or backup-only leak does not expose tokens: the key lives in a separate file on a separate volume | Done | `docker/compose.yaml` (`odw-secrets` volume), `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/secrets.test.ts` |
+| I: plaintext metadata in the database, backups and replicas is documented | Done | [privacy.md](privacy.md), [backup-restore.md](backup-restore.md) |
+| I: no source code is fetched: no contents, blob, tree, archive or diff routes; GraphQL accepts only registered persisted queries, and a test asserts that none selects file contents | Done | `packages/provider-github/src/manifest.ts`, `packages/provider-github/src/graphql.ts`, `packages/provider-github/src/manifest.test.ts`, `packages/provider-bitbucket/src/manifest.ts` |
+| D: provider lists are read in streamed pages | Done | `packages/provider-sdk/src/pagination.ts` |
+| D: per-sync caps with a UI warning; large-repository filtered mode (§12.4) | Deferred (P6-A31) | Walks are bounded by governor pacing and the `walk_not_converging` limits (P5-A25) |
+| D: database size alert (`db.size_warning` when the file exceeds `ODW_DB_SIZE_WARN_MB`) | Done (P6-A16) | `apps/server/src/config.ts`, daily maintenance job (`apps/server/src/jobs/maintenance.ts`) |
+| D: CPU-heavy analytics in `worker_threads` | Deferred (P6-A21) | Analytics run at read time for a single admin; no measured need |
+| D: rate governor with backoff and at most 4 concurrent requests per bucket | Done | `packages/provider-sdk/src/governor.ts`, `packages/provider-sdk/src/governor.test.ts`, `packages/provider-github/src/manifest.ts`, `packages/provider-bitbucket/src/manifest.ts` |
+| E: strict Content Security Policy | Done (P5-A8: `style-src 'self'`) | `apps/server/src/http/security.ts`, `apps/server/src/http/security.test.ts`, `apps/server/src/app.test.ts` |
+| E: the API never returns tokens | Done | `apps/server/src/connections/leak.test.ts` |
+| E: re-authentication (password re-entry) for "Export my data" and "Delete everything"; failures count toward the login lockout | Done (P6-A13) | `apps/server/src/http/reauth.ts`, `apps/server/src/http/reauth.test.ts`, `apps/server/src/http/routes/account.ts`, `apps/server/src/http/routes/account.test.ts` |
+| E: re-authentication for "rotate keys" | Done (P6-A13: no HTTP route exists) | Key rotation is file-based on the host (`apps/server/src/secrets/key-bootstrap.ts`); nothing in the web app or API can rotate keys |
+| E: supply chain: pinned lockfile, `pnpm audit` in CI, no runtime plugin loading, no Octokit | Done (P1-A12: audit blocks on high and critical) | `pnpm-lock.yaml`, `.github/workflows/ci.yml` (`pnpm audit --prod --audit-level high`); no Octokit dependency in any `package.json` |
+| E: production licence allow-list and generated notices | Done (P6-A22, P6-A23) | `scripts/check-licenses.mjs`, `scripts/generate-notices.mjs`, `THIRD_PARTY_NOTICES` |
+| E: minimal image, non-root `USER node`, read-only root filesystem, all capabilities dropped, `no-new-privileges` | Done | `docker/Dockerfile`, `docker/compose.yaml`, `scripts/check-image.sh`, `scripts/check-prod-tree.mjs`, [ADR 0001](adr/0001-container-hardening-and-toolchain-pins.md) |
+
+## §11.2 Retention
+
+| Control | Status | Evidence |
+|---|---|---|
+| Raw API responses are never stored | Done | `packages/db/src/schema.ts` (no raw cache table), `packages/sync/src/store.ts` |
+| Bitbucket diffstat file paths are reduced to sums inside the adapter | Done | `packages/provider-bitbucket/src/adapter.ts`, `apps/server/src/sync-e2e/bitbucket-diffstat.test.ts` |
+| Finished sync history older than 14 days is pruned | Done (P6-A16) | Daily maintenance job (`apps/server/src/jobs/maintenance.ts`), schedule `ODW_MAINTENANCE_CRON` (`apps/server/src/config.ts`) |
+| Container logs rotate (`json-file`, 10 MB × 5 files) | Done (P6-A16) | `docker/compose.yaml` |
+
+## §11.3 Encryption at rest and key management
+
+| Control | Status | Evidence |
+|---|---|---|
+| Cipher: AES-256-GCM, 12-byte random IV, 16-byte tag | Done | `apps/server/src/secrets/aead.ts`, `apps/server/src/secrets/secrets.test.ts` |
+| Key derivation: HKDF-SHA256, constant salt `odw/v1`, info `odw/provider-token/v1` | Done | `apps/server/src/secrets/master-key.ts` |
+| AAD: `connection_id ‖ provider ‖ field ‖ keyId` | Done | `apps/server/src/secrets/aead.ts`, `apps/server/src/secrets/secrets.test.ts` |
+| Format `v1.<keyId>.<iv>.<ct>.<tag>` (base64url) | Done | `apps/server/src/secrets/aead.ts` |
+| keyId is a fingerprint of the key material (HKDF info `odw/key-id/v1`), computed for every loaded key | Done | `apps/server/src/secrets/master-key.ts`, `apps/server/src/secrets/key-bootstrap.ts` |
+| The key file defaults to `/secrets/odw.key` on a separate volume, never under `/data` | Done | `apps/server/src/config.ts`, `docker/compose.yaml`, `docker/Dockerfile` |
+| Boot order: every stored keyId must match a loaded key before any key is generated; otherwise exit with `ODW_KEY_MISSING` and write nothing | Done | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/bootstrap.test.ts`, `apps/server/src/secrets/secrets.test.ts` |
+| `odw credentials purge` deletes every stored credential and marks connections `needs_reauth` | Done | `apps/server/src/cli/run.ts`, `apps/server/src/cli/cli.test.ts` |
+| A key is generated only when no key and no ciphertext exist (mode 0600, path logged, never the key); setup asks you to confirm the key backup | Done | `apps/server/src/secrets/key-bootstrap.ts`, `apps/web/src/screens/SetupScreen.tsx`, `apps/web/e2e/01-setup.spec.ts` |
+| `APP_ENCRYPTION_KEY` environment fallback; `odw keygen` prints a key | Done | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/master-key.ts`, `apps/server/src/cli/run.ts` |
+| Rotation files: the newest encrypts, all decrypt | Done (P1-A9: files are `odw.<label>.key`, newest by modification time) | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/secrets.test.ts` |
+| Restoring a database needs the matching key file; restore refuses a backup whose key ids are not loaded | Done (P6-A17) | `apps/server/src/cli/lifecycle.ts`, `packages/db/src/backup.ts`, `scripts/restore-drill.sh`, [backup-restore.md](backup-restore.md) |
+| A `secrets.rotate` job re-encrypts every row with the newest key and reports when an old key can be removed | Deferred (P6-A32) | Manual rotation: a credential moves to the newest key when it is written again; keep old rotation files until then |
+
+## §11.4 Sensitive-field toggles
+
+| Control | Status | Evidence |
+|---|---|---|
+| Commit message defaults to `not_collected`: the text is dropped after parsing length, conventional type and co-authors | Done | `packages/sync/src/commit-detail.ts`, `packages/sync/src/message.ts`, `packages/sync/src/message.test.ts`, `packages/sync/src/commit-detail.test.ts` |
+| PR title defaults to `store` (local lists only, never shared) | Done | `packages/sync/src/handlers/prs.ts`, `packages/sync/src/store.ts` |
+| Commit author email is always stored for attribution and never exported to shares | Done | `packages/reports/src/share/types.ts`, `apps/server/src/read-e2e/share-allow-list.test.ts` |
+| Repository description defaults to `store` | Done | `packages/sync/src/handlers/discover.ts` |
+| Changing a toggle; a `store` → `not_collected` downgrade clears stored text and runs the secure-delete steps | Deferred (P6-A33) | No UI, API or CLI changes the settings in 1.0, so the defaults above always apply |
+
+## §11.5 Share redaction
+
+Details and the full redaction table: [sharing.md](sharing.md).
+
+| Control | Status | Evidence |
+|---|---|---|
+| `ShareViewModel` has no free string field; text comes from templates; names appear only when you reveal them | Done (P6-A3) | `packages/reports/src/share/types.ts`, `apps/server/src/read-e2e/share-allow-list.test.ts` |
+| Private repositories appear as "Private repo #n", numbered by rank; "private" means not provably public | Done (P6-A4) | `apps/server/src/read-model/share.ts`, `apps/server/src/read-e2e/share-allow-list.test.ts` |
+| Emails, commit messages and PR titles are never included (no toggle) | Done | `packages/reports/src/share/types.ts` |
+| The heatmap and hour-of-day panel are hidden when any private repository contributed | Done (P6-A5) | `apps/server/src/read-model/share.ts` |
+| No avatar image; an initials monogram in every mode | Done (P6-A6) | `packages/reports/src/share/types.ts`, `apps/web/src/share/card-layout.ts` |
+| A stale Wrapped cannot be shared (`409 {"error":"snapshot_stale"}`) | Done (P6-A2) | `apps/server/src/http/routes/share.ts` |
+| PNG rendered in the browser; static HTML page with its own CSP and no scripts; no public links; no third-party services | Done (P6-A9, P6-A10) | `apps/web/src/share/` |
+
+## §11.6 Deletion and backups
+
+| Control | Status | Evidence |
+|---|---|---|
+| Disconnect: revoke where available, delete every stored credential of the connection, ask whether to keep or delete the data | Done | `apps/server/src/connections/service.ts`, `apps/server/src/connections/connections.test.ts`, `apps/web/src/connections/DisconnectDialog.tsx`, `apps/web/e2e/04-connections.spec.ts` |
+| Delete a connection's data: cascade delete of everything the connection owns and rebuild of shared rows; snapshots built from it read as stale | Done (P5-A16: staleness is computed when a snapshot is read) | `packages/db/src/connections.ts`, `apps/server/src/sync-e2e/mirror-delete-isolation.test.ts`, `packages/db/src/p5.test.ts` |
+| Delete everything: every row cleared, WAL checkpointed, `VACUUM`; refused while an export is streaming; a blocked final checkpoint is reported as `wipe_incomplete`, never as success; the key file is kept; first-run setup returns with a new setup token; the user is reminded to delete backups | Done (P6-A14: rows are cleared, tables are not dropped) | `packages/db/src/wipe.ts`, `apps/server/src/http/routes/account.ts`, `apps/server/src/http/routes/account.test.ts`, `packages/db/src/lifecycle.test.ts` |
+| Export my data: JSON of domain rows, no secrets, behind re-authentication | Done (P6-A15) | `packages/db/src/export.ts`, `apps/server/src/http/routes/account.ts`, `apps/server/src/http/routes/account.test.ts` |
+| `PRAGMA secure_delete=ON` at connection open; `wal_checkpoint(TRUNCATE)` after disconnect and deletes | Done | `packages/db/src/database.ts`, `packages/db/src/db.test.ts`, `packages/db/src/connections.ts`, `packages/db/src/report-snapshots.ts`, `packages/db/src/p2.test.ts` |
+| Scheduled local `VACUUM INTO` backups with 7-day rotation (opt-in through `ODW_BACKUP_DIR`) | Done (P6-A16, P6-A18) | `packages/db/src/backup.ts`, daily maintenance job (`apps/server/src/jobs/maintenance.ts`), `docker/compose.backup.yaml` |
+| Litestream is opt-in only, with the plaintext-replica warning | Done (P6-A19) | `docker/compose.litestream.yaml`, [backup-restore.md](backup-restore.md) |
+| Litestream's own replica encryption (OQ-SEC3) | Deferred (P6-A19) | Documented warning instead: encrypt the target storage |
+| The key file is backed up separately; it is never replicated | Done | [backup-restore.md](backup-restore.md), `docker/compose.yaml` (`odw-secrets` volume) |
+
+## §11.7 Hardening defaults
+
+| Control | Status | Evidence |
+|---|---|---|
+| Auth: always on, single user; `disableSignUp: true` | Done | `apps/server/src/auth.ts`, `apps/server/src/admin.ts` |
+| First admin: `odw admin create` through `docker compose exec`; fallback setup token at `/data/setup-token`, mode 0600, single-use, expires after 30 minutes, never logged | Done | `apps/server/src/cli/run.ts`, `apps/server/src/setup-token.ts`, `apps/web/e2e/01-setup.spec.ts` |
+| Session cookie: `__Host-` prefix, `Secure`, `HttpOnly`, `SameSite=Lax`, 7-day sliding expiry, new session on sign-in | Done (P1-A3: `__Host-` and `Secure` only when `ODW_PUBLIC_URL` is https) | `apps/server/src/auth.ts`, `apps/server/src/app.test.ts` |
+| CSRF: `SameSite=Lax`, exact `Origin` check on every non-GET request, JSON content type required on API writes | Done (P1-A4: the 415 rule) | `apps/server/src/http/security.ts` (`csrfGuard`), `apps/server/src/http/body.ts`, `apps/server/src/app.test.ts`, `apps/web/e2e/03-csrf.spec.ts` |
+| Host validation on every request, GET included | Done (P1-A2) | `apps/server/src/http/security.ts`, `apps/server/src/app.test.ts` |
+| CSP: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'` | Done (P5-A8) | `apps/server/src/http/security.ts`, `apps/server/src/http/security.test.ts` |
+| CSP `form-action` lists provider authorize hosts | Deferred (P6-A29) | Not needed: the OAuth web flow reaches the provider by a server redirect, not by a form post |
+| Other headers: HSTS when the public URL is https, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, minimal `Permissions-Policy` | Done | `apps/server/src/http/security.ts`, `apps/server/src/http/security.test.ts` |
+| TLS terminated at a reverse proxy; `X-Forwarded-For` trusted only from `ODW_TRUSTED_PROXIES` | Done (P1-A7, P1-A15) | `apps/server/src/client-ip.ts`, `apps/server/src/client-ip.test.ts`, `docker/compose.caddy.yaml`, `docker/Caddyfile` |
+| Bind `127.0.0.1:3000` by default in compose | Done (P1-A10) | `docker/compose.yaml`, `scripts/check-image.sh` |
+| Login throttling: 5 failed attempts per 15 minutes per client address | Done (P1-A5: fixed window, no escalating backoff) | `apps/server/src/http/login-throttle.ts`, `apps/server/src/http/login-throttle.test.ts` |
+| Telemetry: none; no outbound calls except to configured providers | Done (P1-A11: no global `fetch` outside the provider HTTP client) | `scripts/check-no-fetch.mjs`, `apps/server/src/read-e2e/zero-outbound.test.ts`, `apps/server/src/read-e2e/wrapped-zero-outbound.test.ts`, `apps/web/e2e/15-wrapped-no-external.spec.ts` |
+| Logs: typed serializers (`serializeProviderError`, `serializeJob`, `serializeRequest`); deep `redact` paths as a backstop; a test seeds tokens at depth 3 or more | Done | `apps/server/src/logger.ts`, `apps/server/src/logger.test.ts`, `apps/server/src/connections/leak.test.ts` |
+
+## Operator checklist
+
+- Keep the default `127.0.0.1` binding, or put a TLS reverse proxy in front ([reverse-proxy.md](reverse-proxy.md)).
+- Back up the `odw-secrets` volume separately from the data and from database backups
+  ([backup-restore.md](backup-restore.md)).
+- Treat every backup and replica as private data: it holds plaintext activity metadata.
+- Prefer a read-only fine-grained GitHub token or a GitHub App user token ([auth-setup.md](auth-setup.md)).
+- After "Delete everything", delete your backups as well.
