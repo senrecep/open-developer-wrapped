@@ -48,14 +48,15 @@ collected).
 
 ## Backups and maintenance
 
-One daily job, scheduled by `ODW_MAINTENANCE_CRON` (default `30 3 * * *`, the server's timezone), does three things:
+One daily job, scheduled by `ODW_MAINTENANCE_CRON` (default `30 3 * * *`, the server's timezone), does four things:
 
 1. **Backup**, only when `ODW_BACKUP_DIR` is set: `VACUUM INTO` a consistent copy named `odw-YYYY-MM-DD.db` (the UTC
    date of the run), file mode 0600. A second run on the same date replaces that date's file. Then only the newest
    `ODW_BACKUP_RETENTION_DAYS` dates (default 7) are kept.
 2. **Pruning**: finished sync history older than 14 days is deleted. Collected activity data is not
    touched.
-3. **Size check**: when the database file is larger than `ODW_DB_SIZE_WARN_MB` (default 2048), a `db.size_warning`
+3. **Challenge pruning**: expired verification rows (unused WebAuthn challenges) are deleted.
+4. **Size check**: when the database file is larger than `ODW_DB_SIZE_WARN_MB` (default 2048), a `db.size_warning`
    event is logged. `0` turns the check off.
 
 | Variable | Default | Valid values |
