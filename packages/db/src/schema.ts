@@ -413,6 +413,11 @@ export const providerConnection = sqliteTable(
      * resolved state carries `optIn` (e.g. per-commit line stats). Absent key = not enabled.
      */
     optInsJson: text('opt_ins_json').default('{}').notNull(),
+    /**
+     * Migration 0008: the user's name for the connection (1-64 characters, validated by the API), shown instead of
+     * `Provider · login` so several connections of one provider stay apart. Null: no name, the UI derives one.
+     */
+    label: text('label'),
   },
   (t) => [
     check('provider_connection_status_check', inList(t.status, CONNECTION_STATUSES)),

@@ -96,6 +96,11 @@ export interface ConnectionRow {
   scopes: string[];
   writeCapable: boolean;
   createdAt: InstantUtc;
+  /**
+   * Migration 0008: the user's name for the connection, or null. Optional so callers that build rows by hand may leave
+   * it out; rows read from the database always carry it.
+   */
+  label?: string | null;
 }
 
 /** Thrown by `connectionsRepo.create` when the natural key (provider, instance, account, credential scope) exists. */
@@ -134,6 +139,7 @@ function toConnectionRow(r: typeof providerConnection.$inferSelect): ConnectionR
     scopes: parseScopes(r.scopesJson),
     writeCapable: r.writeCapable,
     createdAt: r.createdAt as InstantUtc,
+    label: r.label,
   };
 }
 
@@ -141,7 +147,7 @@ function isUniqueViolation(e: unknown): boolean {
   return typeof e === 'object' && e !== null && 'code' in e && String((e as { code: unknown }).code).startsWith('SQLITE_CONSTRAINT');
 }
 
-export type NewConnection = Omit<ConnectionRow, 'createdAt' | 'status'>;
+export type NewConnection = Omit<ConnectionRow, 'createdAt' | 'status' | 'label'>;
 
 export const connectionsRepo = {
   /**
@@ -331,6 +337,20 @@ export const connectionsRepo = {
       .set({ status: s, updatedAt: new Date().toISOString() })
       .where(eq(providerConnection.id, id))
       .run();
+  },
+
+  /**
+   * Sets (or, with null, clears) the user's name for the connection. The caller validates the value. False when no
+   * connection has this id.
+   */
+  setLabel(db: DbExecutor, id: ConnectionId, label: string | null): boolean {
+    const row = db
+      .update(providerConnection)
+      .set({ label, updatedAt: new Date().toISOString() })
+      .where(eq(providerConnection.id, id))
+      .returning({ id: providerConnection.id })
+      .get();
+    return row !== undefined;
   },
 
   /** Records the outcome of a credential validation; the account's username follows the login. */

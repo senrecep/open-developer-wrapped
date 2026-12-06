@@ -90,9 +90,10 @@ const row = (c: string, sessionId = 's1', expiresAt = NOW + 300_000) => ({ token
 const hashes = (h: DatabaseHandle) => (h.sqlite.prepare('SELECT token_hash AS t FROM step_up_token ORDER BY rowid').all() as Array<{ t: string }>).map((r) => r.t);
 
 describe('migration 0007_acc_step_up_token', () => {
-  it('is the last journal entry and only creates the step_up_token table and its indexes', () => {
+  it('follows 0006 and only creates the step_up_token table and its indexes', () => {
     const entries = (JSON.parse(readFileSync(join(MIGRATIONS_FOLDER, 'meta', '_journal.json'), 'utf8')) as { entries: Array<{ idx: number; tag: string }> }).entries;
-    expect(entries.at(-1)).toMatchObject({ idx: 7, tag: '0007_acc_step_up_token' });
+    expect(entries.find((e) => e.tag === '0007_acc_step_up_token')).toMatchObject({ idx: 7 });
+    expect(entries[6]).toMatchObject({ tag: '0006_p8_seen_author_is_bot' });
     const sql = readFileSync(join(MIGRATIONS_FOLDER, '0007_acc_step_up_token.sql'), 'utf8');
     const statements = sql.split('--> statement-breakpoint').map((st) => st.trim().split('\n')[0]);
     expect(statements).toEqual([
