@@ -1,11 +1,19 @@
 // The only place that touches the global fetch (rule R10). No undici dependency: Node's built-in fetch.
 import { abortError, isAbortError, throwIfAborted } from '../abort.js';
 import { ProviderFailure } from '../errors.js';
-import type { Clock, HttpClient, HttpRequest, HttpResponse } from '../infra.js';
+import type { Clock, HttpClient, HttpRequest, HttpResponse, TransportAttempt, TransportObserver } from '../infra.js';
 
 const RETRY_STATUSES = new Set([502, 503, 504]);
 const BASE_DELAY_MS = 500;
 const DEFAULT_TIMEOUT_MS = 60_000;
+
+/** The per-attempt timeout fired (as opposed to a caller abort or another network error). */
+class AttemptTimeout extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AttemptTimeout';
+  }
+}
 
 export interface FetchHttpClientOptions {
   clock: Clock;
@@ -16,19 +24,25 @@ export interface FetchHttpClientOptions {
   timeoutMs?: number;
   /** Jitter source in [0, 1). Default Math.random. */
   random?: () => number;
+  /** Milliseconds for TransportAttempt.durationMs (default `performance.now`). */
+  now?: () => number;
 }
 
 /**
  * Raw transport: `redirect: 'manual'` (3xx responses are returned as-is for the guard to judge), lowercase response
  * headers, the body as text. Retries network errors and 502/503/504 at most `maxRetries` times with jittered
  * 500 ms * 2^n waits on `clock.sleep`. A network error that survives the retries becomes ProviderFailure Transient
- * (no status, no URL); a final 502/503/504 is returned for the adapter to classify. Never logs.
+ * (no status, no URL); a final 502/503/504 is returned for the adapter to classify. Every attempt, the retried ones
+ * included, is reported to the optional observer before any backoff wait (an exception from the observer is
+ * swallowed). An attempt the caller aborts while it is in flight is reported as 'aborted'; an abort before an attempt
+ * starts or during a backoff wait reports nothing new. Never logs.
  */
 export function createFetchHttpClient(o: FetchHttpClientOptions): HttpClient {
   const maxRetries = o.maxRetries ?? 2;
   if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new RangeError('maxRetries must be a non-negative integer');
   const timeoutMs = o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const random = o.random ?? Math.random;
+  const now = o.now ?? (() => performance.now());
 
   const backoff = (attempt: number, signal: AbortSignal): Promise<void> => {
     const base = BASE_DELAY_MS * 2 ** attempt;
@@ -37,23 +51,37 @@ export function createFetchHttpClient(o: FetchHttpClientOptions): HttpClient {
   };
 
   return {
-    async send(req: HttpRequest, signal: AbortSignal): Promise<HttpResponse> {
+    async send(req: HttpRequest, signal: AbortSignal, observer?: TransportObserver): Promise<HttpResponse> {
       for (let attempt = 0; ; attempt++) {
         throwIfAborted(signal);
-        let outcome: HttpResponse | 'network_error';
+        const started = now();
+        const report = (status: number | null, outcome: TransportAttempt['outcome']): void => {
+          if (observer === undefined) return;
+          try {
+            observer.onAttempt({ attempt: attempt + 1, status, durationMs: Math.max(0, Math.round(now() - started)), outcome });
+          } catch {
+            // An observer never breaks a request.
+          }
+        };
+        let outcome: HttpResponse | 'network_error' | 'timeout';
         try {
           outcome = await attemptOnce(req, o.userAgent, signal, timeoutMs);
         } catch (e) {
-          if (signal.aborted) throw abortError(signal);
-          if (isAbortError(e)) throw e;
-          outcome = 'network_error';
+          if (signal.aborted || isAbortError(e)) {
+            report(null, 'aborted');
+            if (signal.aborted) throw abortError(signal);
+            throw e;
+          }
+          outcome = e instanceof AttemptTimeout ? 'timeout' : 'network_error';
         }
-        const retryable = outcome === 'network_error' || RETRY_STATUSES.has(outcome.status);
+        if (typeof outcome === 'string') report(null, outcome);
+        else report(outcome.status, 'response');
+        const retryable = typeof outcome === 'string' || RETRY_STATUSES.has(outcome.status);
         if (retryable && attempt < maxRetries) {
           await sleepOrAbort(() => backoff(attempt, signal), signal);
           continue;
         }
-        if (outcome === 'network_error') throw new ProviderFailure({ kind: 'Transient', retryable: true });
+        if (typeof outcome === 'string') throw new ProviderFailure({ kind: 'Transient', retryable: true });
         return outcome;
       }
     },
@@ -81,14 +109,14 @@ async function attemptOnce(req: HttpRequest, userAgent: string, signal: AbortSig
     res = await fetch(req.url, init);
   } catch (e) {
     // A timeout is a network error for the retry policy; a caller abort is handled by send().
-    if (timeout.aborted && !signal.aborted) throw new Error('request timed out');
+    if (timeout.aborted && !signal.aborted) throw new AttemptTimeout('request timed out');
     throw e;
   }
   let bodyText: string;
   try {
     bodyText = req.method === 'HEAD' ? '' : await res.text();
   } catch (e) {
-    if (timeout.aborted && !signal.aborted) throw new Error('response timed out');
+    if (timeout.aborted && !signal.aborted) throw new AttemptTimeout('response timed out');
     throw e;
   }
   const out: Record<string, string> = {};

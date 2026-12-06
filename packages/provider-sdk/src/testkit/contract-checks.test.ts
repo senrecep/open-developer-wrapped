@@ -2,10 +2,10 @@ import type { ConnectionId, InstantUtc, Sha } from '@odw/domain';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ProviderAdapter, ProviderFactory } from '../contract.js';
-import type { Page, PullRequestQuery, PullRequestRef, RepoRef } from '../dto.js';
+import type { CommitCoAuthorDTO, CommitDTO, CommitQuery, Page, PullRequestQuery, PullRequestRef, RepoRef } from '../dto.js';
 import type { Credentials } from '../infra.js';
 import { createFakeProviderFactory, FAKE_DOCS, loadFakeProviderFixture, type Faults } from '../test-support/fake-provider.js';
-import { contractChecks, type ContractCheck, type ContractScenario } from './contract-checks.js';
+import { coAuthorViolation, contractChecks, type ContractCheck, type ContractScenario } from './contract-checks.js';
 import { createTestDeps } from './deps.js';
 import { fixtureHandlers } from './handlers.js';
 
@@ -243,5 +243,97 @@ describe('contractChecks validate the optional 1.1.0 methods', () => {
     const b = withExtras(() => ({}));
     await dtoCheck(b.factory).run();
     expect(b.seen.prQueries).toEqual([{ scope: 'viewer', states: ['open', 'merged', 'closed'], order: 'updated_desc' }]);
+  });
+});
+
+describe('contractChecks enforce the 1.2.0 coAuthors invariants', () => {
+  const DTO_CHECK = 'every DTO validates against dtoSchemas';
+  const author: CommitDTO['author'] = { provider: 'fakeprov', instanceBaseUrl: 'https://git.example.com', externalUserId: 'U_1', email: 'user1@example.com' };
+  const commit = (coAuthors?: unknown): CommitDTO =>
+    ({
+      sha: 'a'.repeat(40) as Sha,
+      parentShas: [],
+      author,
+      authorDate: { status: 'available', value: '2026-05-01T10:00:00.000Z' as InstantUtc },
+      committerDate: { status: 'available', value: '2026-05-01T10:00:00.000Z' as InstantUtc },
+      providerDate: '2026-05-01T10:00:00.000Z' as InstantUtc,
+      providerDateKind: 'committer',
+      message: null,
+      ...(coAuthors === undefined ? {} : { coAuthors }),
+    }) as unknown as CommitDTO;
+
+  it('accepts an absent list, an empty list and a valid list', () => {
+    expect(coAuthorViolation(commit())).toBeUndefined();
+    expect(coAuthorViolation(commit([]))).toBeUndefined();
+    expect(
+      coAuthorViolation(
+        commit([
+          { email: 'user2@example.com', externalUserId: 'U_2' },
+          { email: null, externalUserId: 'U_3' },
+          { email: 'user4@example.com', externalUserId: null },
+        ]),
+      ),
+    ).toBeUndefined();
+  });
+
+  it.each<[string, unknown, RegExp]>([
+    ['a non-array', { email: 'x@example.com' }, /^coAuthors is not an array$/],
+    ['more than 20 entries', Array.from({ length: 21 }, (_, i) => ({ email: `u${i}@example.com`, externalUserId: null })), /^coAuthors has 21 entries \(at most 20\)$/],
+    ['a non-object entry', ['x@example.com'], /^coAuthors\[0\] is not an object$/],
+    ['a name key', [{ email: 'user2@example.com', externalUserId: null, name: 'User Two' }], /^coAuthors\[0\] has keys email,externalUserId,name/],
+    ['a login key', [{ email: 'user2@example.com', login: 'octocat-2' }], /^coAuthors\[0\] has keys email,login/],
+    ['a missing key', [{ email: 'user2@example.com' }], /^coAuthors\[0\] has keys email /],
+    ['a non-string email', [{ email: 7, externalUserId: null }], /^coAuthors\[0\]\.email is not a string or null$/],
+    ['a non-string id', [{ email: null, externalUserId: 7 }], /^coAuthors\[0\]\.externalUserId is not a string or null$/],
+    ['an entry without identifiers', [{ email: null, externalUserId: null }], /^coAuthors\[0\] has neither email nor externalUserId$/],
+    ['an un-normalised email', [{ email: 'User2@Example.com', externalUserId: null }], /^coAuthors\[0\]\.email is not normalised$/],
+    ['an untrimmed email', [{ email: ' user2@example.com', externalUserId: null }], /^coAuthors\[0\]\.email is not normalised$/],
+    ['the primary author by id', [{ email: null, externalUserId: 'U_1' }], /^coAuthors\[0\] is the primary author$/],
+    ['the primary author by email', [{ email: 'user1@example.com', externalUserId: null }], /^coAuthors\[0\] is the primary author$/],
+    [
+      'a duplicate entry',
+      [
+        { email: 'user2@example.com', externalUserId: null },
+        { email: 'user2@example.com', externalUserId: null },
+      ],
+      /^coAuthors\[1\] is a duplicate$/,
+    ],
+  ])('rejects %s', (_name, coAuthors, expected) => {
+    expect(coAuthorViolation(commit(coAuthors))).toMatch(expected);
+  });
+
+  function withCoAuthors(coAuthors: (c: CommitDTO) => CommitCoAuthorDTO[]): ContractCheck {
+    const base = createFakeProviderFactory(fixture.manifestId);
+    const factory: ProviderFactory = {
+      ...base,
+      create(deps, conn) {
+        const adapter = base.create(deps, conn);
+        const list = adapter.listCommits.bind(adapter);
+        return Object.assign(adapter, {
+          async *listCommits(r: RepoRef, q: CommitQuery, signal: AbortSignal): AsyncIterable<Page<CommitDTO>> {
+            for await (const page of list(r, q, signal)) yield { ...page, items: page.items.map((c) => ({ ...c, coAuthors: coAuthors(c) })) };
+          },
+        });
+      },
+    };
+    const found = checksFor(factory).find((c) => c.name === DTO_CHECK);
+    if (found === undefined) throw new Error('no dto check');
+    return found;
+  }
+
+  it('passes a listing whose commits carry valid co-authors', async () => {
+    await withCoAuthors(() => [{ email: 'pair@example.com', externalUserId: null }]).run();
+  });
+
+  it('fails a listing that lists the primary author as a co-author', async () => {
+    const check = withCoAuthors((c) =>
+      c.author.externalUserId !== undefined ? [{ email: null, externalUserId: c.author.externalUserId }] : [{ email: (c.author.email ?? '').toLowerCase(), externalUserId: null }],
+    );
+    await expect(check.run()).rejects.toThrow(/^contract check failed \[dto\]: commit item 0: coAuthors\[0\] is the primary author$/);
+  });
+
+  it('fails a listing whose co-author carries a name (schema rejects it first)', async () => {
+    const check = withCoAuthors(() => [{ email: 'pair@example.com', externalUserId: null, name: 'Pair' } as CommitCoAuthorDTO]);
+    await expect(check.run()).rejects.toThrow(/^contract check failed \[dto\]: commit item 0: invalid DTO: coAuthors\.\[0\]: unrecognized_keys name$/);
   });
 });

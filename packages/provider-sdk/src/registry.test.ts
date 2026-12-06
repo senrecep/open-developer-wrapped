@@ -41,11 +41,14 @@ describe('contractRangeSatisfied', () => {
   });
 
   it('defaults to the SDK contract version', () => {
-    expect(PROVIDER_CONTRACT_VERSION).toBe('1.1.0');
+    expect(PROVIDER_CONTRACT_VERSION).toBe('1.2.0');
     expect(contractRangeSatisfied('^1.0.0')).toBe(true);
     expect(contractRangeSatisfied('^1.1.0')).toBe(true);
+    expect(contractRangeSatisfied('^1.2.0')).toBe(true);
+    expect(contractRangeSatisfied('^1.3.0')).toBe(false);
+    expect(contractRangeSatisfied('1.1.0')).toBe(false);
     expect(contractRangeSatisfied('~1.0.0')).toBe(false);
-    expect(contractRangeSatisfied('^1.2.0')).toBe(false);
+    expect(contractRangeSatisfied('~1.2.0')).toBe(true);
     expect(contractRangeSatisfied('^2.0.0')).toBe(false);
   });
 });
@@ -75,7 +78,13 @@ describe('createProviderRegistry', () => {
     expect(() => createProviderRegistry().get('missing')).toThrow('unknown provider: missing');
   });
 
-  it.each(['^2.0.0', '^0.9.0', '2', '1.0.1', 'latest'])('rejects contract range %s', (contractVersion) => {
+  it.each(['^1.0.0', '^1.1.0', '^1.2.0', '~1.2.0', '1.2.0', '1'])('accepts contract range %s (contract 1.2.0)', (contractVersion) => {
+    const reg = createProviderRegistry();
+    expect(() => reg.register(factory({ contractVersion }))).not.toThrow();
+    expect(reg.list()).toHaveLength(1);
+  });
+
+  it.each(['^2.0.0', '^0.9.0', '2', '1.0.1', '1.1.0', '^1.3.0', 'latest'])('rejects contract range %s', (contractVersion) => {
     const reg = createProviderRegistry();
     expect(() => reg.register(factory({ contractVersion }))).toThrow(/incompatible/);
     expect(reg.list()).toEqual([]);

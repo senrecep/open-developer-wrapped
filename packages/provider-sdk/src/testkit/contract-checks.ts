@@ -4,8 +4,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { CapabilityKey, InstantUtc, Sha } from '@odw/domain';
 import { toInstantUtc } from '@odw/domain';
 import { isAbortError } from '../abort.js';
+import { MAX_CO_AUTHORS, isPrimaryAuthorEntry } from '../co-authors.js';
 import type { AllowedRouteCategory, ConnectionConfig, ProviderAdapter, ProviderFactory } from '../contract.js';
-import type { CommitQuery, Page, PullRequestQuery, PullRequestRef, RepoRef } from '../dto.js';
+import type { CommitDTO, CommitQuery, Page, PullRequestQuery, PullRequestRef, RepoRef } from '../dto.js';
 import { isProviderFailure, type ProviderErrorKind } from '../errors.js';
 import { assertRequestAllowed } from '../http/guard.js';
 import type { Credentials } from '../infra.js';
@@ -91,6 +92,35 @@ function describeError(e: unknown): string {
   return e instanceof Error ? `${e.name}: ${e.message}` : 'non-Error thrown';
 }
 
+/**
+ * Contract 1.2.0 `CommitDTO.coAuthors` invariants beyond the schema: when present the list holds at most 20
+ * entries, each entry carries only `email` and `externalUserId` (never a name or login), at least one of them, a
+ * normalised (trimmed, lower-cased) email, no entry naming the primary author, and no duplicate entry.
+ */
+export function coAuthorViolation(c: CommitDTO): string | undefined {
+  const list: unknown = (c as { coAuthors?: unknown }).coAuthors;
+  if (list === undefined) return undefined;
+  if (!Array.isArray(list)) return 'coAuthors is not an array';
+  if (list.length > MAX_CO_AUTHORS) return `coAuthors has ${list.length} entries (at most ${MAX_CO_AUTHORS})`;
+  const seen = new Set<string>();
+  for (let i = 0; i < list.length; i++) {
+    const entry: unknown = list[i];
+    if (typeof entry !== 'object' || entry === null) return `coAuthors[${i}] is not an object`;
+    const keys = Object.keys(entry).sort();
+    if (keys.length !== 2 || keys[0] !== 'email' || keys[1] !== 'externalUserId') return `coAuthors[${i}] has keys ${keys.join(',')} (only email, externalUserId)`;
+    const { email, externalUserId } = entry as { email: unknown; externalUserId: unknown };
+    if (email !== null && typeof email !== 'string') return `coAuthors[${i}].email is not a string or null`;
+    if (externalUserId !== null && typeof externalUserId !== 'string') return `coAuthors[${i}].externalUserId is not a string or null`;
+    if ((email === null || email === '') && (externalUserId === null || externalUserId === '')) return `coAuthors[${i}] has neither email nor externalUserId`;
+    if (typeof email === 'string' && email !== email.trim().toLowerCase()) return `coAuthors[${i}].email is not normalised`;
+    if (isPrimaryAuthorEntry({ email, externalUserId }, c.author)) return `coAuthors[${i}] is the primary author`;
+    const key = JSON.stringify([email, externalUserId]);
+    if (seen.has(key)) return `coAuthors[${i}] is a duplicate`;
+    seen.add(key);
+  }
+  return undefined;
+}
+
 function secretsOf(creds: Credentials): string[] {
   if (creds.kind === 'token') return [creds.token.reveal()];
   const out = [creds.tokens.accessToken.reveal()];
@@ -119,7 +149,8 @@ function secretsOf(creds: Credentials): string[] {
  *    `getContributionCalendar({ from: now - 365 d, to: now })`, `getCommitDetails(repo, <first 5 listed commit shas>)`
  *    (items must be for requested shas), and with `pr`: `getPullRequestMergeInfo(pr)`, `listPullRequestCommits(pr, {})`,
  *    `listReviews(pr)`, `listReviewComments(pr)`. `now` is `deps.clock.now()` when the run starts. The pull-request
- *    query is `queries.pullRequests ?? pullRequestQuery ?? <viewer query>`.
+ *    query is `queries.pullRequests ?? pullRequestQuery ?? <viewer query>`. Every listed commit also passes
+ *    {@link coAuthorViolation} (contract 1.2.0 `coAuthors` invariants).
  * 8. idempotence: (7) twice with fresh deps gives deep-equal output.
  * 9. scenario 'unsupported': `resolveCapabilities()` reports at least one 'unavailable' key, and for each such key among
  *    branches, reviews, reviewComments (with `pr`), languages and contributionCalendar whose method exists, the method
@@ -182,7 +213,14 @@ export function contractChecks(o: ContractCheckOptions): ContractCheck[] {
 
     await run('repositories', async () => parseAll('repository', itemsOf(await drain(adapter.listRepositories({}, signal)))));
     const commitQuery: CommitQuery = o.queries?.commits ?? { ref: o.repo.defaultBranch ?? { all: true }, fields: 'full' };
-    await run('commits', async () => parseAll('commit', itemsOf(await drain(adapter.listCommits(o.repo, commitQuery, signal)))));
+    await run('commits', async () => {
+      const listed = parseAll<CommitDTO>('commit', itemsOf(await drain(adapter.listCommits(o.repo, commitQuery, signal))));
+      listed.forEach((c, i) => {
+        const violation = coAuthorViolation(c);
+        if (violation !== undefined) fail(check, `commit item ${i}: ${violation}`);
+      });
+      return listed;
+    });
     const commits = out['commits'] as Array<{ sha: Sha }>;
     const prQuery: PullRequestQuery = o.queries?.pullRequests ??
       o.pullRequestQuery ?? {

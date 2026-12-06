@@ -97,7 +97,12 @@ export interface CommitDTO {
   message: string | null;
   stats?: DiffStats;
   verification?: CommitVerification;
+  /** Co-authors from Co-authored-by trailers (or the provider's own co-author list), primary author excluded. Only email and externalUserId are ever set (no name, no login). undefined = the listing gave no co-author information; [] = parsed, none. Set in both 'graph' and 'full' modes. At most 20 entries. */
+  coAuthors?: Array<{ email: string | null; externalUserId: string | null }>;
 }
+
+/** One `CommitDTO.coAuthors` entry: a normalised (trimmed, lower-cased) email and/or a provider account id. */
+export type CommitCoAuthorDTO = NonNullable<CommitDTO['coAuthors']>[number];
 
 /**
  * The per-commit fields a stats call can also answer, so an observation first written from a stored graph row (§12.4

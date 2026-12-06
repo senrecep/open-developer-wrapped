@@ -76,12 +76,35 @@ export interface HttpResponse {
 }
 
 /**
+ * One transport attempt of a request (P6 outbound audit). A transport that retries reports every attempt, the
+ * retried ones included. Carries no URL, header, body or token.
+ */
+export interface TransportAttempt {
+  /** 1-based attempt number within one `send`. */
+  attempt: number;
+  /** The response status, or null when the attempt produced no response. */
+  status: number | null;
+  durationMs: number;
+  /**
+   * 'response': a status arrived; 'network_error': the connection or body read failed; 'timeout': the per-attempt
+   * timeout fired; 'aborted': the caller's signal aborted the attempt while it was in flight.
+   */
+  outcome: 'response' | 'network_error' | 'timeout' | 'aborted';
+}
+
+/** Receives one call per transport attempt. Exceptions thrown by `onAttempt` are swallowed by the transport. */
+export interface TransportObserver {
+  onAttempt(a: TransportAttempt): void;
+}
+
+/**
  * Outbound HTTP for adapters (§9.5, §11.7). The guarded client (createGuardedHttpClient) enforces
  * manifest.allowedRoutes and their query rules, pins the origin and follows only allowed same-origin redirects.
- * Adapters apply AuthStrategy.authorize and the rate governor around `send`.
+ * Adapters apply AuthStrategy.authorize and the rate governor around `send`. A transport that supports it reports
+ * each attempt to the optional `observer`; a client that ignores the parameter stays valid.
  */
 export interface HttpClient {
-  send(req: HttpRequest, signal: AbortSignal): Promise<HttpResponse>;
+  send(req: HttpRequest, signal: AbortSignal, observer?: TransportObserver): Promise<HttpResponse>;
 }
 
 // ---------- rate governor ----------

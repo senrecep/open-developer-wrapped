@@ -35,8 +35,9 @@ import type { Credentials, HttpRequest, ProviderDeps, RateBucketSeed, Secret, To
  * Semver; a major bump = breaking for adapters.
  * 1.1.0 (additive): optional `getPullRequestMergeInfo` and `getCommitDetails`, optional `PullRequestDTO.participants`,
  * `CapabilityState.optIn`, and the `listRepositories` 'workspace_scope' partial convention.
+ * 1.2.0 (additive): optional CommitDTO.coAuthors; CapabilitySemantics.walkCostCap and authorFilteredWalk
  */
-export const PROVIDER_CONTRACT_VERSION = '1.1.0';
+export const PROVIDER_CONTRACT_VERSION = '1.2.0';
 
 // ---------- manifest & registry ----------
 
@@ -46,7 +47,7 @@ export type DataSourceStability = 'stable' | 'experiment';
 export interface ProviderManifest {
   id: ProviderId;
   displayName: string;
-  /** Range the adapter implements, e.g. '^1.1.0'. */
+  /** Range the adapter implements, e.g. '^1.2.0'. */
   contractVersion: string;
   /** Package version, independent semver (goes into SourceRecord). */
   adapterVersion: string;

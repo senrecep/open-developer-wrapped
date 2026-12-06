@@ -3,7 +3,7 @@ import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { isAbortError } from '../abort.js';
 import { isProviderFailure, type ProviderError } from '../errors.js';
-import type { Clock, HttpRequest } from '../infra.js';
+import type { Clock, HttpRequest, TransportAttempt, TransportObserver } from '../infra.js';
 import { createFakeClock } from '../testkit/clock.js';
 import { createFetchHttpClient } from './fetch-client.js';
 
@@ -26,6 +26,24 @@ function recordingClock(): Clock & { sleeps: number[] } {
       return inner.sleep(ms, signal);
     },
   };
+}
+
+/** An observer that records every attempt; `log` interleaves attempts with backoff sleeps. */
+function recordingObserver(log?: string[]): TransportObserver & { attempts: TransportAttempt[] } {
+  const attempts: TransportAttempt[] = [];
+  return {
+    attempts,
+    onAttempt: (a) => {
+      attempts.push(a);
+      log?.push(`attempt ${a.attempt}`);
+    },
+  };
+}
+
+/** A duration source that advances 5 ms per call. */
+function steppingNow(): () => number {
+  let t = 0;
+  return () => (t += 5);
 }
 
 const get = (path: string, headers: Record<string, string> = {}): HttpRequest => ({ method: 'GET', url: new URL(path, BASE), headers });
@@ -211,6 +229,163 @@ describe('createFetchHttpClient', () => {
     const p = createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' }).send(get('/inflight'), ac.signal);
     setTimeout(() => ac.abort(), 5);
     await expect(p).rejects.toSatisfy(isAbortError);
+  });
+
+  describe('transport observer', () => {
+    it('reports every attempt with maxRetries=2 and 503, 503, 200: attempts 1, 2, 3, each before the backoff wait', async () => {
+      let calls = 0;
+      server.use(http.get(`${BASE}/flaky`, () => (++calls < 3 ? new HttpResponse('busy', { status: 503 }) : HttpResponse.json({ ok: true }))));
+      const log: string[] = [];
+      const inner = createFakeClock(undefined, { autoAdvance: true });
+      const clock: Clock = {
+        now: () => inner.now(),
+        sleep: (ms, signal) => {
+          log.push(`sleep ${ms}`);
+          return inner.sleep(ms, signal);
+        },
+      };
+      const observer = recordingObserver(log);
+      const res = await createFetchHttpClient({ clock, userAgent: 'ua', maxRetries: 2, random: () => 0, now: steppingNow() }).send(get('/flaky'), signal(), observer);
+      expect(res.status).toBe(200);
+      expect(observer.attempts).toEqual([
+        { attempt: 1, status: 503, durationMs: 5, outcome: 'response' },
+        { attempt: 2, status: 503, durationMs: 5, outcome: 'response' },
+        { attempt: 3, status: 200, durationMs: 5, outcome: 'response' },
+      ]);
+      expect(log).toEqual(['attempt 1', 'sleep 250', 'attempt 2', 'sleep 500', 'attempt 3']);
+    });
+
+    it('reports the final retryable status once retries are exhausted', async () => {
+      server.use(http.get(`${BASE}/down`, () => new HttpResponse(null, { status: 502 })));
+      const observer = recordingObserver();
+      const res = await createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxRetries: 1 }).send(get('/down'), signal(), observer);
+      expect(res.status).toBe(502);
+      expect(observer.attempts.map((a) => [a.attempt, a.status, a.outcome])).toEqual([
+        [1, 502, 'response'],
+        [2, 502, 'response'],
+      ]);
+    });
+
+    it('reports network errors with status null, then the recovered response', async () => {
+      let calls = 0;
+      server.use(http.get(`${BASE}/blip`, () => (++calls < 3 ? HttpResponse.error() : HttpResponse.json({}))));
+      const observer = recordingObserver();
+      const res = await createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' }).send(get('/blip'), signal(), observer);
+      expect(res.status).toBe(200);
+      expect(observer.attempts.map((a) => [a.attempt, a.status, a.outcome])).toEqual([
+        [1, null, 'network_error'],
+        [2, null, 'network_error'],
+        [3, 200, 'response'],
+      ]);
+    });
+
+    it('reports every failed attempt before failing with Transient', async () => {
+      server.use(http.get(`${BASE}/broken`, () => HttpResponse.error()));
+      const observer = recordingObserver();
+      const err = await failure(createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxRetries: 2 }).send(get('/broken'), signal(), observer));
+      expect(err.kind).toBe('Transient');
+      expect(observer.attempts.map((a) => [a.attempt, a.outcome])).toEqual([
+        [1, 'network_error'],
+        [2, 'network_error'],
+        [3, 'network_error'],
+      ]);
+    });
+
+    it('reports a per-attempt timeout as timeout, distinct from a network error', async () => {
+      let calls = 0;
+      server.use(
+        http.get(`${BASE}/hang-once`, async () => {
+          if (++calls === 1) await delay('infinite');
+          return HttpResponse.json({});
+        }),
+      );
+      const observer = recordingObserver();
+      const res = await createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxRetries: 1, timeoutMs: 20 }).send(get('/hang-once'), signal(), observer);
+      expect(res.status).toBe(200);
+      expect(observer.attempts.map((a) => [a.attempt, a.status, a.outcome])).toEqual([
+        [1, null, 'timeout'],
+        [2, 200, 'response'],
+      ]);
+    });
+
+    it('reports a non-retryable status once', async () => {
+      server.use(http.get(`${BASE}/missing`, () => new HttpResponse(null, { status: 404 })));
+      const observer = recordingObserver();
+      await createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' }).send(get('/missing'), signal(), observer);
+      expect(observer.attempts).toEqual([expect.objectContaining({ attempt: 1, status: 404, outcome: 'response' })]);
+    });
+
+    it('reports an attempt aborted in flight as aborted, after the earlier attempts', async () => {
+      let calls = 0;
+      server.use(
+        http.get(`${BASE}/abort-second`, async () => {
+          if (++calls === 1) return new HttpResponse(null, { status: 503 });
+          await delay('infinite');
+          return HttpResponse.json({});
+        }),
+      );
+      const ac = new AbortController();
+      const observer = recordingObserver();
+      const p = createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' }).send(get('/abort-second'), ac.signal, observer);
+      await expect.poll(() => calls).toBe(2);
+      ac.abort();
+      await expect(p).rejects.toSatisfy(isAbortError);
+      expect(observer.attempts.map((a) => [a.attempt, a.status, a.outcome])).toEqual([
+        [1, 503, 'response'],
+        [2, null, 'aborted'],
+      ]);
+    });
+
+    it('reports nothing new for an abort during the backoff wait, and nothing for an abort before the first attempt', async () => {
+      let calls = 0;
+      server.use(
+        http.get(`${BASE}/slow`, () => {
+          calls++;
+          return new HttpResponse(null, { status: 503 });
+        }),
+      );
+      const clock = createFakeClock();
+      const ac = new AbortController();
+      const observer = recordingObserver();
+      const p = createFetchHttpClient({ clock, userAgent: 'ua' }).send(get('/slow'), ac.signal, observer);
+      await expect.poll(() => clock.pending()).toBe(1);
+      ac.abort();
+      await expect(p).rejects.toSatisfy(isAbortError);
+      expect(observer.attempts.map((a) => [a.attempt, a.outcome])).toEqual([[1, 'response']]);
+
+      const early = recordingObserver();
+      await expect(createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' }).send(get('/slow'), ac.signal, early)).rejects.toSatisfy(isAbortError);
+      expect(early.attempts).toEqual([]);
+      expect(calls).toBe(1);
+    });
+
+    it('swallows an observer exception: the request and its retries still complete', async () => {
+      let calls = 0;
+      server.use(http.get(`${BASE}/flaky`, () => (++calls < 2 ? new HttpResponse(null, { status: 504 }) : HttpResponse.json({}))));
+      let seen = 0;
+      const throwing: TransportObserver = {
+        onAttempt: () => {
+          seen++;
+          throw new Error('observer down');
+        },
+      };
+      const res = await createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' }).send(get('/flaky'), signal(), throwing);
+      expect(res.status).toBe(200);
+      expect(seen).toBe(2);
+      expect(calls).toBe(2);
+    });
+
+    it('works without an observer and never puts the URL, headers or token into an attempt', async () => {
+      server.use(http.get(`${BASE}/repos/:owner/:repo`, () => HttpResponse.json({})));
+      const observer = recordingObserver();
+      const client = createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' });
+      expect((await client.send(get('/repos/zz-owner/zz-repo?per_page=7', { authorization: 'Bearer synthetic-zz-token' }), signal())).status).toBe(200);
+      await client.send(get('/repos/zz-owner/zz-repo?per_page=7', { authorization: 'Bearer synthetic-zz-token' }), signal(), observer);
+      expect(observer.attempts).toHaveLength(1);
+      expect(Object.keys(observer.attempts[0] ?? {}).sort()).toEqual(['attempt', 'durationMs', 'outcome', 'status']);
+      const text = JSON.stringify(observer.attempts);
+      for (const s of ['zz-owner', 'zz-repo', 'per_page', 'synthetic-zz-token', 'example.com']) expect(text).not.toContain(s);
+    });
   });
 
   it('validates maxRetries', () => {

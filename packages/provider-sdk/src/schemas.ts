@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { ProviderAccount, ViewerEmails } from './contract.js';
 import type {
   BranchDTO,
+  CommitCoAuthorDTO,
   CommitDTO,
   CommitDetailDTO,
   CommitDetailEntryDTO,
@@ -86,6 +87,16 @@ const branch = z.strictObject({ name: nonEmpty, tipSha: sha });
 
 const commitVerification = availability(z.strictObject({ verified: z.boolean(), reason: z.string().exactOptional() }));
 
+/**
+ * One co-author: email and/or provider account id, nothing else (no name, no login: strict object). Each value is
+ * null or non-empty; dropping entries with neither, and the primary author, is the adapter's job (the contract
+ * checks verify it).
+ */
+const commitCoAuthor = z.strictObject({
+  email: nonEmpty.nullable(),
+  externalUserId: nonEmpty.nullable(),
+});
+
 const commit = z.strictObject({
   sha,
   parentShas: z.array(sha),
@@ -99,6 +110,7 @@ const commit = z.strictObject({
   message: z.string().nullable(),
   stats: diffStats.exactOptional(),
   verification: commitVerification.exactOptional(),
+  coAuthors: z.array(commitCoAuthor).max(20).exactOptional(),
 });
 
 const commitDetail = z.strictObject({
@@ -195,6 +207,7 @@ export const dtoSchemas = {
   repository,
   branch,
   commit,
+  commitCoAuthor,
   commitStats,
   commitDetail,
   commitDetailEntry,
@@ -243,6 +256,7 @@ export type DtoSchemaDriftChecks = [
   Assert<Same<z.output<typeof repository>, RepositoryDTO>>,
   Assert<Same<z.output<typeof branch>, BranchDTO>>,
   Assert<Same<z.output<typeof commit>, CommitDTO>>,
+  Assert<Same<z.output<typeof commitCoAuthor>, CommitCoAuthorDTO>>,
   Assert<Same<z.output<typeof commitStats>, CommitStatsDTO>>,
   Assert<Same<z.output<typeof commitDetail>, CommitDetailDTO>>,
   Assert<Same<z.output<typeof pullRequest>, PullRequestDTO>>,

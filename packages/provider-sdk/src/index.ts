@@ -13,6 +13,14 @@ export * from './errors.js';
 export type * from './infra.js';
 export { abortError, isAbortError, throwIfAborted } from './abort.js';
 export {
+  MAX_CO_AUTHORS,
+  MAX_CO_AUTHOR_LINE,
+  coAuthorTrailerEmail,
+  isPrimaryAuthorEntry,
+  parseCoAuthorTrailers,
+  toCoAuthors,
+} from './co-authors.js';
+export {
   classifyCommon,
   failureFromResponse,
   isSuccess,

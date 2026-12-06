@@ -1,7 +1,7 @@
 // Request guard (§9.5, §11.7): origin pinning, route allow-list, query rules, persisted GraphQL documents and
 // same-origin redirects. Every request goes through it, pagination URLs included (paginators call `send`).
 import type { AllowedRoute, AllowedRouteCategory, ProviderManifest, QueryRules } from '../contract.js';
-import type { HttpClient, HttpRequest, HttpResponse } from '../infra.js';
+import type { HttpClient, HttpRequest, HttpResponse, TransportObserver } from '../infra.js';
 import { isReadOnlyGraphqlDocument } from './graphql-document.js';
 import { RouteDeniedError } from './route-denied.js';
 
@@ -17,8 +17,9 @@ export interface RequestPolicy {
 }
 
 /**
- * One outbound request as seen by the guard (report §11.6 outbound audit log). It carries no token, header, query
- * value or concrete path: only the method, the host, the matched allow-list pattern and its category.
+ * One transport attempt of an outbound request as seen by the guard (report §11.6 outbound audit log, P6). It carries
+ * no token, header, query value or concrete path: only the method, the host, the matched allow-list pattern, its
+ * category, the attempt's status, duration and number.
  */
 export interface OutboundAuditEntry {
   method: HttpRequest['method'];
@@ -26,16 +27,21 @@ export interface OutboundAuditEntry {
   /** The `pathPattern` of the matched `allowedRoutes` entry, e.g. `/repos/{owner}/{repo}/commits`. */
   routeId: string;
   category: AllowedRouteCategory;
-  /** The response status, or null when the transport threw (network error, timeout, abort). */
+  /** The attempt's response status, or null when it produced none (network error, timeout, abort). */
   status: number | null;
   durationMs: number;
+  /** 1-based attempt number within one request handed to the transport; each redirect hop counts from 1 again. */
+  attempt: number;
 }
 
 export interface GuardedHttpClientOptions extends RequestPolicy {
   inner: HttpClient;
   /**
-   * Called once per request handed to the transport (each followed redirect is its own request). Errors thrown by
-   * the callback are swallowed. Transport-level retries inside one `inner.send` count as one request.
+   * Called once per transport attempt: the guard hands `inner.send` a TransportObserver and records every attempt it
+   * reports, transport-level retries included, as its own entry (attempt 1, 2, ...). When the inner client reports no
+   * attempt at all (a client that ignores the observer), the guard records exactly one entry with attempt 1 from its
+   * own timing. Each followed redirect is a separate request with its own attempts. Errors thrown by the callback are
+   * swallowed.
    */
   audit?: (entry: OutboundAuditEntry) => void;
   /** Milliseconds for `durationMs` (default `performance.now`). */
@@ -62,41 +68,58 @@ interface CompiledPolicy {
 /**
  * Wraps a transport with the request guard. Before `inner.send`, each request must pass {@link assertRequestAllowed}
  * for the given categories. 301/302/303/307/308 responses are followed at most 3 times, only when the `Location` URL
- * passes the same checks; otherwise `redirect_denied`.
+ * passes the same checks; otherwise `redirect_denied`. A caller's `observer` receives every attempt the inner transport
+ * reports, for each hop.
  */
 export function createGuardedHttpClient(o: GuardedHttpClientOptions): HttpClient {
   const policy = compilePolicy(o);
   const { inner, audit } = o;
   const now = o.now ?? (() => performance.now());
 
-  async function sendOnce(req: HttpRequest, route: AllowedRoute, signal: AbortSignal): Promise<HttpResponse> {
-    if (audit === undefined) return inner.send(req, signal);
-    const started = now();
-    let status: number | null = null;
-    try {
-      const res = await inner.send(req, signal);
-      status = res.status;
-      return res;
-    } finally {
+  async function sendOnce(req: HttpRequest, route: AllowedRoute, signal: AbortSignal, outer?: TransportObserver): Promise<HttpResponse> {
+    if (audit === undefined) return inner.send(req, signal, outer);
+    const record = (attempt: number, status: number | null, durationMs: number): void => {
       try {
-        audit({
-          method: req.method,
-          host: req.url.host,
-          routeId: route.pathPattern,
-          category: route.category,
-          status,
-          durationMs: Math.max(0, Math.round(now() - started)),
-        });
+        audit({ method: req.method, host: req.url.host, routeId: route.pathPattern, category: route.category, status, durationMs, attempt });
       } catch {
         // The audit log never breaks a request.
       }
+    };
+    const started = now();
+    let reported = 0;
+    let settled = false;
+    const observer: TransportObserver = {
+      onAttempt(a) {
+        // A report after `inner.send` settled cannot be told apart from a fabricated one: ignore it.
+        if (settled) return;
+        reported += 1;
+        const status = typeof a.status === 'number' && Number.isFinite(a.status) ? a.status : null;
+        const durationMs = Number.isFinite(a.durationMs) ? Math.max(0, Math.round(a.durationMs)) : 0;
+        record(reported, status, durationMs);
+        if (outer === undefined) return;
+        try {
+          outer.onAttempt(a);
+        } catch {
+          // A caller's observer never breaks a request either.
+        }
+      },
+    };
+    let status: number | null = null;
+    try {
+      const res = await inner.send(req, signal, observer);
+      status = res.status;
+      return res;
+    } finally {
+      settled = true;
+      // Fallback for a transport that does not report attempts: one entry, so the request is still audited.
+      if (reported === 0) record(1, status, Math.max(0, Math.round(now() - started)));
     }
   }
 
   return {
-    async send(req: HttpRequest, signal: AbortSignal): Promise<HttpResponse> {
+    async send(req: HttpRequest, signal: AbortSignal, observer?: TransportObserver): Promise<HttpResponse> {
       let current = req;
-      let res = await sendOnce(current, check(policy, req), signal);
+      let res = await sendOnce(current, check(policy, req), signal, observer);
       for (let hops = 0; REDIRECT_STATUSES.has(res.status); hops++) {
         const location = res.headers['location'];
         if (location === undefined || location === '') return res;
@@ -110,7 +133,7 @@ export function createGuardedHttpClient(o: GuardedHttpClientOptions): HttpClient
           throw new RouteDeniedError('redirect_denied');
         }
         current = next;
-        res = await sendOnce(current, route, signal);
+        res = await sendOnce(current, route, signal, observer);
       }
       return res;
     },
