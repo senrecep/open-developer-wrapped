@@ -179,6 +179,48 @@ describe('loadConfig', () => {
     });
   });
 
+  describe('extra provider instances (P8-A31)', () => {
+    const name = providerEnvName(SELF_MANAGED, 'EXTRA_BASE_URLS');
+
+    it('reads ODW_<ID>_EXTRA_BASE_URLS as a comma-separated list, each entry trimmed and kept as written', () => {
+      const { config, warnings } = loadConfig({ [name]: ' https://forge-a.example.com , https://forge-b.example.com/tools/ ,' }, '/');
+      expect(config.providerExtraBaseUrls).toEqual({ [SELF_MANAGED]: ['https://forge-a.example.com', 'https://forge-b.example.com/tools/'] });
+      expect(warnings).toEqual([]);
+      expect(loadConfig({}, '/').config.providerExtraBaseUrls).toEqual({});
+      expect(loadConfig({ [name]: ' , ' }, '/').config.providerExtraBaseUrls).toEqual({});
+    });
+
+    it('ignores the list of a provider that is not enabled or is cloud only', () => {
+      expect(loadConfig({ ODW_PROVIDERS: CLOUD_ONLY, [name]: 'http://bad.example.com' }, '/').config.providerExtraBaseUrls).toEqual({});
+      expect(loadConfig({ [providerEnvName(CLOUD_ONLY, 'EXTRA_BASE_URLS')]: 'http://user:pw@bad host/' }, '/').config.providerExtraBaseUrls).toEqual({});
+    });
+
+    it('checks every entry like a base URL and never echoes it', () => {
+      const secret = ['hunter2', 'extra', 'url'].join('-');
+      for (const [raw, fragment] of [
+        ['http://forge.example.com', 'must use https'],
+        [`https://admin:${secret}@forge.example.com`, 'must not contain credentials'],
+        ['https://forge.example.com/?q=1', 'must not contain a query'],
+      ] as const) {
+        let caught: unknown;
+        try {
+          loadConfig({ [name]: `https://ok.example.com,${raw}` }, '/');
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(ConfigError);
+        expect((caught as ConfigError).message).toBe(`${name} ${fragment}`);
+        expect((caught as ConfigError).message).not.toContain(secret);
+      }
+    });
+
+    it('refuses more than 16 instances', () => {
+      const list = (n: number) => Array.from({ length: n }, (_, i) => `https://forge-${i}.example.com`).join(',');
+      expect(loadConfig({ [name]: list(16) }, '/').config.providerExtraBaseUrls[SELF_MANAGED]).toHaveLength(16);
+      expect(() => loadConfig({ [name]: list(17) }, '/')).toThrow(`${name} lists more than 16 instances`);
+    });
+  });
+
   describe('commit-walk settings', () => {
     it('defaults: filtered mode above 20,000 commits per year, provider walk caps', () => {
       const { config } = loadConfig({}, '/');

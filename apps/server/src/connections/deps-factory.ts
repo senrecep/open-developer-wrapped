@@ -1,5 +1,7 @@
 // Builds the ProviderDeps every adapter receives (report §9.4, §9.5): the guarded HTTP clients, one process-wide rate
-// governor per provider, the credential handle, the clock and a redacting logger.
+// governor per provider instance, the credential handle, the clock and a redacting logger. A connection is served by
+// the factory of the instance it was created against (P8-A31): its manifest (route allow-list, hosts, rate buckets)
+// and GraphQL documents, never another instance's.
 import type { ConnectionId, ProviderId } from '@odw/domain';
 import {
   createFetchHttpClient,
@@ -23,6 +25,7 @@ import {
   type RedactingLogger,
 } from '@odw/provider-sdk';
 import { noCredentials } from './credential-source.js';
+import { factoryForInstance, instanceRootKey } from './instances.js';
 import type { ConnectionRecord } from './ports.js';
 
 /** Route categories of the two guarded clients: sync code reads, the auth module exchanges and revokes tokens. */
@@ -93,18 +96,22 @@ export function createProviderDepsFactory(o: DepsFactoryOptions, sdk: DepsFactor
   // One transport for the process; guards and governors wrap it per provider and connection.
   let transport: HttpClient | undefined;
   const inner = () => (transport ??= sdk.createFetchHttpClient({ clock: o.clock, userAgent: o.userAgent }));
-  const governors = new Map<ProviderId, RateGovernor>();
+  // Keyed by provider and instance root: two instances of one provider (github.com and a GHES host) have separate
+  // budgets. Within one, buckets are per host and provider user (rate_bucket_state), so connections of one account
+  // share a budget and connections of different accounts do not (§9.4).
+  const governors = new Map<string, RateGovernor>();
   const baseUrls = new Map<string, { url: URL; validatedAt: number }>();
 
-  function governorFor(manifest: ProviderManifest): RateGovernor {
-    let g = governors.get(manifest.id);
+  function governorFor(manifest: ProviderManifest, instanceBaseUrl: string): RateGovernor {
+    const key = `${manifest.id}\u0000${instanceRootKey(instanceBaseUrl) ?? instanceBaseUrl}`;
+    let g = governors.get(key);
     if (g === undefined) {
       g = sdk.createRateGovernor({
         clock: o.clock,
         seeds: manifest.rateBuckets,
         ...(o.governorStore !== undefined ? { store: o.governorStore } : {}),
       });
-      governors.set(manifest.id, g);
+      governors.set(key, g);
     }
     return g;
   }
@@ -125,7 +132,7 @@ export function createProviderDepsFactory(o: DepsFactoryOptions, sdk: DepsFactor
 
   async function depsFor(target: ProviderTarget, handle: CredentialHandle, signal: AbortSignal): Promise<ProviderDeps> {
     signal.throwIfAborted();
-    const factory = o.registry.get(target.provider);
+    const factory = factoryForInstance(o.registry, target.provider, target.instanceBaseUrl);
     const manifest = factory.manifest;
     const baseUrl = await baseUrlFor(target.instanceBaseUrl);
     const docs = factory.graphqlDocuments !== undefined ? { graphqlDocuments: factory.graphqlDocuments } : {};
@@ -136,7 +143,7 @@ export function createProviderDepsFactory(o: DepsFactoryOptions, sdk: DepsFactor
     return {
       http: guarded(READ_CATEGORIES),
       authHttp: guarded(AUTH_CATEGORIES),
-      governor: governorFor(manifest),
+      governor: governorFor(manifest, target.instanceBaseUrl),
       credentials: handle,
       clock: o.clock,
       logger: o.logger.child({ provider: target.provider, connectionId: target.id }),
@@ -146,7 +153,7 @@ export function createProviderDepsFactory(o: DepsFactoryOptions, sdk: DepsFactor
 
   async function adapterFor(target: ProviderTarget, handle: CredentialHandle, signal: AbortSignal): Promise<ProviderAdapter> {
     const deps = await depsFor(target, handle, signal);
-    return o.registry.get(target.provider).create(deps, {
+    return factoryForInstance(o.registry, target.provider, target.instanceBaseUrl).create(deps, {
       connectionId: target.id,
       instanceBaseUrl: target.instanceBaseUrl,
       authMethodId: target.authMethodId,

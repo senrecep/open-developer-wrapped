@@ -6,7 +6,7 @@ import type { ReattributeResult, SyncEngine } from '@odw/sync';
 
 export type ConnectionRecord = ConnectionRow;
 export type ConnectionStatus = ConnectionRow['status'];
-export type NewConnection = Omit<ConnectionRow, 'createdAt' | 'status'>;
+export type NewConnection = Omit<ConnectionRow, 'createdAt' | 'status' | 'label'>;
 export type DisconnectMode = 'keep_data' | 'delete_data';
 
 /** The natural key (provider, instance, account, credential scope) is already connected. */
@@ -30,6 +30,8 @@ export interface ConnectionStore {
   list(): ConnectionRecord[];
   setStatus(id: ConnectionId, status: ConnectionStatus): void;
   updateValidation(id: ConnectionId, v: { scopes: string[]; writeCapable: boolean; login: string }): void;
+  /** Sets or (null) clears the user's name for the connection; false when it does not exist. */
+  setLabel(id: ConnectionId, label: string | null): boolean;
   /** Deletes the credentials and cancels jobs; keep_data disables the connection, delete_data removes its rows. */
   disconnect(id: ConnectionId, mode: DisconnectMode): { deletedRows: number };
   /** The capabilities sync resolved and stored for the connection on discover; null when none (or unreadable). */

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGovernorStore, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
-import { createProviderRegistry, validateBaseUrl, type ProviderRegistry } from '@odw/provider-sdk';
+import { createProviderRegistry, validateBaseUrl, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import type { Hono } from 'hono';
 import { createApp } from '../app.js';
 import { createAuth } from '../auth.js';
@@ -14,6 +14,7 @@ import { createCredentialSource, type ConnectionCredentials, type CredentialSour
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from '../connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from '../connections/deps-factory.js';
 import type { ConnectionStore, SyncEnginePort } from '../connections/ports.js';
+import { instanceLabelOf, type InstanceRegistry, type ProviderInstance } from '../connections/instances.js';
 import { createConnectionsService, type ConnectionsService } from '../connections/service.js';
 import { createLogger, createRedactingLogger, type Logger } from '../logger.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
@@ -60,6 +61,11 @@ export interface P2HarnessOptions {
   syncEngine?: SyncEnginePort;
   /** Pending items an opt-in would fetch (sync's selector in production). Default: 0 for every capability. */
   optInPending?: (connectionId: string, capability: string) => number;
+  /**
+   * Roots of extra instances of the fake provider (P8-A31), as ODW_<ID>_EXTRA_BASE_URLS lists them: each is served by
+   * a fake factory whose API and sign-in hosts are that root, built without the OAuth app values (token methods only).
+   */
+  extraInstances?: readonly string[];
 }
 
 export interface P2Harness {
@@ -99,6 +105,27 @@ const NO_KEYRING: CredentialSourceOptions['keyring'] = {
   byId: new Map(),
 };
 
+/** A registry of `primary` that also lists one fake instance per extra root (the shape loadProviderRegistry builds). */
+function withInstances(primary: ProviderFactory, extraRoots: readonly string[]): InstanceRegistry {
+  const registry = createProviderRegistry();
+  registry.register(primary);
+  const instance = (factory: ProviderFactory, isPrimary: boolean): ProviderInstance => ({
+    baseUrl: factory.manifest.defaultBaseUrl ?? '',
+    label: instanceLabelOf(factory.manifest),
+    primary: isPrimary,
+    oauth: isPrimary,
+    factory,
+  });
+  const list = [
+    instance(primary, true),
+    ...extraRoots.map((root) => {
+      const inner = createFakeProvider({});
+      return instance({ ...inner, manifest: { ...inner.manifest, defaultBaseUrl: root, authOrigin: new URL(root).origin } }, false);
+    }),
+  ];
+  return { register: (f) => registry.register(f), get: (id) => registry.get(id), list: () => registry.list(), instances: (id) => (id === primary.manifest.id ? list : []) };
+}
+
 export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   const dir = mkdtempSync(join(tmpdir(), 'odw-p2-test-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
@@ -118,12 +145,12 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   const routedEngine: SyncEnginePort = o.syncEngine ?? engine;
 
   const client = o.client ?? { id: true, secret: true };
-  const registry = createProviderRegistry();
-  registry.register(
+  const registry = withInstances(
     createFakeProvider({
       ...(client.id ? { clientId: FAKE_CLIENT_ID } : {}),
       ...(client.secret ? { clientSecret: FAKE_CLIENT_SECRET } : {}),
     }),
+    o.extraInstances ?? [],
   );
 
   const connections = dbConnectionStore(handle.db);

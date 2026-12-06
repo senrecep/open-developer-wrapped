@@ -11,7 +11,7 @@ const DATA_MODES: Readonly<Record<string, DisconnectMode>> = { keep: 'keep_data'
 const RETURN_PATH = '/connections';
 const returnUrl = (key: 'connected' | 'error', value: string) => `${RETURN_PATH}?${key}=${encodeURIComponent(value)}`;
 
-/** `/api/connections/*`: token, device and web connect; disconnect; manual sync; coverage; opt-ins. */
+/** `/api/connections/*`: token, device and web connect; rename; disconnect; manual sync; coverage; opt-ins. */
 export function connectionRoutes(service: ConnectionsService, logger: Logger): Hono<ApiEnv> {
   const r = new Hono<ApiEnv>();
   const signalOf = (c: { req: { raw: Request } }) => c.req.raw.signal;
@@ -48,7 +48,13 @@ export function connectionRoutes(service: ConnectionsService, logger: Logger): H
 
   r.get('/oauth/:provider/start', async (c) => {
     try {
-      const url = await service.startWeb(c.req.param('provider'), c.req.query('authMethodId'), c.get('session').user.id, signalOf(c));
+      const url = await service.startWeb(
+        c.req.param('provider'),
+        c.req.query('authMethodId'),
+        c.get('session').user.id,
+        signalOf(c),
+        c.req.query('instanceBaseUrl'),
+      );
       return c.redirect(url.toString(), 302);
     } catch (err) {
       if (err instanceof ConnectionError) return c.redirect(returnUrl('error', err.code), 302);
@@ -56,6 +62,9 @@ export function connectionRoutes(service: ConnectionsService, logger: Logger): H
       return c.redirect(returnUrl('error', 'oauth_failed'), 302);
     }
   });
+
+  // 200 `{ connection }`: `{ label: "Work" }` names the connection, `{ label: null }` clears its name.
+  r.patch('/:id', (c) => handle(c, async () => c.json({ connection: service.rename(c.req.param('id'), await jsonBody(c)) })));
 
   // 200 `{ revoke, dataDeleted, instanceBaseUrl }` (DisconnectView): revoke is revoked | not_supported | failed |
   // skipped_instance_changed (the configured instance differs from the stored one, so nothing was sent) |

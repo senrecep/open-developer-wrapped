@@ -65,12 +65,12 @@ function exampleNames(text: string): Set<string> {
 }
 
 const configNames = envNamesReadIn(read('apps/server/src/config.ts'));
-// config.ts reads ODW_<ID>_CLIENT_ID / _SECRET for every known provider, and ODW_<ID>_BASE_URL for the
-// self-managed-capable ones, through providerClientsFromEnv (providers.ts).
+// config.ts reads ODW_<ID>_CLIENT_ID / _SECRET for every known provider, and ODW_<ID>_BASE_URL and
+// ODW_<ID>_EXTRA_BASE_URLS (P8-A31) for the self-managed-capable ones, through providerClientsFromEnv (providers.ts).
 const providerNames = Object.keys(PROVIDER_LOADERS).flatMap((id) => [
   providerEnvName(id, 'CLIENT_ID'),
   providerEnvName(id, 'CLIENT_SECRET'),
-  ...(SELF_MANAGED_CAPABLE.has(id) ? [providerEnvName(id, 'BASE_URL')] : []),
+  ...(SELF_MANAGED_CAPABLE.has(id) ? [providerEnvName(id, 'BASE_URL'), providerEnvName(id, 'EXTRA_BASE_URLS')] : []),
 ]);
 const readNames = new Set([...configNames, ...providerNames]);
 const docs = documentedNames(read('docs/env-reference.md'));
@@ -89,7 +89,8 @@ describe('environment contract (config.ts, docs/env-reference.md, .env.example)'
   it('extracts a plausible set from config.ts', () => {
     for (const name of ['ODW_PUBLIC_URL', 'PORT', 'ODW_DATA_DIR', 'APP_ENCRYPTION_KEY', 'SESSION_SECRET']) expect(configNames, name).toContain(name);
     expect(providerNames.length).toBeGreaterThan(0);
-    expect(providerNames.filter((n) => n.endsWith('_BASE_URL'))).toHaveLength(SELF_MANAGED_CAPABLE.size);
+    expect(providerNames.filter((n) => n.endsWith('_BASE_URL') && !n.endsWith('_EXTRA_BASE_URL'))).toHaveLength(SELF_MANAGED_CAPABLE.size);
+    expect(providerNames.filter((n) => n.endsWith('_EXTRA_BASE_URLS'))).toHaveLength(SELF_MANAGED_CAPABLE.size);
   });
 
   it.each([...readNames].sort())('%s is documented in the env-reference table', (name) => {

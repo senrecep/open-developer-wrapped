@@ -89,8 +89,15 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     const clientId = config.providerClientIds[id];
     const clientSecret = secrets.providerClientSecrets[id];
     const baseUrl = config.providerBaseUrls[id];
-    // ODW_<ID>_BASE_URL (self-managed instance) becomes the provider's default base URL for new connections.
-    clients[id] = { clientId, clientSecret, ...(baseUrl !== undefined ? { baseUrl } : {}) };
+    const extraBaseUrls = config.providerExtraBaseUrls[id];
+    // ODW_<ID>_BASE_URL (self-managed instance) becomes the provider's default base URL for new connections;
+    // ODW_<ID>_EXTRA_BASE_URLS adds further instances of the same provider (token methods only, P8-A31).
+    clients[id] = {
+      clientId,
+      clientSecret,
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(extraBaseUrls !== undefined && extraBaseUrls.length > 0 ? { extraBaseUrls } : {}),
+    };
     configured[id] = { clientId: clientId !== undefined, clientSecret: clientSecret !== undefined };
   }
   const registry = await wiring.loadRegistry({ ids: config.providers, clients });
@@ -197,7 +204,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       publicOrigin: config.publicOrigin,
       clock: wiring.clock,
       logger: sdkLogger.child({ component: 'connections' }),
-      // P7-SEC-1: a connection whose stored instance differs from the configured one is never sent a revoke.
+      // P7-SEC-1: a connection whose stored instance is no longer configured (primary or extra) is never sent a revoke.
       instanceChanged: (conn) => connectionInstanceChanged(registry, conn),
     });
 

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { CidrError, parseCidrList } from './client-ip.js';
 import { DEFAULT_BACKUP_RETENTION_DAYS, DEFAULT_DB_SIZE_WARN_MB, DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { assertValidCron, DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
-import { parseProviderIds, providerClientsFromEnv, providerEnvName, UnknownProviderError } from './providers.js';
+import { MAX_EXTRA_INSTANCES, parseProviderIds, providerClientsFromEnv, providerEnvName, UnknownProviderError } from './providers.js';
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -42,6 +42,12 @@ export interface ServerConfig {
    * cloud default. Whether the host resolves to a public address is checked per connection (deps-factory).
    */
   providerBaseUrls: Record<string, string>;
+  /**
+   * ODW_<ID>_EXTRA_BASE_URLS per enabled self-managed-capable provider (P8-A31): the roots of further instances of the
+   * same provider (for example github.com next to a GitHub Enterprise Server set in ODW_GITHUB_BASE_URL), each checked
+   * like a base URL. Absent: one instance. Extra instances offer the token methods only.
+   */
+  providerExtraBaseUrls: Record<string, string[]>;
   /** ODW_BACKUP_DIR (absolute): where the maintenance job writes `odw-YYYY-MM-DD.db`; null turns scheduled backups off. */
   backupDir: string | null;
   /** ODW_BACKUP_RETENTION_DAYS: dated backups kept (1-365). */
@@ -239,8 +245,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   const providerClientIds: Record<string, string> = {};
   const providerClientSecrets: Record<string, string> = {};
   const providerBaseUrls: Record<string, string> = {};
+  const providerExtraBaseUrls: Record<string, string[]> = {};
   for (const [id, c] of Object.entries(clients)) {
     if (c.baseUrl !== undefined) providerBaseUrls[id] = parseProviderBaseUrl(providerEnvName(id, 'BASE_URL'), c.baseUrl);
+    if (c.extraBaseUrls !== undefined) {
+      const name = providerEnvName(id, 'EXTRA_BASE_URLS');
+      if (c.extraBaseUrls.length > MAX_EXTRA_INSTANCES) throw new ConfigError(`${name} lists more than ${MAX_EXTRA_INSTANCES} instances`);
+      providerExtraBaseUrls[id] = c.extraBaseUrls.map((u) => parseProviderBaseUrl(name, u));
+    }
     if (c.clientId !== undefined) providerClientIds[id] = c.clientId;
     if (c.clientSecret !== undefined) providerClientSecrets[id] = c.clientSecret;
     if (c.clientSecret !== undefined && c.clientId === undefined) {
@@ -265,6 +277,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     allowPrivateProviderHosts: allowPrivate === '1',
     providerClientIds,
     providerBaseUrls,
+    providerExtraBaseUrls,
     backupDir: e.ODW_BACKUP_DIR !== undefined ? abs(e.ODW_BACKUP_DIR.trim()) : null,
     backupRetentionDays,
     maintenanceCron,

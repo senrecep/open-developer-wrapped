@@ -4,6 +4,7 @@ import { asConnectionId } from '@odw/domain';
 import { isProviderFailure, type ConnectionConfig, type ProviderFactory } from '@odw/provider-sdk';
 import { createTestDeps, type TestDeps } from '@odw/provider-sdk/testkit';
 import { describe, expect, it } from 'vitest';
+import { instancesOf } from './connections/instances.js';
 import { createFakeProvider } from './test-support/fake-provider.js';
 import { FAKE_CLIENT_ID, FAKE_PROVIDER_ID } from './test-support/fixtures/provider.js';
 import {
@@ -18,6 +19,7 @@ import {
   providerClientsFromEnv,
   providerEnvName,
   SELF_MANAGED_CAPABLE,
+  splitExtraBaseUrls,
   UnknownProviderError,
   type ProviderClientConfig,
   type ProviderLoaders,
@@ -339,5 +341,137 @@ describe('pinConfiguredInstance', () => {
       expectReauth(() => factory.create(depsFor(factory, root), connFor(factory, `https://forge-old-${i}.example.com`)));
       expect(deps.requests).toEqual([]);
     });
+  });
+});
+
+describe('extra instances (P8-A31)', () => {
+  const [API_V3_PROVIDER = ''] = SELF_MANAGED.filter((id) => id === FAKE_PROVIDER_ID);
+  const [ROOT_ONLY_PROVIDER = ''] = SELF_MANAGED.filter((id) => id !== FAKE_PROVIDER_ID);
+  const secret = ['synthetic', 'extra', 'secret', '91c2'].join('-');
+
+  /** A fake provider whose manifest takes the configured base URL (and its origin for sign-in), recording what each build received. */
+  function instanceLoaders() {
+    const received: ProviderClientConfig[] = [];
+    const loaders: ProviderLoaders = {
+      [FAKE_PROVIDER_ID]: async () => (client) => {
+        received.push(client);
+        const inner = createFakeProvider({});
+        if (client.baseUrl === undefined) return inner;
+        return { ...inner, manifest: { ...inner.manifest, defaultBaseUrl: client.baseUrl, authOrigin: new URL(client.baseUrl).origin } };
+      },
+    };
+    return { loaders, received };
+  }
+
+  it('reads ODW_<ID>_EXTRA_BASE_URLS (comma separated, trimmed) only for self-managed-capable providers', () => {
+    expect(splitExtraBaseUrls(undefined)).toBeUndefined();
+    expect(splitExtraBaseUrls(' , ')).toBeUndefined();
+    expect(splitExtraBaseUrls(' https://a.example.test ,, https://b.example.test/x ')).toEqual(['https://a.example.test', 'https://b.example.test/x']);
+    const env: NodeJS.ProcessEnv = {};
+    for (const id of [...SELF_MANAGED, CLOUD_ONLY]) env[providerEnvName(id, 'EXTRA_BASE_URLS')] = 'https://extra.example.test';
+    const clients = providerClientsFromEnv([...SELF_MANAGED, CLOUD_ONLY], env);
+    for (const id of SELF_MANAGED) expect(clients[id]?.extraBaseUrls).toEqual(['https://extra.example.test']);
+    expect(Object.hasOwn(clients[CLOUD_ONLY] ?? {}, 'extraBaseUrls')).toBe(false);
+    expect(providerEnvName('acme', 'EXTRA_BASE_URLS')).toBe('ODW_ACME_EXTRA_BASE_URLS');
+  });
+
+  it('builds the primary with the OAuth app values and every extra instance with its base URL only', async () => {
+    const f = instanceLoaders();
+    const registry = await loadProviderRegistry(
+      {
+        ids: [FAKE_PROVIDER_ID],
+        clients: { [FAKE_PROVIDER_ID]: { clientId: FAKE_CLIENT_ID, clientSecret: secret, extraBaseUrls: ['https://ghe-a.example.test', 'https://ghe-b.example.test/'] } },
+      },
+      { loaders: f.loaders },
+    );
+    expect(f.received).toEqual([{ clientId: FAKE_CLIENT_ID, clientSecret: secret }, { baseUrl: 'https://ghe-a.example.test' }, { baseUrl: 'https://ghe-b.example.test/' }]);
+    const list = registry.instances(FAKE_PROVIDER_ID);
+    expect(list.map((i) => [i.baseUrl, i.label, i.primary, i.oauth])).toEqual([
+      ['https://api.github.com', 'github.com', true, true],
+      ['https://ghe-a.example.test', 'ghe-a.example.test', false, false],
+      ['https://ghe-b.example.test/', 'ghe-b.example.test', false, false],
+    ]);
+    // The registered factory is the primary's (its manifest is what `registry.get(id).manifest` readers see).
+    expect(registry.get(FAKE_PROVIDER_ID).manifest.defaultBaseUrl).toBe('https://api.github.com');
+    expect(registry.list()).toHaveLength(1);
+    expect(registry.instances('nosuchforge')).toEqual([]);
+    expect(instancesOf(registry, FAKE_PROVIDER_ID)).toBe(list);
+  });
+
+  it('routes each connection to the factory of its own instance and refuses one of no configured instance', async () => {
+    const f = instanceLoaders();
+    const registry = await loadProviderRegistry({ ids: [FAKE_PROVIDER_ID], clients: { [FAKE_PROVIDER_ID]: { extraBaseUrls: ['https://ghe.example.test'] } } }, { loaders: f.loaders });
+    const factory = registry.get(FAKE_PROVIDER_ID);
+    const token = { reveal: () => 'synthetic-route-token' };
+    const deps = (baseUrl: string) =>
+      createTestDeps({ manifest: factory.manifest, baseUrl, credentials: { kind: 'token', authMethodId: factory.manifest.authMethods[0]?.id ?? '', token } });
+    const conn = (instanceBaseUrl: string): ConnectionConfig => ({ connectionId: asConnectionId('conn-route-1'), instanceBaseUrl, authMethodId: factory.manifest.authMethods[0]?.id ?? '' });
+    expect(factory.create(deps('https://api.github.com'), conn('https://api.github.com'))).toBeDefined();
+    expect(factory.create(deps('https://ghe.example.test'), conn('https://GHE.example.test/'))).toBeDefined();
+    const other = deps('https://old.example.test');
+    let thrown: unknown;
+    try {
+      factory.create(other, conn('https://old.example.test'));
+    } catch (e) {
+      thrown = e;
+    }
+    expect(isProviderFailure(thrown) && thrown.error).toEqual({ kind: 'AuthExpired', refreshable: false });
+    expect(other.logs).toEqual([{ level: 'warn', fields: { event: 'connection.instance_changed', provider: FAKE_PROVIDER_ID }, msg: expect.any(String) }]);
+    expect(JSON.stringify(other.logs)).not.toContain('old.example.test');
+    expect(JSON.stringify(other.logs)).not.toContain('synthetic-route-token');
+    expect(other.requests).toEqual([]);
+    // Disconnect skips the revoke only for a connection of no configured instance.
+    expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://ghe.example.test/' })).toBe(false);
+    expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://api.github.com' })).toBe(false);
+    expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://old.example.test' })).toBe(true);
+  });
+
+  it('refuses an instance listed twice, or the primary listed again, without echoing the URL', async () => {
+    const f = instanceLoaders();
+    for (const client of [
+      { extraBaseUrls: ['https://ghe.example.test', 'https://GHE.example.test/'] },
+      { baseUrl: 'https://ghe.example.test', extraBaseUrls: ['https://ghe.example.test'] },
+      { extraBaseUrls: ['https://api.github.com/'] },
+    ]) {
+      const err = await loadProviderRegistry({ ids: [FAKE_PROVIDER_ID], clients: { [FAKE_PROVIDER_ID]: client } }, { loaders: f.loaders }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ProviderConfigError);
+      expect((err as Error).message).toContain(providerEnvName(FAKE_PROVIDER_ID, 'EXTRA_BASE_URLS'));
+      expect((err as Error).message).not.toContain('example.test');
+      expect((err as Error).message).not.toContain('api.github.com');
+    }
+  });
+
+  it('builds real extra instances of both self-managed providers, each pinned to its own root', async () => {
+    expect(API_V3_PROVIDER).not.toBe('');
+    expect(ROOT_ONLY_PROVIDER).not.toBe('');
+    const registry = await loadProviderRegistry({
+      ids: SELF_MANAGED,
+      clients: {
+        [API_V3_PROVIDER]: { clientId: FAKE_CLIENT_ID, clientSecret: secret, extraBaseUrls: ['https://ghe.example.test/api/v3'] },
+        [ROOT_ONLY_PROVIDER]: { extraBaseUrls: ['https://example.test/gitlab'] },
+      },
+    });
+    const ghes = registry.instances(API_V3_PROVIDER)[1];
+    expect(ghes).toMatchObject({ baseUrl: 'https://ghe.example.test', label: 'ghe.example.test', primary: false, oauth: false });
+    const gl = registry.instances(ROOT_ONLY_PROVIDER)[1];
+    expect(gl).toMatchObject({ baseUrl: 'https://example.test/gitlab', label: 'example.test/gitlab', primary: false, oauth: false });
+    // The extra instance's manifest is its own: both pinned origins are on its host, never the primary's.
+    expect(ghes?.factory.manifest.defaultBaseUrl).toBe('https://ghe.example.test');
+    expect(new URL(ghes?.factory.manifest.authOrigin ?? 'https://ghe.example.test').host).toBe('ghe.example.test');
+    expect(registry.get(API_V3_PROVIDER).manifest.defaultBaseUrl).not.toBe('https://ghe.example.test');
+  });
+
+  it('treats a github.com URL listed as an extra instance as the cloud primary listed twice', async () => {
+    const err = await loadProviderRegistry({ ids: [API_V3_PROVIDER], clients: { [API_V3_PROVIDER]: { extraBaseUrls: ['https://github.com'] } } }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderConfigError);
+  });
+
+  it('names ODW_<ID>_EXTRA_BASE_URLS when the provider refuses an extra instance root', async () => {
+    const err = await loadProviderRegistry({ ids: [ROOT_ONLY_PROVIDER], clients: { [ROOT_ONLY_PROVIDER]: { extraBaseUrls: ['https://forge.example.test/api/v4'] } } }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ProviderConfigError);
+    expect((err as Error).message.startsWith(`${providerEnvName(ROOT_ONLY_PROVIDER, 'EXTRA_BASE_URLS')} is not accepted by the ${ROOT_ONLY_PROVIDER} provider: `)).toBe(true);
+    expect((err as Error).message).not.toContain('forge.example.test');
   });
 });

@@ -22,6 +22,7 @@ import type { CoverageReport, RunView } from '@odw/sync';
 import { z } from 'zod';
 import { inMemoryCredentials, REFRESH_SKEW_MS, type ConnectionCredentials } from './credential-source.js';
 import type { ProviderDepsFactory, ProviderTarget } from './deps-factory.js';
+import { findInstance, instanceLabelOf, listInstances, type ProviderInstance } from './instances.js';
 import {
   ConnectionError,
   DuplicateConnection,
@@ -63,6 +64,21 @@ export type TokenExtraField = 'email' | 'username';
 export interface ProviderView {
   id: string;
   displayName: string;
+  /** The primary instance's methods (the same as `instances[0].authMethods` when it is listed). */
+  authMethods: AuthMethodView[];
+  /**
+   * Every instance of the provider this server serves, primary first (P8-A31). One entry unless the operator listed
+   * extra instances in ODW_<ID>_EXTRA_BASE_URLS; an extra instance offers token methods only.
+   */
+  instances: InstanceView[];
+}
+
+export interface InstanceView {
+  /** The instance root stored on its connections; send it as `instanceBaseUrl` to connect to this instance. */
+  baseUrl: string;
+  /** Host (and path) to show, e.g. `github.com` or `ghe.example.com`. */
+  label: string;
+  primary: boolean;
   authMethods: AuthMethodView[];
 }
 
@@ -70,6 +86,12 @@ export interface ConnectionView {
   id: string;
   provider: string;
   login: string;
+  /** The instance root the connection was created against (never contains credentials). */
+  instanceBaseUrl: string;
+  /** The configured instance's label, or the stored root's host when that instance is no longer configured. */
+  instanceLabel: string;
+  /** The user's name for the connection (PATCH /api/connections/:id), or null. */
+  label: string | null;
   authMethodId: string;
   status: ConnectionRecord['status'];
   writeCapable: boolean;
@@ -152,7 +174,7 @@ export interface ConnectionsService {
   startDevice(body: unknown, userId: string, signal: AbortSignal): Promise<DeviceStartView>;
   pollDevice(body: unknown, userId: string, signal: AbortSignal): Promise<DevicePollView>;
   /** The provider authorization URL to redirect the browser to. */
-  startWeb(provider: string, authMethodId: string | undefined, userId: string, signal: AbortSignal): Promise<URL>;
+  startWeb(provider: string, authMethodId: string | undefined, userId: string, signal: AbortSignal, instanceBaseUrl?: string): Promise<URL>;
   completeWeb(p: { code?: string | undefined; state?: string | undefined; error?: string | undefined }, userId: string, signal: AbortSignal): Promise<ConnectionView>;
   disconnect(id: string, mode: DisconnectMode, signal: AbortSignal): Promise<DisconnectView>;
   requestSync(id: string): { runId: string; deduped: boolean };
@@ -161,21 +183,36 @@ export interface ConnectionsService {
   listOptIns(id: string): OptInView[];
   /** Turns one opt-in on or off; turning it on queues a sync of the connection. */
   setOptIn(id: string, capability: string, body: unknown): OptInView;
+  /** Names the connection (`{ label: string }`, 1-64 characters) or clears its name (`{ label: null }`). */
+  rename(id: string, body: unknown): ConnectionView;
   /** Drops every pending device and web flow (shutdown). */
   clearFlows(): void;
 }
 
 const idSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/);
+/** An instance root as listed by GET /api/providers; matched against the configured instances, never fetched as is. */
+const instanceSchema = z.string().min(1).max(2048);
 const tokenBodySchema = z.object({
   provider: idSchema,
   authMethodId: idSchema,
+  instanceBaseUrl: instanceSchema.optional(),
   token: z.string().trim().min(1).max(4096),
   acknowledgeWriteScope: z.boolean().optional(),
   username: z.string().trim().min(1).max(254).optional(),
   email: z.string().trim().max(254).pipe(z.email()).optional(),
 });
 const EXTRA_FIELDS: readonly TokenExtraField[] = ['username', 'email'];
-const deviceStartSchema = z.object({ provider: idSchema, authMethodId: idSchema });
+const deviceStartSchema = z.object({ provider: idSchema, authMethodId: idSchema, instanceBaseUrl: instanceSchema.optional() });
+/** Longest connection name. */
+export const MAX_CONNECTION_LABEL_LENGTH = 64;
+// Trimmed, 1-64 characters, no control characters (C0, DEL, C1) and no line or paragraph separators.
+const labelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_CONNECTION_LABEL_LENGTH)
+  .refine((v) => !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v));
+const renameBodySchema = z.object({ label: labelSchema.nullable() }).strict();
 const devicePollSchema = z.object({ flowId: z.string().min(1).max(128) });
 const optInBodySchema = z.object({ enabled: z.boolean() });
 
@@ -195,6 +232,7 @@ export function estimatedHours(pendingItems: number, requestsPerItem: number, re
 const KNOWN_CHECK_CODES = new Set(['auth_expired', 'missing_scope', 'forbidden_scope_present', 'pending_approval', 'instance_version_too_old']);
 
 const invalidBody = () => new ConnectionError(400, 'invalid_body');
+const unknownInstance = () => new ConnectionError(400, 'unknown_instance');
 const methodUnavailable = () => new ConnectionError(422, 'method_unavailable');
 const notFound = () => new ConnectionError(404, 'connection_not_found');
 
@@ -254,6 +292,23 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     return o.registry.get(provider);
   }
 
+  /** The provider's configured instances, primary first; none for a provider that is not registered. */
+  function instancesFor(provider: string): readonly ProviderInstance[] {
+    return o.registry.list().some((m) => m.id === provider) ? listInstances(o.registry, provider) : [];
+  }
+
+  /**
+   * The instance a connect request names (`instanceBaseUrl`), or the primary one when it names none. A root that is
+   * not configured is refused (`unknown_instance`): the server only ever talks to the instances its operator listed.
+   */
+  function instanceFor(provider: string, instanceBaseUrl: string | undefined): ProviderInstance | undefined {
+    const list = instancesFor(provider);
+    if (instanceBaseUrl === undefined) return list.find((i) => i.primary);
+    const found = findInstance(list, instanceBaseUrl);
+    if (found === undefined) throw unknownInstance();
+    return found;
+  }
+
   const hasClientId = (provider: string) => o.clients[provider]?.clientId === true;
   const hasClientSecret = (provider: string) => o.clients[provider]?.clientSecret === true;
 
@@ -282,6 +337,10 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     return { id: d.id, kind: 'oauth', flows, access: d.access, coverage: d.coverage, requiredScopes: [...d.scopes], available: flows.length > 0 };
   }
 
+  function instanceLabelFor(row: ConnectionRecord): string {
+    return findInstance(instancesFor(row.provider), row.instanceBaseUrl)?.label ?? instanceLabelOf({ defaultBaseUrl: row.instanceBaseUrl });
+  }
+
   function view(row: ConnectionRecord): ConnectionView {
     const runs = o.engine.view({ connectionId: row.id, limitRuns: VIEW_RUN_LIMIT }).runs.filter((r) => r.connectionId === row.id);
     const finished = runs.filter((r) => r.finishedAt !== null).sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''));
@@ -289,6 +348,9 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       id: row.id,
       provider: row.provider,
       login: row.login,
+      instanceBaseUrl: row.instanceBaseUrl,
+      instanceLabel: instanceLabelFor(row),
+      label: row.label ?? null,
       authMethodId: row.authMethodId,
       status: row.status,
       writeCapable: row.writeCapable,
@@ -417,9 +479,15 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     }
   }
 
-  function oauthMethod(provider: string, authMethodId: string | undefined, flow: 'web' | 'device') {
+  /**
+   * The OAuth method to run. OAuth runs against the primary instance only: the OAuth app (ODW_<ID>_CLIENT_ID) is
+   * registered there, so naming an extra instance answers `method_unavailable`.
+   */
+  function oauthMethod(provider: string, authMethodId: string | undefined, flow: 'web' | 'device', instanceBaseUrl?: string) {
     const factory = factoryFor(provider);
     if (factory === undefined) throw invalidBody();
+    const instance = instanceFor(provider, instanceBaseUrl);
+    if (instance !== undefined && !instance.oauth) throw methodUnavailable();
     const descriptor = factory.manifest.authMethods.find(
       (m): m is Extract<AuthMethodDescriptor, { kind: 'oauth' }> => m.kind === 'oauth' && (authMethodId === undefined || m.id === authMethodId) && m.flows.includes(flow),
     );
@@ -449,7 +517,16 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
 
   return {
     listProviders() {
-      return o.registry.list().map((m) => ({ id: m.id, displayName: m.displayName, authMethods: m.authMethods.map((d) => methodView(m.id, d)) }));
+      return o.registry.list().map((m) => {
+        const instances = instancesFor(m.id).map((i) => ({
+          baseUrl: i.baseUrl,
+          label: i.label,
+          primary: i.primary,
+          // An extra instance has no OAuth app: only its token methods are offered.
+          authMethods: i.factory.manifest.authMethods.filter((d) => i.oauth || d.kind === 'token').map((d) => methodView(m.id, d)),
+        }));
+        return { id: m.id, displayName: m.displayName, authMethods: m.authMethods.map((d) => methodView(m.id, d)), instances };
+      });
     },
 
     list() {
@@ -463,8 +540,10 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     async connectWithToken(body, signal) {
       const parsed = tokenBodySchema.safeParse(body);
       if (!parsed.success) throw invalidBody();
-      const { provider, authMethodId, token, acknowledgeWriteScope } = parsed.data;
-      const factory = factoryFor(provider);
+      const { provider, authMethodId, token, acknowledgeWriteScope, instanceBaseUrl } = parsed.data;
+      if (factoryFor(provider) === undefined) throw invalidBody();
+      // The instance's own factory: an extra instance has its own manifest (methods, routes) and no OAuth app.
+      const factory = instanceFor(provider, instanceBaseUrl)?.factory ?? factoryFor(provider);
       if (factory === undefined) throw invalidBody();
       const descriptor = factory.manifest.authMethods.find(
         (m): m is Extract<AuthMethodDescriptor, { kind: 'token' }> => m.id === authMethodId && m.kind === 'token',
@@ -489,7 +568,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       prune();
       const parsed = deviceStartSchema.safeParse(body);
       if (!parsed.success) throw invalidBody();
-      const { factory, descriptor } = oauthMethod(parsed.data.provider, parsed.data.authMethodId, 'device');
+      const { factory, descriptor } = oauthMethod(parsed.data.provider, parsed.data.authMethodId, 'device', parsed.data.instanceBaseUrl);
       const target = newTarget(parsed.data.provider, descriptor.id, factory);
       const auth = await authFor(target, signal);
       if (auth.beginDeviceAuthorization === undefined || auth.pollDeviceAuthorization === undefined) throw methodUnavailable();
@@ -567,9 +646,9 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       }
     },
 
-    async startWeb(provider, authMethodId, userId, signal) {
+    async startWeb(provider, authMethodId, userId, signal, instanceBaseUrl) {
       prune();
-      const { factory, descriptor } = oauthMethod(provider, authMethodId, 'web');
+      const { factory, descriptor } = oauthMethod(provider, authMethodId, 'web', instanceBaseUrl);
       const target = newTarget(provider, descriptor.id, factory);
       const auth = await authFor(target, signal);
       if (auth.beginAuthorization === undefined || auth.completeAuthorization === undefined) throw methodUnavailable();
@@ -681,6 +760,15 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
         }
       }
       return optInView(conn, capability, cost, o.optIns.flags(conn.id));
+    },
+
+    rename(id, body) {
+      const conn = row(id);
+      const parsed = renameBodySchema.safeParse(body);
+      if (!parsed.success) throw invalidBody();
+      if (!o.connections.setLabel(conn.id, parsed.data.label)) throw notFound();
+      o.logger.info({ event: 'connection.renamed', connectionId: conn.id, named: parsed.data.label !== null }, 'provider connection renamed');
+      return view(row(id));
     },
 
     clearFlows() {

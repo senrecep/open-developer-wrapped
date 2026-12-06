@@ -1,13 +1,14 @@
 // The provider deps factory: shared transport and governors, base-URL screening and caching, the read/auth split of
 // the guarded clients. The transport is a recording stub (no network).
 import { asConnectionId, toInstantUtc, type ConnectionId } from '@odw/domain';
-import { createProviderRegistry, isRouteDeniedError, validateBaseUrl, type HttpClient, type HttpRequest } from '@odw/provider-sdk';
+import { createProviderRegistry, isRouteDeniedError, validateBaseUrl, type HttpClient, type HttpRequest, type ProviderRegistry } from '@odw/provider-sdk';
 import { describe, expect, it } from 'vitest';
 import { createLogger, createRedactingLogger } from '../logger.js';
 import { createTestClock } from '../test-support/clock.js';
 import { createFakeProvider } from '../test-support/fake-provider.js';
 import { API_BASE, AUTH_BASE, FAKE_PROVIDER_ID, METHOD } from '../test-support/fixtures/provider.js';
 import { noCredentials } from './credential-source.js';
+import { loadProviderRegistry } from '../providers.js';
 import { BASE_URL_REVALIDATE_TTL_MS, createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk } from './deps-factory.js';
 import type { ConnectionRecord } from './ports.js';
 
@@ -37,6 +38,8 @@ interface Setup {
   address?: string;
   /** validateBaseUrl fails this many times before succeeding. */
   dnsFailures?: number;
+  /** Registry to serve (default: the fake provider alone). */
+  registry?: ProviderRegistry;
 }
 
 function setup(s: Setup = {}) {
@@ -72,8 +75,8 @@ function setup(s: Setup = {}) {
   };
   const records = new Map<ConnectionId, ConnectionRecord>([1, 2].map((n) => [id(n), record(n)]));
   const lines: string[] = [];
-  const registry = createProviderRegistry();
-  registry.register(createFakeProvider({}));
+  const registry = s.registry ?? createProviderRegistry();
+  if (s.registry === undefined) registry.register(createFakeProvider({}));
   const factory = createProviderDepsFactory(
     {
       registry,
@@ -214,6 +217,29 @@ describe('provider deps factory', () => {
     expect(typeof auth.refresh).toBe('function');
     const adapter = await t.factory.adapterFor(target, noCredentials(target.id), signal());
     expect(typeof adapter.validateConnection).toBe('function');
+  });
+
+  it('serves a connection of an extra instance with that instance\'s manifest and its own governor (P8-A31)', async () => {
+    const GHES = 'https://ghe.example.test';
+    const registry = await loadProviderRegistry({ ids: [FAKE_PROVIDER_ID], clients: { [FAKE_PROVIDER_ID]: { extraBaseUrls: [GHES] } } });
+    const t = setup({ registry });
+    t.records.set(id(3), record(3, GHES));
+    t.records.set(id(4), record(4, `${GHES}/`));
+    const cloud = await t.factory.providerDeps(id(1), signal());
+    const ghes = await t.factory.providerDeps(id(3), signal());
+    const ghesToo = await t.factory.providerDeps(id(4), signal());
+    expect(ghes.baseUrl).toBe(GHES);
+    // One budget per instance: the GHES connections share theirs, github.com has its own.
+    expect(ghes.governor).toBe(ghesToo.governor);
+    expect(ghes.governor).not.toBe(cloud.governor);
+    // The GHES connection reads its own host under /api/v3 and is refused github.com, and the reverse.
+    const at = (base: string, path: string): HttpRequest => ({ method: 'GET', url: new URL(path, base), headers: {} });
+    expect(await denial(ghes.http.send(at(GHES, '/api/v3/user'), signal()))).toBe('allowed');
+    expect(await denial(ghes.http.send(at(API_BASE, '/user'), signal()))).not.toBe('allowed');
+    expect(await denial(cloud.http.send(at(GHES, '/api/v3/user'), signal()))).not.toBe('allowed');
+    // Its token exchange goes to its own host; the github.com sign-in host is refused.
+    expect(await denial(ghes.authHttp.send(post(`${AUTH_BASE}/login/oauth/access_token`), signal()))).not.toBe('allowed');
+    expect(t.sent.map((r) => `${r.method} ${r.url.host}${r.url.pathname}`)).toEqual(['GET ghe.example.test/api/v3/user']);
   });
 
   it('tags provider logs with the provider and connection', async () => {

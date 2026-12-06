@@ -34,6 +34,7 @@ export function emptyP2(db: OdwDatabase, read?: P2Deps['read']): P2Deps & { engi
     coverage: missing,
     listOptIns: missing,
     setOptIn: missing,
+    rename: missing,
     clearFlows: () => undefined,
   };
   return { connections, engine: createFakeEngine(), identity: dbIdentityStore(db), ...(read !== undefined ? { read } : {}) };

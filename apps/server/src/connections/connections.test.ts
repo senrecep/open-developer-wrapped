@@ -28,7 +28,7 @@ interface Ctx {
   cookie: string;
 }
 
-async function setup(o: Partial<Pick<P2HarnessOptions, 'client' | 'optInPending'>> = {}): Promise<Ctx> {
+async function setup(o: Partial<Pick<P2HarnessOptions, 'client' | 'optInPending' | 'extraInstances'>> = {}): Promise<Ctx> {
   const keyring = createKeyring(new MasterKey(generateKeyMaterial(), 'env', null));
   const h = createP2Harness({ keyring, ...o });
   harnesses.push(h);
@@ -45,6 +45,9 @@ interface ConnectionJson {
   id: string;
   provider: string;
   login: string;
+  instanceBaseUrl: string;
+  instanceLabel: string;
+  label: string | null;
   authMethodId: string;
   status: string;
   writeCapable: boolean;
@@ -842,6 +845,164 @@ describe('identity review', () => {
   });
 });
 
+describe('several connections of one provider (P8-A31)', () => {
+  const GHES = 'https://ghe.example.test';
+  const HUBOT = { id: 108, login: 'hubot' };
+
+  /** Answers GET {GHES}/user for the tokens granted here (the GHES host is never the fake hub's). */
+  function ghesHost() {
+    const grants = new Map<string, { id: number; login: string }>();
+    const seen: string[] = [];
+    server.use(
+      http.get(`${GHES}/user`, ({ request }) => {
+        seen.push(new URL(request.url).host);
+        const account = grants.get((request.headers.get('authorization') ?? '').replace(/^Bearer /, ''));
+        if (account === undefined) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
+        return HttpResponse.json({ id: account.id, login: account.login, email: `${account.login}@example.com` });
+      }),
+    );
+    return { grant: (token: string, account: { id: number; login: string }) => void grants.set(token, account), seen };
+  }
+
+  const connectAt = (c: Ctx, body: Record<string, unknown>) => c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, ...body }, c.cookie);
+
+  it('lists every configured instance, primary first, with only token methods on an extra one', async () => {
+    const c = await setup({ extraInstances: [GHES] });
+    const { providers } = await json<{ providers: Array<{ authMethods: Array<{ id: string }>; instances: Array<{ baseUrl: string; label: string; primary: boolean; authMethods: Array<{ id: string; kind: string }> }> }> }>(
+      await c.h.get('/api/providers', c.cookie),
+    );
+    const instances = providers[0]?.instances ?? [];
+    expect(instances.map((i) => [i.baseUrl, i.label, i.primary])).toEqual([
+      [API_BASE, new URL(AUTH_BASE).host, true],
+      [GHES, new URL(GHES).host, false],
+    ]);
+    expect(instances[0]?.authMethods.map((m) => m.id)).toEqual(providers[0]?.authMethods.map((m) => m.id));
+    expect(instances[1]?.authMethods.map((m) => m.id)).toEqual([METHOD.fineGrained, METHOD.classic, METHOD.userToken]);
+    expect(instances[1]?.authMethods.every((m) => m.kind === 'token')).toBe(true);
+  });
+
+  it('lists the single primary instance when no extra instance is configured', async () => {
+    const c = await setup();
+    const { providers } = await json<{ providers: Array<{ instances: Array<{ baseUrl: string; primary: boolean }> }> }>(await c.h.get('/api/providers', c.cookie));
+    expect(providers[0]?.instances.map((i) => [i.baseUrl, i.primary])).toEqual([[API_BASE, true]]);
+  });
+
+  it('adds a second account of the same instance as its own connection with its own credential', async () => {
+    const c = await setup();
+    const first = await connectFineGrained(c);
+    const second = await connectFineGrained(c, HUBOT);
+    expect(second.conn.id).not.toBe(first.conn.id);
+    expect([first.conn, second.conn].map((x) => [x.login, x.instanceBaseUrl, x.instanceLabel, x.label])).toEqual([
+      ['octocat', API_BASE, new URL(AUTH_BASE).host, null],
+      ['hubot', API_BASE, new URL(AUTH_BASE).host, null],
+    ]);
+    const { connections } = await json<{ connections: ConnectionJson[] }>(await c.h.get('/api/connections', c.cookie));
+    expect(connections.map((x) => x.login).sort()).toEqual(['hubot', 'octocat']);
+    expect(credentialRows(c.h)).toHaveLength(2);
+    expect(c.h.engine.calls.requestSync.map((r) => r.connectionId).sort()).toEqual([first.conn.id, second.conn.id].sort());
+    expect(c.h.bodies.join('\n')).not.toContain(first.token);
+    expect(c.h.bodies.join('\n')).not.toContain(second.token);
+  });
+
+  it('connects a token to an extra instance against that host only, apart from the same account id on the primary', async () => {
+    const c = await setup({ extraInstances: [GHES] });
+    const ghes = ghesHost();
+    const cloud = await connectFineGrained(c);
+    const token = fakeToken.fineGrained();
+    ghes.grant(token, OCTOCAT);
+    const before = c.hub.counts.user;
+    const res = await connectAt(c, { token, instanceBaseUrl: `${GHES}/` });
+    expect(res.status).toBe(201);
+    const conn = (await json<{ connection: ConnectionJson }>(res)).connection;
+    expect(conn).toMatchObject({ login: 'octocat', instanceBaseUrl: GHES, instanceLabel: new URL(GHES).host, label: null });
+    expect(conn.id).not.toBe(cloud.conn.id);
+    // The token went to the GHES host only.
+    expect(ghes.seen.length).toBeGreaterThan(0);
+    expect(new Set(ghes.seen)).toEqual(new Set([new URL(GHES).host]));
+    expect(c.hub.counts.user).toBe(before);
+    // One account id on two instances: two connections, two confirmed aliases, never merged.
+    const aliases = c.h.handle.db.select().from(identityAlias).all().filter((a) => a.kind === 'provider_account');
+    expect(aliases.map((a) => a.instanceBaseUrl).sort()).toEqual([API_BASE, GHES]);
+    expect(c.h.connections.list().map((x) => x.instanceBaseUrl).sort()).toEqual([API_BASE, GHES]);
+  });
+
+  it('refuses an instance this server does not serve before sending anything (unknown_instance)', async () => {
+    const c = await setup({ extraInstances: [GHES] });
+    const token = fakeToken.fineGrained();
+    c.hub.grant(token, OCTOCAT);
+    for (const instanceBaseUrl of ['https://elsewhere.example.test', 'not a url', `${GHES}/api/v3`]) {
+      const res = await connectAt(c, { token, instanceBaseUrl });
+      expect(res.status, instanceBaseUrl).toBe(400);
+      expect(await json(res)).toEqual({ error: 'unknown_instance' });
+    }
+    expect((await connectAt(c, { token, instanceBaseUrl: '' })).status).toBe(400);
+    expect(c.hub.counts.user).toBe(0);
+    expect(c.h.connections.list()).toEqual([]);
+    expect(c.h.logs.join('\n')).not.toContain('elsewhere.example.test');
+  });
+
+  it('runs OAuth on the primary instance only: device and web start on an extra one are method_unavailable', async () => {
+    const c = await setup({ extraInstances: [GHES] });
+    const device = await c.h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app, instanceBaseUrl: GHES }, c.cookie);
+    expect(device.status).toBe(422);
+    expect(await json(device)).toEqual({ error: 'method_unavailable' });
+    const web = await c.h.get(`/api/connections/oauth/${FAKE_PROVIDER_ID}/start?authMethodId=${METHOD.app}&instanceBaseUrl=${encodeURIComponent(GHES)}`, c.cookie);
+    expect(web.headers.get('location')).toBe('/connections?error=method_unavailable');
+    const unknown = await c.h.get(`/api/connections/oauth/${FAKE_PROVIDER_ID}/start?authMethodId=${METHOD.app}&instanceBaseUrl=${encodeURIComponent('https://elsewhere.example.test')}`, c.cookie);
+    expect(unknown.headers.get('location')).toBe('/connections?error=unknown_instance');
+    expect(c.hub.counts.deviceCode).toBe(0);
+    // Naming the primary instance explicitly is the same as naming none.
+    const primary = await c.h.get(`/api/connections/oauth/${FAKE_PROVIDER_ID}/start?authMethodId=${METHOD.app}&instanceBaseUrl=${encodeURIComponent(API_BASE)}`, c.cookie);
+    expect(new URL(primary.headers.get('location') ?? '').origin).toBe(AUTH_BASE);
+  });
+});
+
+describe('PATCH /api/connections/:id', () => {
+  const rename = (c: Ctx, id: string, body: unknown, headers: Record<string, string> = {}) => c.h.send('PATCH', `/api/connections/${id}`, body, c.cookie, headers);
+
+  it('names a connection (trimmed), keeps the name on reconnect and clears it with null', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const res = await rename(c, conn.id, { label: '  Work account  ' });
+    expect(res.status).toBe(200);
+    expect((await json<{ connection: ConnectionJson }>(res)).connection).toMatchObject({ id: conn.id, label: 'Work account', login: 'octocat' });
+    const listed = await json<{ connections: ConnectionJson[] }>(await c.h.get('/api/connections', c.cookie));
+    expect(listed.connections[0]?.label).toBe('Work account');
+    // Connecting the same account again renews the credential in place and keeps the name.
+    await connectFineGrained(c);
+    expect(c.h.connections.get(asConnectionId(conn.id))?.label).toBe('Work account');
+    const cleared = await rename(c, conn.id, { label: null });
+    expect((await json<{ connection: ConnectionJson }>(cleared)).connection.label).toBeNull();
+    // The log line says a connection was renamed, never the name.
+    const lines = c.h.logs.filter((l) => l.includes('connection.renamed'));
+    expect(lines).toHaveLength(2);
+    for (const l of lines) expect(l).not.toContain('Work account');
+  });
+
+  it('refuses names that are blank, too long or hold control characters, and unknown fields', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    for (const body of [{}, { label: '' }, { label: '   ' }, { label: 'x'.repeat(65) }, { label: 'a\nb' }, { label: 'a\u0000b' }, { label: 'a b' }, { label: 7 }, { label: 'ok', extra: true }]) {
+      const res = await rename(c, conn.id, body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await json(res)).toEqual({ error: 'invalid_body' });
+    }
+    expect((await rename(c, conn.id, { label: 'x'.repeat(64) })).status).toBe(200);
+    expect(c.h.connections.get(asConnectionId(conn.id))?.label).toBe('x'.repeat(64));
+  });
+
+  it('answers 404 for an unknown connection and 403 for a cross-origin rename', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const missing = await rename(c, 'no-such-connection', { label: 'Work' });
+    expect(missing.status).toBe(404);
+    expect(await json(missing)).toEqual({ error: 'connection_not_found' });
+    const cross = await rename(c, conn.id, { label: 'Work' }, { origin: 'https://evil.example' });
+    expect(cross.status).toBe(403);
+    expect(c.h.connections.get(asConnectionId(conn.id))?.label).toBeNull();
+  });
+});
+
 describe('access control', () => {
   const ROUTES: Array<{ method: 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT'; path: string }> = [
     { method: 'GET', path: '/api/providers' },
@@ -851,6 +1012,7 @@ describe('access control', () => {
     { method: 'POST', path: '/api/connections/device/poll' },
     { method: 'GET', path: '/api/connections/oauth/callback?code=a&state=b' },
     { method: 'GET', path: `/api/connections/oauth/${FAKE_PROVIDER_ID}/start` },
+    { method: 'PATCH', path: '/api/connections/c1' },
     { method: 'DELETE', path: '/api/connections/c1?data=keep' },
     { method: 'POST', path: '/api/connections/c1/sync' },
     { method: 'GET', path: '/api/connections/c1/coverage' },

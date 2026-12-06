@@ -38,6 +38,7 @@ export function dbConnectionStore(db: OdwDatabase): ConnectionStore {
     list: () => connectionsRepo.list(db),
     setStatus: (id, s) => connectionsRepo.setStatus(db, id, s),
     updateValidation: (id, v) => connectionsRepo.updateValidation(db, id, v),
+    setLabel: (id, label) => connectionsRepo.setLabel(db, id, label),
     disconnect: (id, mode) => disconnectConnection(db, id, mode),
     capabilities(id) {
       // A handful of connections per instance: scanning the read-model rows avoids a second query shape.

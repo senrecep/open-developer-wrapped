@@ -1,16 +1,26 @@
 // The one place that names concrete providers (rule R12): a static map of loaders, so a provider package is imported
 // only when ODW_PROVIDERS enables it.
 import { ProviderFailure, createProviderRegistry, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
+import {
+  findInstance,
+  instanceLabelOf,
+  instanceRootKey,
+  instancesOf,
+  type InstanceRegistry,
+  type ProviderInstance,
+} from './connections/instances.js';
 
 /**
  * Per-provider server settings: the OAuth app values (ODW_<ID>_CLIENT_ID / ODW_<ID>_CLIENT_SECRET) and, for a
  * provider that can run self-managed, the instance root URL (ODW_<ID>_BASE_URL; absent: the provider's cloud
- * default).
+ * default) and the roots of further instances (ODW_<ID>_EXTRA_BASE_URLS, P8-A31).
  */
 export interface ProviderClientConfig {
   clientId?: string | undefined;
   clientSecret?: string | undefined;
   baseUrl?: string | undefined;
+  /** Extra instance roots, in the order listed. Each is built without the OAuth app values (token methods only). */
+  extraBaseUrls?: readonly string[] | undefined;
 }
 
 export type ProviderBuilder = (client: ProviderClientConfig) => ProviderFactory;
@@ -53,7 +63,10 @@ export const DEFAULT_PROVIDER_IDS: readonly string[] = ['github', 'bitbucket', '
  */
 export const SELF_MANAGED_CAPABLE: ReadonlySet<string> = new Set(['github', 'gitlab']);
 
-export type ProviderEnvSuffix = 'CLIENT_ID' | 'CLIENT_SECRET' | 'BASE_URL';
+export type ProviderEnvSuffix = 'CLIENT_ID' | 'CLIENT_SECRET' | 'BASE_URL' | 'EXTRA_BASE_URLS';
+
+/** Most extra instances one provider may list in ODW_<ID>_EXTRA_BASE_URLS. */
+export const MAX_EXTRA_INSTANCES = 16;
 
 export class UnknownProviderError extends Error {
   override readonly name = 'UnknownProviderError';
@@ -89,16 +102,6 @@ export interface LoadProviderRegistryOptions {
 export interface LoadProviderRegistryDeps {
   loaders?: ProviderLoaders;
   createRegistry?: () => ProviderRegistry;
-}
-
-/** Origin and path of an instance root without trailing slashes (host lower-cased by URL), or null if unparsable. */
-function instanceRootKey(raw: string): string | null {
-  try {
-    const u = new URL(raw);
-    return u.origin + u.pathname.replace(/\/+$/, '');
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -139,14 +142,42 @@ export function pinConfiguredInstance(factory: ProviderFactory): ProviderFactory
 }
 
 /**
- * True when `conn` was created against another instance than the one its provider is configured for now (the same
- * comparison as {@link pinConfiguredInstance}). Disconnect uses it to skip the revoke request, which would otherwise
- * carry the connection's credentials to the new host. A provider that is not registered, or has no configured
- * instance, gives false.
+ * True when `conn` was created against an instance its provider is no longer configured for (the same comparison as
+ * {@link pinConfiguredInstance}): with an {@link InstanceRegistry}, none of the provider's configured instances (the
+ * primary or an extra one) has the connection's root; with a plain registry, the primary's root differs. Disconnect
+ * uses it to skip the revoke request, which would otherwise carry the connection's credentials to another host. A
+ * provider that is not registered, or has no configured instance, gives false.
  */
 export function connectionInstanceChanged(registry: Pick<ProviderRegistry, 'list'>, conn: { provider: string; instanceBaseUrl: string }): boolean {
   const manifest = registry.list().find((m) => m.id === conn.provider);
-  return manifest !== undefined && instanceDiffers(manifest.defaultBaseUrl, conn.instanceBaseUrl);
+  if (manifest === undefined) return false;
+  const list = instancesOf(registry as ProviderRegistry, conn.provider);
+  if (list !== undefined && list.length > 0) return findInstance(list, conn.instanceBaseUrl) === undefined;
+  return instanceDiffers(manifest.defaultBaseUrl, conn.instanceBaseUrl);
+}
+
+/**
+ * The provider's registered factory when it serves several instances: the primary's manifest and GraphQL documents
+ * (what `registry.get(id).manifest` readers expect), and a `create` that builds the adapter with the factory of the
+ * instance the connection was created against. A connection of no configured instance gets the non-refreshable
+ * AuthExpired of {@link pinConfiguredInstance}.
+ */
+function routeInstances(instances: readonly ProviderInstance[]): ProviderFactory {
+  const primary = instances[0]!;
+  return {
+    ...primary.factory,
+    create(deps, conn) {
+      const instance = findInstance(instances, conn.instanceBaseUrl);
+      if (instance === undefined) {
+        deps.logger.warn(
+          { event: 'connection.instance_changed', provider: primary.factory.manifest.id },
+          'no configured provider instance matches the one this connection was created against; reconnect required',
+        );
+        throw new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
+      }
+      return instance.factory.create(deps, conn);
+    },
+  };
 }
 
 /**
@@ -165,12 +196,12 @@ export class ProviderConfigError extends Error {
 }
 
 /** Builds one provider; a TypeError from the factory for a configured base URL becomes a {@link ProviderConfigError}. */
-function buildProvider(id: string, build: ProviderBuilder, client: ProviderClientConfig): ProviderFactory {
+function buildProvider(id: string, build: ProviderBuilder, client: ProviderClientConfig, variable: 'BASE_URL' | 'EXTRA_BASE_URLS' = 'BASE_URL'): ProviderFactory {
   try {
     return build(client);
   } catch (err) {
     if (!(err instanceof TypeError) || client.baseUrl === undefined) throw err;
-    const name = providerEnvName(id, 'BASE_URL');
+    const name = providerEnvName(id, variable);
     // Provider messages describe the problem without the value; strip it anyway, it is operator input.
     const reason = client.baseUrl === '' ? err.message : err.message.split(client.baseUrl).join('<value>');
     throw new ProviderConfigError(id, `${name} is not accepted by the ${id} provider: ${reason}`);
@@ -178,36 +209,87 @@ function buildProvider(id: string, build: ProviderBuilder, client: ProviderClien
 }
 
 /**
- * Imports and registers every enabled provider. An unknown id is a startup error, and so is a base URL the provider
- * factory refuses ({@link ProviderConfigError}).
+ * The instances of one provider, primary first: the factory for ODW_<ID>_BASE_URL (with the OAuth app values) and one
+ * factory per ODW_<ID>_EXTRA_BASE_URLS entry (without them). Each is pinned to its own root. Two entries that name
+ * the same instance once the provider has normalized them (`https://github.com` and the cloud default
+ * `https://api.github.com` are one instance) are a {@link ProviderConfigError}.
  */
-export async function loadProviderRegistry(o: LoadProviderRegistryOptions, deps: LoadProviderRegistryDeps = {}): Promise<ProviderRegistry> {
+function buildInstances(id: string, build: ProviderBuilder, client: ProviderClientConfig): ProviderInstance[] {
+  const { extraBaseUrls, ...primaryClient } = client;
+  const out: ProviderInstance[] = [];
+  const add = (factory: ProviderFactory, primary: boolean) => {
+    const baseUrl = factory.manifest.defaultBaseUrl;
+    if (baseUrl === undefined) return;
+    if (findInstance(out, baseUrl) !== undefined) {
+      throw new ProviderConfigError(
+        id,
+        `${providerEnvName(id, 'EXTRA_BASE_URLS')} names an instance twice, or the one ${providerEnvName(id, 'BASE_URL')} already selects (the cloud default when it is unset)`,
+      );
+    }
+    out.push({ baseUrl, label: instanceLabelOf(factory.manifest), primary, oauth: primary, factory: pinConfiguredInstance(factory) });
+  };
+  add(buildProvider(id, build, primaryClient), true);
+  for (const baseUrl of extraBaseUrls ?? []) add(buildProvider(id, build, { baseUrl }, 'EXTRA_BASE_URLS'), false);
+  return out;
+}
+
+/**
+ * Imports and registers every enabled provider with all its configured instances. An unknown id is a startup error,
+ * and so is a base URL the provider factory refuses or an instance listed twice ({@link ProviderConfigError}).
+ */
+export async function loadProviderRegistry(o: LoadProviderRegistryOptions, deps: LoadProviderRegistryDeps = {}): Promise<InstanceRegistry> {
   const loaders = deps.loaders ?? PROVIDER_LOADERS;
   const registry = (deps.createRegistry ?? createProviderRegistry)();
+  const byProvider = new Map<string, readonly ProviderInstance[]>();
   for (const id of o.ids) {
     const load = Object.hasOwn(loaders, id) ? loaders[id] : undefined;
     if (load === undefined) throw new UnknownProviderError(id);
     const build = await load();
-    registry.register(pinConfiguredInstance(buildProvider(id, build, o.clients[id] ?? {})));
+    const client = o.clients[id] ?? {};
+    const instances = buildInstances(id, build, client);
+    if (instances.length === 0) {
+      // A manifest without a base URL: nothing to route by, so the provider keeps its single factory.
+      registry.register(pinConfiguredInstance(buildProvider(id, build, client)));
+      continue;
+    }
+    registry.register(routeInstances(instances));
+    byProvider.set(instances[0]!.factory.manifest.id, instances);
   }
-  return registry;
+  return {
+    register: (factory) => registry.register(factory),
+    get: (id) => registry.get(id),
+    list: () => registry.list(),
+    instances: (provider) => byProvider.get(provider) ?? [],
+  };
 }
 
 const blank = (v: string | undefined) => (v === undefined || v.trim() === '' ? undefined : v.trim());
 
+/** ODW_<ID>_EXTRA_BASE_URLS split on commas, entries trimmed, blanks dropped; undefined when none is listed. */
+export function splitExtraBaseUrls(raw: string | undefined): string[] | undefined {
+  const list = (raw ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s !== '');
+  return list.length > 0 ? list : undefined;
+}
+
 /**
- * Client id and secret of every provider in `ids`, read from `env`, plus the base URL of a
- * {@link SELF_MANAGED_CAPABLE} provider when ODW_<ID>_BASE_URL is set (the key is absent otherwise). The base URL
- * is returned as written (trimmed); config.ts validates it.
+ * Client id and secret of every provider in `ids`, read from `env`, plus, for a {@link SELF_MANAGED_CAPABLE}
+ * provider, the base URL when ODW_<ID>_BASE_URL is set and the extra instance roots when ODW_<ID>_EXTRA_BASE_URLS
+ * lists any (the keys are absent otherwise). URLs are returned as written (trimmed); config.ts validates them.
  */
 export function providerClientsFromEnv(ids: readonly string[], env: NodeJS.ProcessEnv): Record<string, ProviderClientConfig> {
   return Object.fromEntries(
     ids.map((id) => {
-      const baseUrl = SELF_MANAGED_CAPABLE.has(id) ? blank(env[providerEnvName(id, 'BASE_URL')]) : undefined;
+      const selfManaged = SELF_MANAGED_CAPABLE.has(id);
+      const baseUrl = selfManaged ? blank(env[providerEnvName(id, 'BASE_URL')]) : undefined;
+      const extraBaseUrls = selfManaged ? splitExtraBaseUrls(env[providerEnvName(id, 'EXTRA_BASE_URLS')]) : undefined;
       const client: ProviderClientConfig = {
         clientId: blank(env[providerEnvName(id, 'CLIENT_ID')]),
         clientSecret: blank(env[providerEnvName(id, 'CLIENT_SECRET')]),
         ...(baseUrl !== undefined ? { baseUrl } : {}),
+        ...(extraBaseUrls !== undefined ? { extraBaseUrls } : {}),
       };
       return [id, client];
     }),
@@ -215,7 +297,7 @@ export function providerClientsFromEnv(ids: readonly string[], env: NodeJS.Proce
 }
 
 /** ODW_PROVIDERS and the client values from `env` -> a registry with every enabled provider. */
-export async function loadProviders(env: NodeJS.ProcessEnv, deps: LoadProviderRegistryDeps = {}): Promise<ProviderRegistry> {
+export async function loadProviders(env: NodeJS.ProcessEnv, deps: LoadProviderRegistryDeps = {}): Promise<InstanceRegistry> {
   const ids = parseProviderIds(env['ODW_PROVIDERS'], deps.loaders);
   return loadProviderRegistry({ ids, clients: providerClientsFromEnv(ids, env) }, deps);
 }

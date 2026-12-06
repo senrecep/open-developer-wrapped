@@ -84,6 +84,7 @@ function setup(s: Setup = {}) {
     list: () => (s.stored !== undefined ? [s.stored] : []),
     setStatus: notInThisTest('setStatus'),
     updateValidation: notInThisTest('updateValidation'),
+    setLabel: notInThisTest('setLabel'),
     disconnect: (id, mode) => {
       calls.disconnect.push({ id, mode });
       return { deletedRows: 0 };
