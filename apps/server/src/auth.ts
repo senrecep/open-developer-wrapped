@@ -153,7 +153,7 @@ export interface OdwAuth {
  * the name, quoting, repeats) can take its place. Client pairs whose name, trimmed as that parser trims it, mentions
  * the passkey cookie are dropped as well, so the guarantee does not rest on parser order alone.
  */
-function withChallengeCookie(headers: Headers, name: string, value: string): Headers {
+export function withChallengeCookie(headers: Headers, name: string, value: string): Headers {
   const out = new Headers(headers);
   const kept = (headers.get('cookie') ?? '')
     .split(';')
