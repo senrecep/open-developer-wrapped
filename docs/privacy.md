@@ -1,7 +1,8 @@
 # Privacy
 
 Open Developer Wrapped is self-hosted. Your data stays in your instance's SQLite database; there is no telemetry and
-no outbound traffic except to the providers you connect. This page lists what a sync collects and how to remove it.
+no outbound traffic except to the providers you connect (for GitHub Enterprise Server and self-managed GitLab, the
+one instance set in `ODW_GITHUB_BASE_URL` or `ODW_GITLAB_BASE_URL`). This page lists what a sync collects and how to remove it.
 The full classification is in the architecture report §11.2 to §11.7.
 
 ## What is collected
@@ -12,10 +13,10 @@ The full classification is in the architecture report §11.2 to §11.7.
 | Your email addresses and commit author emails | Yes | Needed to attribute commits to you. Never included in shares |
 | Atlassian account email of a Bitbucket API token | Yes, as part of the credential | Encrypted with the token and used only as the Basic-auth user name. Not used for attribution, never shown or shared |
 | Repository names and descriptions | Yes (descriptions: setting, default store) | Private repository names are redacted in shares |
-| Commit SHA, dates, parents, line stats | Yes | Sums only, no per-file data. Bitbucket line stats are **off by default** (see below) |
+| Commit SHA, dates, parents, line stats | Yes | Sums only, no per-file data. Bitbucket and GitLab line stats are **off by default** (see below) |
 | Commit messages | **No, by default** (`not_collected`) | See below |
 | Pull request titles | Yes, by default (setting) | Shown in local dashboard lists only, never shared |
-| Pull request descriptions, review and comment bodies | **Never** | Not mapped by the provider adapter. Bitbucket activity-log entries are reduced to approval and changes-requested events (who and when) |
+| Pull request descriptions, review and comment bodies | **Never** | Not mapped by the provider adapter. Bitbucket activity-log entries are reduced to approval and changes-requested events (who and when). GitLab system notes are read only to date an approval; their text is never stored |
 | Source code, file contents, diffs, file paths | **Never** | See "No source-code endpoints" |
 | Raw API responses | **Never stored** | Parsed into typed rows, then discarded |
 | Wrapped snapshots | Only when you create a Wrapped | Derived aggregates built from the rows above; see "Wrapped and reports" |
@@ -48,6 +49,20 @@ When enabled, only the sums are kept: lines added, lines removed and the number 
 response also lists the **path of every changed file**; those paths are **never stored**: they are dropped while
 the response is parsed, before anything is written, and are not logged.
 
+### GitLab line stats: off by default
+
+GitLab's commit list carries no line counts either, so each commit costs one extra request. GitLab line stats are
+therefore an opt-in, and only the sums are kept ([gitlab-setup.md](gitlab-setup.md)).
+
+### GitLab merge request reviews
+
+GitLab records approvals and reviewer states as structured data, but an approval without a date is dated by the
+approver's **system note** on the merge request. The note text is read only to classify it, then
+discarded: the database keeps who approved and when, never the note. Comment bodies are not mapped.
+
+Commits are attributed to you by your **confirmed** GitLab email addresses, your commit email and your GitLab noreply
+address. They are stored like your other email addresses and never included in shares.
+
 ## No source-code endpoints
 
 Every provider request goes through a route allow-list (see [provider-guide.md](provider-guide.md)). The GitHub
@@ -66,6 +81,17 @@ diffstat route above is called only for connections that enabled line stats, and
 pull request read scope also allows commenting, a scope Bitbucket offers no read-only alternative for; Open
 Developer Wrapped never sends such a request ([bitbucket-setup.md](bitbucket-setup.md)).
 
+The GitLab allow-list follows the same rules: read routes only, with no repository file, raw blob, archive, compare or
+diff endpoint and no write method; the only `POST` routes are the OAuth token exchange, refresh and revocation. The commit
+detail route is called only for connections that enabled line stats, and keeps the totals only. GitLab credentials
+must carry read-only scopes (`read_api` and `read_user`); a credential with `api` or any write scope is refused before
+anything is stored ([gitlab-setup.md](gitlab-setup.md)).
+
+For GitHub Enterprise Server and self-managed GitLab, every request, OAuth included, goes to the one instance you
+configured. Its host is checked before a connection is created: loopback, link-local, metadata and reserved
+addresses are refused, and private-network addresses need `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`
+([security.md](security.md)).
+
 ## Credentials
 
 - Provider tokens are encrypted at rest with AES-256-GCM using the instance master key, which lives in a key file
@@ -73,8 +99,10 @@ Developer Wrapped never sends such a request ([bitbucket-setup.md](bitbucket-set
 - Device codes, OAuth `state` and PKCE verifiers live only in server memory, for at most 15 minutes, and never reach
   the browser.
 - No API response contains a token, refresh token, device code or client secret.
-- Provider app client credentials (the GitHub App, the Bitbucket OAuth consumer) come from the environment only and
-  are never written to the database.
+- Provider app client credentials (the GitHub App, the Bitbucket OAuth consumer, the GitLab OAuth application) come
+  from the environment only and are never written to the database.
+- GitLab access and refresh tokens are encrypted like every other credential. Refresh tokens rotate: each refresh
+  replaces the stored pair.
 - For a Bitbucket API token, the Atlassian account email you enter is stored encrypted inside the credential, as the
   Basic-auth user name. It is used only to authenticate to Bitbucket and is deleted with the credential.
 
@@ -83,10 +111,11 @@ Developer Wrapped never sends such a request ([bitbucket-setup.md](bitbucket-set
 **Connections → Disconnect** asks whether to keep or delete the collected data. In both cases:
 
 1. Running sync jobs for the connection are cancelled.
-2. The provider grant is revoked where supported (the GitHub App with a client secret). Personal access tokens
-   cannot be revoked by the instance; delete them at GitHub. Bitbucket has no revocation endpoint at all: revoke
-   the API token at your Atlassian account, or remove the OAuth consumer's access, by hand (the UI says where). A
-   failed revocation is reported but does not stop the disconnect.
+2. The provider grant is revoked where supported (the GitHub App with a client secret, GitLab OAuth through
+   `/oauth/revoke`). Personal access tokens cannot be revoked by the instance; delete them at GitHub or GitLab. To be
+   sure a GitLab OAuth grant has ended, check **Authorized applications** in GitLab. Bitbucket has no revocation
+   endpoint at all: revoke the API token at your Atlassian account, or remove the OAuth consumer's access, by hand (the
+   UI says where). A failed revocation is reported but does not stop the disconnect.
 3. All stored credentials of the connection are deleted.
 
 Then:
@@ -211,7 +240,7 @@ What it does **not** delete:
 - **Backups and replicas.** Files in `ODW_BACKUP_DIR`, copies you made elsewhere, and Litestream replicas keep the
   data until you delete them; after the deletion the app tells you when backups still exist in `ODW_BACKUP_DIR`. How to remove
   them: [backup-restore.md](backup-restore.md), "After Delete everything".
-- **Grants at the providers.** Tokens you created at GitHub or Atlassian stay valid until you revoke them there.
+- **Grants at the providers.** Tokens you created at GitHub, GitLab or Atlassian stay valid until you revoke them there.
 
 ## Backups
 

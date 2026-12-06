@@ -8,7 +8,7 @@ one of two credentials:
 | Atlassian API token (recommended for a personal instance) | `bitbucket_api_token` | Read scopes only (see the comment caveat below) | Nothing: available as soon as Bitbucket is enabled |
 | Bitbucket OAuth (browser sign-in with your own OAuth consumer) | `bitbucket_oauth` | Read permissions only (same caveat) | `ODW_BITBUCKET_CLIENT_ID` and `ODW_BITBUCKET_CLIENT_SECRET` |
 
-Bitbucket is enabled by default (`ODW_PROVIDERS` defaults to `github,bitbucket`, see
+Bitbucket is enabled by default (`ODW_PROVIDERS` defaults to `github,bitbucket,gitlab`, see
 [env-reference.md](env-reference.md)). **App passwords are not supported**: Atlassian deprecated them (creation
 stopped on 2025-09-09, full deprecation on 2026-07-28), and Open Developer Wrapped does not offer them.
 

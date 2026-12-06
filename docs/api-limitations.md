@@ -32,6 +32,19 @@ Kept short here; the setup side is in [github-setup.md](github-setup.md).
 - **Token coverage.** A fine-grained token covers one resource owner; other owners' repositories appear in the
   coverage report (`outside_token_owner`), not as zeros.
 
+### GitHub Enterprise Server
+
+Applies when `ODW_GITHUB_BASE_URL` points at a GHES instance ([github-setup.md](github-setup.md), section 4).
+
+| Area | Limitation | How Open Developer Wrapped handles it |
+|---|---|---|
+| Endpoints | REST is served under `/api/v3` and GraphQL at `/api/graphql` on the instance host | Both are derived from the instance root; the OAuth endpoints are pinned to the same origin |
+| Versions | Older releases lack API features used here | Minimum GHES 3.9, read from `/api/v3/meta` (`installed_version`) or the `X-GitHub-Enterprise-Version` header; older instances are refused at connect time. Tested on 3.19 to 3.22 |
+| Rate limits | Rate limiting is often disabled on GHES, and `/api/v3/rate_limit` then answers `404` | A `404` there means no limit; when limits are enabled, the response headers are followed as on github.com |
+| Pull request size | GHES GraphQL has no `changedFilesIfAvailable` | GHES uses its own persisted documents with `changedFiles` |
+| Noreply emails | The noreply domain belongs to the instance host | Noreply attribution uses the instance's own noreply domain |
+| One instance | One GitHub provider per server | Setting `ODW_GITHUB_BASE_URL` switches the whole `github` provider to GHES; github.com and GHES cannot both be connected on one server |
+
 ## Bitbucket Cloud
 
 Applies to the Bitbucket Cloud provider (`https://api.bitbucket.org`, API 2.0). Setup is in
@@ -197,3 +210,29 @@ interruptions ([bitbucket-setup.md](bitbucket-setup.md), section 3).
   the repository is still readable. That commit's line stats are recorded as `unavailable` with the reason
   `commit_not_found`, and the commit is not requested again. Earlier versions recorded this case as `access_lost`;
   such rows are corrected on the next line-stats batch. The repository's other commits are unaffected.
+
+## GitLab
+
+Applies to GitLab.com and GitLab Self-Managed 16.0 or later, CE and EE (REST API v4). Setup is in
+[gitlab-setup.md](gitlab-setup.md).
+
+| Area | Limitation | How Open Developer Wrapped handles it |
+|---|---|---|
+| Commit history | The commit list can be filtered by date, but a date filter would drop commits from the parent chain | Commits are listed **per branch** with `ref_name` only, never with `since` or `until`. The walk stops at commits already stored, so later syncs read only new commits |
+| Commit authors | A commit carries the author's name and email, not a GitLab user id | Attribution relies on your emails: confirmed `/user/emails` entries, your primary and commit emails, and the generated noreply address `<id>-<username>@users.noreply.<host>` ([gitlab-setup.md](gitlab-setup.md), section 5) |
+| Commit dates | A commit carries both an author date and a committer date | The author date is used (date kind `author`) |
+| Commit line stats | The commit list has no line counts | `not_collected` (`expensive_opt_in`) until enabled: one extra request per commit |
+| Commit verification | Not read in P7 | `unavailable` |
+| Merge requests | There is no cross-project listing of merge requests a user reviewed with their review details | Your merge requests come from `/merge_requests?scope=created_by_me`; reviewed and approved ones from `/merge_requests?scope=all` with `reviewer_id` and `approved_by_ids[]`, merged and deduplicated. Review details come from the per-project approvals and reviewers endpoints |
+| Merge request size | The REST merge request object carries no additions or deletions, and its change count is a string capped at `"1000+"` | Merge request line stats are `unavailable` |
+| Approvals | `approved_at` can be missing; on CE the approvals endpoint can answer `404` | An approval is dated by `approved_at`, else by the approver's system note (read transiently, never stored), else its date is unavailable. A CE `404` means no approvals |
+| Reviewer states | REST exposes per-reviewer state coarsely | `requested_changes` becomes **changes requested** and `reviewed` becomes **reviewed**; other states (for example `unreviewed`) are not reviews |
+| Review comments | No endpoint searches one user's comments across projects | P7 runs no cross-project comment search |
+| Activity events | GitLab deletes user activity events after **3 years** | Projects found only through push events older than that are not discovered; projects of your merge requests are still found |
+| Pagination | `x-total` and `x-total-pages` are not returned by every endpoint (the commit list omits them) | Totals are never read. `/projects` uses keyset pagination (`id_after`); every other list uses offset pages through `x-next-page` or the `Link` header. A pagination URL from GitLab is never followed as is: the next request is rebuilt from the page number or the last id |
+| Unreadable projects | A project you pushed to can become unreadable | It is skipped and the page is marked partial, so the sync records a `partial_listing` issue (reason `access_lost`) instead of counting the project as empty. A listed member project that answers `404` becomes an unreachable coverage row; a project known only from push events or merge requests gets no coverage row of its own in P7 (open item in the report's P7 amendments) |
+| Contribution calendar | GitLab's calendar endpoint is internal and unsupported | `unavailable` (`provider_does_not_support`); active days and streaks come from the synced commits |
+| Languages | Each project reports languages as **percentages**, not bytes | The language measure is `percentage`; shares are weighted by your activity and the chart shows the basis note |
+| Rate limits | GitLab.com Free: about 5,000 requests per hour and 100 per minute per user. Self-managed limits vary and are often off | The client paces itself at GitLab.com values; self-managed instances are paced by their `RateLimit-*` headers. A `429` waits for `Retry-After` and resumes from the last checkpoint |
+| Scopes | A token can carry write scopes | Only `read_api`, `read_user`, `read_repository`, `read_registry`, `openid`, `profile` and `email` are accepted; anything else is refused with `forbidden_scope_present` |
+| Old instances | Instances older than 16.0 | Refused at connect time (`instance_version_too_old`, shown as a failed connection check with a hint) |

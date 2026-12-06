@@ -1,7 +1,8 @@
 # GitHub setup
 
 Three ways to connect GitHub, explained in [auth-setup.md](auth-setup.md). This page covers the GitHub side:
-registering your own GitHub App, creating a fine-grained token, and the caveat of classic tokens.
+registering your own GitHub App, creating a fine-grained token, and the caveat of classic tokens. Section 4 covers
+GitHub Enterprise Server.
 
 Examples use `https://odw.example.com` as the instance URL (`ODW_PUBLIC_URL`). Replace it with yours.
 
@@ -95,3 +96,52 @@ with SAML single sign-on, authorize the token for the organization (**Configure 
 
 When you no longer need it, disconnect in Open Developer Wrapped **and** delete the token at GitHub: tokens cannot be
 revoked from the instance.
+
+## 4. GitHub Enterprise Server
+
+Open Developer Wrapped can read a GitHub Enterprise Server (GHES) instance instead of github.com. Set the instance
+**root** URL once per server and restart:
+
+```sh
+ODW_GITHUB_BASE_URL=https://ghe.example.com
+```
+
+- Give the root you open in a browser, **without** `/api/v3`. The REST API (`https://ghe.example.com/api/v3`) and the
+  GraphQL endpoint (`https://ghe.example.com/api/graphql`) are derived from it, and the OAuth endpoints
+  (`/login/oauth/...`, `/login/device/...`) are on the same origin.
+- The URL must be `https://`, with no user name or password, no query and no fragment; startup stops with a
+  configuration error otherwise. The first time the server sends a request for the host after starting, it is resolved
+  and checked like every self-managed base URL ([gitlab-setup.md](gitlab-setup.md), section 3): loopback, link-local,
+  metadata, multicast and reserved addresses are always refused, and a private-network address needs
+  `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1` ([env-reference.md](env-reference.md)). The result is kept until the server
+  restarts.
+- **The setting switches the whole GitHub provider to GHES.** github.com and a GHES instance cannot both be connected
+  on one server, and only one GHES instance is supported per server. To switch, **disconnect** every GitHub
+  connection first, change the variable, restart, and connect again. A connection left over from the previous
+  instance is set to needs re-authentication and sends nothing to the new one; disconnecting it deletes its stored
+  token without a revoke request.
+
+### Versions
+
+- **Minimum: GHES 3.9.** The version is read from `/api/v3/meta` (`installed_version`), or from the
+  `X-GitHub-Enterprise-Version` response header. An older instance is refused at connect time.
+- **Tested: GHES 3.19 to 3.22**, against recorded, synthetic fixtures. GHES 3.19 reaches the end of its support on
+  2026-12-09; upgrade the instance to stay on a supported release.
+
+### Register the app on the instance
+
+Register the GitHub App from section 1 **on the GHES instance itself** (**Settings → Developer settings → GitHub
+Apps** on `https://ghe.example.com`), with the same callback URL
+(`https://odw.example.com/api/connections/oauth/callback`), the same read-only permissions and no webhook. An App
+registered on github.com does not work against GHES. Put its client id and secret in `ODW_GITHUB_CLIENT_ID` and
+`ODW_GITHUB_CLIENT_SECRET`. Personal access tokens (sections 2 and 3) are likewise created on the instance.
+
+### Differences from github.com
+
+- **Rate limiting is often disabled.** When GHES answers `/api/v3/rate_limit` with `404`, rate limiting is off on the
+  instance and the sync runs without a client-side budget for it. When it is enabled, the response headers are
+  followed as on github.com.
+- **Noreply addresses are per host**: commits made with the instance's noreply email are attributed through that
+  host's noreply domain, not github.com's.
+- **Pull request size** uses GHES's own GraphQL documents (`changedFiles`); everything else in this page applies
+  unchanged.

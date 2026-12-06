@@ -1,6 +1,7 @@
 # Provider guide
 
-How a provider adapter (GitHub and Bitbucket Cloud today; GitLab later) plugs into Open Developer Wrapped. The
+How a provider adapter (GitHub, including GitHub Enterprise Server, Bitbucket Cloud and GitLab) plugs into Open
+Developer Wrapped. The
 contract is `@odw/provider-sdk` 1.1.0 (`PROVIDER_CONTRACT_VERSION`), specified in the architecture report §9.2 to
 §9.7; the additive 1.1.0 changes are listed in section 1a. This guide summarises it for adapter authors; the
 TypeScript in `packages/provider-sdk/src/contract.ts` is authoritative.
@@ -298,8 +299,56 @@ without review.
 
 Providers are wired in one place, `apps/server/src/providers.ts`. Its `loadProviders(env)` holds a static import map
 from provider id to a dynamic import of the provider package and registers the factories listed in `ODW_PROVIDERS`
-(default `github,bitbucket`; an unknown id stops startup). OAuth app credentials are read generically as
+(default `github,bitbucket,gitlab`; an unknown id stops startup). OAuth app credentials are read generically as
 `ODW_<ID>_CLIENT_ID` and `ODW_<ID>_CLIENT_SECRET` and handed to the provider's factory function.
+
+### Self-managed instances: `ODW_<ID>_BASE_URL`
+
+A provider that also runs self-managed (GitLab Self-Managed, GitHub Enterprise Server) takes its instance once per
+server, from `ODW_<ID>_BASE_URL` (today `ODW_GITLAB_BASE_URL` and `ODW_GITHUB_BASE_URL`):
+
+1. `apps/server/src/config.ts` parses the value and applies the syntactic checks only: `https://`, no userinfo, no
+   query, no fragment. An invalid value stops startup.
+2. `apps/server/src/providers.ts` passes it to the factory as an option (`createGitlabProvider({ baseUrl })`,
+   `createGithubProvider({ baseUrl })`).
+3. The factory builds its manifest from it: `manifest.defaultBaseUrl` is the instance root, and
+   `manifest.authOrigin` is pinned to **the same origin**. The connections module, the connect UI and the database
+   need no change: a new connection simply takes `defaultBaseUrl` as its `instanceBaseUrl`.
+4. When the connection is created, the existing `validateBaseUrl` resolves the host and applies the address checks
+   above (private ranges only with `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`). Because `authOrigin` is the same origin,
+   the token exchange and refresh are covered by the same check.
+
+Rules for the instance root:
+
+- `defaultBaseUrl` (and `ContributorRef.instanceBaseUrl`) is the **instance root** as a user would open it in a
+  browser, for example `https://gitlab.example.com` or `https://gitlab.example.com/gitlab` under a relative URL root,
+  or `https://ghe.example.com`. API prefixes such as `/api/v4`, `/api/v3` or `/api/graphql` belong in the route
+  `pathPattern`s, so the guard's prefix matching handles relative roots.
+- Only one instance per provider per server. Changing the variable does not move existing connections; users
+  disconnect first and connect again.
+- Path parameters stay single segments. GitLab projects are therefore addressed by numeric id, never by an
+  `owner%2Frepo` path: the guard refuses encoded slashes.
+
+### GitLab as the abstraction proof (P7)
+
+`packages/provider-gitlab` was added without any change to the contract (still 1.1.0), `domain`, `sync`, `db`,
+`analytics`, `reports`, the other providers or the web app outside `capability-presentation/`.
+`scripts/check-p7-gate.mjs` checks this against the last pre-P7 commit (`npx -y pnpm@12.26.0 lint:p7-gate`). What a
+new provider can learn from it:
+
+- **Semantics instead of special cases.** GitLab declares `commitWalk: 'graph_closure'`, `branchExclude: false`,
+  `commitDateKind: 'author'`, `languageMeasure: 'percentage'` and `prListing: 'viewer_authored'`; sync and analytics
+  read these declarations and never test the provider id.
+- **Unavailable is a value.** The contribution calendar, commit verification and merge request line stats are
+  declared `unavailable`; commit stats are an opt-in at one request per commit (`CapabilityState.optIn`).
+- **Cursors hold state, not URLs.** A GitLab cursor stores only the phase and `idAfter` (keyset, `/projects`) or the
+  page number (offset, everything else). The adapter rebuilds each request from it and never follows a raw `Link`
+  URL, and it never reads `x-total` or `x-total-pages`.
+- **Scope policy is an allow-list.** Any scope outside `read_api`, `read_user`, `read_repository`, `read_registry`,
+  `openid`, `profile` and `email` fails the connection check with `forbidden_scope_present`.
+- **Gaps in the core are reported, not patched.** Where the contract has no exact value (an `UnavailableReason` or
+  `ForbiddenCause`), the adapter uses the nearest existing one and the gap is recorded in the report's P7
+  amendments.
 
 To add a provider:
 

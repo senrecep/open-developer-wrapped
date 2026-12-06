@@ -1,7 +1,8 @@
 # Open Developer Wrapped
 
 An open-source, self-hostable developer analytics and year-in-review platform, in the spirit of "Wrapped" summaries.
-It is provider-agnostic: GitHub and Bitbucket Cloud first, with GitLab and others later. Each instance uses its own
+It is provider-agnostic: GitHub (github.com and GitHub Enterprise Server), Bitbucket Cloud and GitLab (GitLab.com and
+self-managed), with others possible through the same provider contract. Each instance uses its own
 provider credentials and its own database. It does not need a central service and depends on no maintainer account.
 
 Principles: privacy first, read-only integrations, the fewest permissions possible, no source-code collection. When a
@@ -9,7 +10,7 @@ provider cannot supply a number, the app says so instead of estimating it.
 
 ## Status
 
-**v1.0: P1-P6 complete (GitHub, Bitbucket Cloud, dashboard, Wrapped, share/export, self-hosting); P7 (GitLab and GitHub Enterprise Server) pending**
+**v1.0: P1-P6 complete (GitHub, Bitbucket Cloud, dashboard, Wrapped, share/export, self-hosting). P7 done (unreleased): GitLab and GitHub Enterprise Server**
 
 Changes per release are in [CHANGELOG.md](CHANGELOG.md). The approved design and every phase's amendments are in
 [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md).
@@ -112,8 +113,9 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security: [SECURITY.md](SECURI
 | [docs/privacy.md](docs/privacy.md) | What is collected, sharing, export, delete everything, backups, logs |
 | **Using it** | |
 | [docs/auth-setup.md](docs/auth-setup.md) | Connecting an account: credential kinds and what they can access |
-| [docs/github-setup.md](docs/github-setup.md) | Registering a GitHub App and creating GitHub tokens |
+| [docs/github-setup.md](docs/github-setup.md) | Registering a GitHub App, creating GitHub tokens, GitHub Enterprise Server |
 | [docs/bitbucket-setup.md](docs/bitbucket-setup.md) | Atlassian API tokens and Bitbucket OAuth consumers |
+| [docs/gitlab-setup.md](docs/gitlab-setup.md) | GitLab personal access tokens, GitLab OAuth applications and self-managed GitLab |
 | [docs/api-limitations.md](docs/api-limitations.md) | What each provider API cannot report and how the app shows it |
 | [docs/sharing.md](docs/sharing.md) | Share cards: sizes, redaction defaults and options, downloads |
 | **Developing** | |
@@ -124,13 +126,13 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security: [SECURITY.md](SECURI
 | [docs/release-checklist.md](docs/release-checklist.md) | Steps for cutting a release |
 | [docs/adr/0001-container-hardening-and-toolchain-pins.md](docs/adr/0001-container-hardening-and-toolchain-pins.md) | ADR 0001: container hardening and toolchain pins |
 | **Design and research** | |
-| [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md) | **Start here for design.** Consolidated report: research, architecture, roadmap, risks, and the P1 to P6 amendments |
+| [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md) | **Start here for design.** Consolidated report: research, architecture, roadmap, risks, and the P1 to P7 amendments |
 | [docs/BRIEF.md](docs/BRIEF.md) | Project brief: goals, philosophy, required research and architecture items |
 | [docs/research/01-git-wrapped-source-analysis.md](docs/research/01-git-wrapped-source-analysis.md) | Git Wrapped reference implementation: source analysis |
 | [docs/research/02-alternatives.md](docs/research/02-alternatives.md) | Survey of alternative open-source projects |
 | [docs/research/03-github-api-capabilities.md](docs/research/03-github-api-capabilities.md) | GitHub API capability analysis |
 | [docs/research/04-bitbucket-api.md](docs/research/04-bitbucket-api.md) | Bitbucket Cloud API capability analysis |
-| [docs/research/05-gitlab-api-analysis.md](docs/research/05-gitlab-api-analysis.md) | GitLab API capability analysis (P7 provider, not yet available), with a short Gitea, Forgejo and Azure DevOps comparison |
+| [docs/research/05-gitlab-api-analysis.md](docs/research/05-gitlab-api-analysis.md) | GitLab API capability analysis (the research behind the P7 provider), with a short Gitea, Forgejo and Azure DevOps comparison |
 | [docs/research/07-architecture.md](docs/research/07-architecture.md) | Full architecture proposal, ADRs and review resolution |
 | [docs/research/14-tech-stack-and-self-hosting.md](docs/research/14-tech-stack-and-self-hosting.md) | Technology stack, self-hosting and licence check |
 | [docs/spikes/README.md](docs/spikes/README.md) | P1 spike reports index |

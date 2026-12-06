@@ -7,6 +7,41 @@ All notable changes to this project are documented in this file. The format is b
 Decisions behind each phase are recorded in the amendment sections at the end of
 [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md).
 
+## [Unreleased]
+
+Phase P7: GitLab and GitHub Enterprise Server, added without changes to the core packages, the Bitbucket adapter or
+the web app outside capability presentation. Decisions: P7-A1 to P7-A27 in the architecture report (pending the
+owner's confirmation).
+
+### Added
+
+- GitLab provider (`@odw/provider-gitlab`) for GitLab.com and self-managed GitLab 16.0 or later, Community and
+  Enterprise Edition: personal access tokens and GitLab OAuth with PKCE (S256) and rotating refresh tokens. Read-only
+  scopes `read_api` and `read_user`; a credential carrying any scope outside the read-only allow-list is refused with
+  `forbidden_scope_present`. Commits on every branch attributed by your confirmed emails and GitLab noreply address,
+  merge requests you created, reviewed or approved, approvals and reviewer states, languages; commit line stats as an
+  opt-in. The contribution calendar, merge request line stats and commit verification are shown as unavailable
+  ([docs/gitlab-setup.md](docs/gitlab-setup.md), [docs/api-limitations.md](docs/api-limitations.md)).
+- Self-managed GitLab via `ODW_GITLAB_BASE_URL` (instance root, relative URL roots supported), and GitHub Enterprise
+  Server via `ODW_GITHUB_BASE_URL` (3.9 or later). Both are `https://` only, checked against private and reserved
+  addresses (`ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1` allows private networks), and keep OAuth on the API's origin. One
+  instance per provider and server ([docs/github-setup.md](docs/github-setup.md), section 4).
+- `ODW_GITLAB_CLIENT_ID` and `ODW_GITLAB_CLIENT_SECRET` for the GitLab OAuth method.
+- `scripts/check-p7-gate.mjs` (`lint:p7-gate`): checks that P7 changed only the allowed paths since the last commit
+  before P7. Phase-scoped and not part of CI.
+
+### Changed
+
+- `ODW_PROVIDERS` defaults to `github,bitbucket,gitlab`.
+- The Docker image includes the GitLab provider package.
+
+### Security
+
+- A connection whose stored instance differs from the configured `ODW_<ID>_BASE_URL` is set to needs
+  re-authentication: its refresh token, the client secret and a revoke request are never sent to the new instance.
+- The self-managed host check also refuses `192.0.0.0/24` and `100::/64`, treats `198.18.0.0/15` as private, and
+  judges NAT64, 6to4 and IPv4-mapped addresses by the IPv4 address they carry.
+
 ## [1.0.0] - 2026-12-06
 
 The first stable release: phases P1 to P6. Supported providers are GitHub (github.com) and Bitbucket Cloud. GitLab

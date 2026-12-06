@@ -18,7 +18,7 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_IMAGE` | `odw:local` | Compose only: image tag to run. |
 | `ODW_LOG_LEVEL` | `info` | pino level. Tokens and keys are never logged. |
 | `BETTER_AUTH_TELEMETRY` | `0` | Leave at `0`. |
-| `ODW_PROVIDERS` | `github,bitbucket` | Comma-separated provider adapters to load (known ids: `github`, `bitbucket`). An unknown id stops startup; duplicates are ignored, and an empty value means the default. Set `ODW_PROVIDERS=github` to hide Bitbucket. GitLab (P7) is added here when it ships. |
+| `ODW_PROVIDERS` | `github,bitbucket,gitlab` | Comma-separated provider adapters to load (known ids: `github`, `bitbucket`, `gitlab`). An unknown id stops startup; duplicates are ignored, and an empty value means the default. List only the providers you want to offer, e.g. `ODW_PROVIDERS=github,gitlab` hides Bitbucket. |
 | `ODW_SYNC_CRON` | `0 3 * * *` | Schedule of the daily sync, in cron syntax and the server's timezone (default 03:00). Each run requests a scheduled sync for every active connection; "Sync now" works at any time. |
 | `ODW_BACKUP_DIR` | unset (scheduled backups off); `/backups` with the `docker/compose.backup.yaml` overlay | Directory for the daily `VACUUM INTO` backups `odw-YYYY-MM-DD.db`. Unset means no scheduled backups; `odw backup now` still works with `--dir`. See "Backups and maintenance" below. |
 | `ODW_BACKUP_RETENTION_DAYS` | `7` | Number of most recent backup dates to keep in `ODW_BACKUP_DIR` (integer, `1` to `365`). Older `odw-*.db` files there are deleted after each scheduled backup. |
@@ -29,14 +29,18 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_GITHUB_CLIENT_SECRET` | unset | Client secret of the same App. Also enables the browser (web) flow, whose callback is `/api/connections/oauth/callback`, and provider-side revocation on disconnect. Never written to the database or logged. |
 | `ODW_BITBUCKET_CLIENT_ID` | unset | Key of **your own** Bitbucket Cloud OAuth consumer ([bitbucket-setup.md](bitbucket-setup.md)). Optional: it only enables the Bitbucket OAuth (browser) method, together with the secret below. The Atlassian API token method needs no server configuration. |
 | `ODW_BITBUCKET_CLIENT_SECRET` | unset | Secret of the same consumer. Bitbucket's token endpoint needs both values, so the OAuth method is offered only when both are set; with either one missing it is shown as unavailable. Its callback is `/api/connections/oauth/callback`. Bitbucket has no revoke endpoint, so disconnect gives manual revocation guidance. Never written to the database or logged. |
-| `ODW_GITLAB_CLIENT_ID`, `ODW_GITLAB_CLIENT_SECRET` | unset | Reserved for the GitLab (P7) provider. Not read yet. |
+| `ODW_GITLAB_CLIENT_ID` | unset | Application ID of **your own** GitLab OAuth application ([gitlab-setup.md](gitlab-setup.md)), registered on the instance you connect to (GitLab.com, or the instance in `ODW_GITLAB_BASE_URL`) with the scopes `read_api` and `read_user`. Optional: it only enables the GitLab OAuth (browser) method, together with the secret below. The personal access token method needs no server configuration. |
+| `ODW_GITLAB_CLIENT_SECRET` | unset | Secret of the same application. The OAuth method is offered only when both values are set; with either one missing it is shown as unavailable. Its callback is `/api/connections/oauth/callback`. Never written to the database or logged. |
+| `ODW_GITLAB_BASE_URL` | unset (GitLab.com) | Root URL of a **self-managed GitLab** instance, e.g. `https://gitlab.example.com`, or `https://example.com/gitlab` for an instance under a relative URL (no `/api/v4`). Must be `https://`, without credentials, query or fragment; anything else stops startup with a `ConfigError` naming the variable. One GitLab instance per ODW server: new GitLab connections use it, and a connection made before a change keeps its old instance, so disconnect and reconnect after changing it. A host that resolves to a private address also needs `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`; the address is checked when a connection is used, not at startup. |
+| `ODW_GITHUB_BASE_URL` | unset (github.com) | Root URL of a **GitHub Enterprise Server** instance, e.g. `https://ghe.example.com`: the web root, without `/api/v3` (REST is reached at `/api/v3`, GraphQL at `/api/graphql`). Must be `https://`, without credentials, query or fragment; anything else stops startup with a `ConfigError` naming the variable. One GitHub instance per ODW server, so github.com and a GHES instance cannot be connected side by side; disconnect and reconnect after changing it. A host that resolves to a private address also needs `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`. Bitbucket has no self-managed edition here: `ODW_BITBUCKET_BASE_URL` is not read. |
 
-Provider app credentials come from the environment only and are never stored in the database. CI fails if any
-`ODW_<PROVIDER>_CLIENT_*` variable listed in `.env.example` is non-empty (`scripts/ci-credential-guard.mjs`): tests
+Provider app credentials and base URLs come from the environment only; app credentials are never stored in the
+database. CI fails if any `ODW_<PROVIDER>_*` variable listed in `.env.example` is non-empty (`scripts/ci-credential-guard.mjs`): tests
 use synthetic fixtures, never real credentials.
 
 See also: [auth-setup.md](auth-setup.md) (which credential to use), [github-setup.md](github-setup.md) (registering
 the App and creating tokens), [bitbucket-setup.md](bitbucket-setup.md) (Atlassian API token and OAuth consumer),
+[gitlab-setup.md](gitlab-setup.md) (personal access token, OAuth application and self-managed instances),
 [api-limitations.md](api-limitations.md) (what each provider cannot report) and [privacy.md](privacy.md) (what is
 collected).
 
