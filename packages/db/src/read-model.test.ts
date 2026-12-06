@@ -21,6 +21,7 @@ import {
   developersRepo,
   identityAlias,
   openDatabase,
+  pruneFinishedSyncJobs,
   readModel,
   repoSeenSha,
   repoSettingsRepo,
@@ -273,6 +274,44 @@ describe('readModel.latestCommitJobs', () => {
     job('j-a', { payload: JSON.stringify({ repositoryId: 'r1' }), state: 'failed', updatedAt: '2026-04-01T00:00:00.000Z' });
     job('j-b', { payload: JSON.stringify({ repositoryId: 'r1' }), state: 'succeeded', updatedAt: '2026-04-01T00:00:00.000Z' });
     expect(readModel.latestCommitJobs(handle.db)).toEqual([{ repositoryId: 'r1', state: 'succeeded', lastErrorCode: null }]);
+  });
+});
+
+describe('pruneFinishedSyncJobs and coverage', () => {
+  it('keeps the newest repo.commits job of each repository, so a failed walk is not turned into complete coverage', () => {
+    const old = '2026-01-10T00:00:00.000Z';
+    // r1: its only repo.commits job failed long ago (e.g. the connection was disabled afterwards).
+    job('only-failed', { payload: JSON.stringify({ repositoryId: 'r1' }), state: 'failed', updatedAt: old, lastErrorJson: JSON.stringify({ code: 'server_error' }) });
+    // r2: an old failure superseded by a later (also old) success; the failure may go, the success stays.
+    job('superseded', { payload: JSON.stringify({ repositoryId: 'r2' }), state: 'failed', updatedAt: '2026-01-01T00:00:00.000Z' });
+    job('newest-r2', { payload: JSON.stringify({ repositoryId: 'r2' }), state: 'succeeded', updatedAt: '2026-01-02T00:00:00.000Z' });
+    // r3: an updated_at tie is broken by the larger id, as latestCommitJobs does.
+    job('tie-a', { payload: JSON.stringify({ repositoryId: 'r3' }), state: 'succeeded', updatedAt: old });
+    job('tie-b', { payload: JSON.stringify({ repositoryId: 'r3' }), state: 'failed', updatedAt: old, lastErrorJson: JSON.stringify({ code: 'not_found' }) });
+    // Other job types and repo.commits jobs without a repository id are pruned as before.
+    job('pulls', { type: 'repo.pulls', payload: JSON.stringify({ repositoryId: 'r1' }), state: 'succeeded', updatedAt: old });
+    job('no-repo', { payload: '{}', state: 'succeeded', updatedAt: old });
+    job('recent', { type: 'repo.pulls', state: 'succeeded', updatedAt: '2026-06-30T00:00:00.000Z' });
+
+    const before = readModel.latestCommitJobs(handle.db);
+    expect(before).toEqual([
+      { repositoryId: 'r1', state: 'failed', lastErrorCode: 'server_error' },
+      { repositoryId: 'r2', state: 'succeeded', lastErrorCode: null },
+      { repositoryId: 'r3', state: 'failed', lastErrorCode: 'not_found' },
+    ]);
+    expect(pruneFinishedSyncJobs(handle, new Date('2026-06-01T00:00:00.000Z'))).toBe(4);
+    expect(readModel.latestCommitJobs(handle.db)).toEqual(before);
+    const left = handle.db.select({ id: syncJob.id }).from(syncJob).all().map((r) => r.id).sort();
+    expect(left).toEqual(['newest-r2', 'only-failed', 'recent', 'tie-b']);
+  });
+
+  it('prunes a finished repo.commits job whose payload is not JSON instead of failing the whole prune', () => {
+    const old = '2026-01-10T00:00:00.000Z';
+    job('not-json', { payload: 'not json', state: 'succeeded', updatedAt: old });
+    job('keep-r1', { payload: JSON.stringify({ repositoryId: 'r1' }), state: 'succeeded', updatedAt: old });
+    expect(pruneFinishedSyncJobs(handle, new Date('2026-06-01T00:00:00.000Z'))).toBe(1);
+    const left = handle.db.select({ id: syncJob.id }).from(syncJob).all().map((r) => r.id);
+    expect(left).toEqual(['keep-r1']);
   });
 });
 

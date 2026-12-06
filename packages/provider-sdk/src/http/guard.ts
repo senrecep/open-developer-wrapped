@@ -16,8 +16,30 @@ export interface RequestPolicy {
   graphqlDocuments?: Readonly<Record<string, string>>;
 }
 
+/**
+ * One outbound request as seen by the guard (report §11.6 outbound audit log). It carries no token, header, query
+ * value or concrete path: only the method, the host, the matched allow-list pattern and its category.
+ */
+export interface OutboundAuditEntry {
+  method: HttpRequest['method'];
+  host: string;
+  /** The `pathPattern` of the matched `allowedRoutes` entry, e.g. `/repos/{owner}/{repo}/commits`. */
+  routeId: string;
+  category: AllowedRouteCategory;
+  /** The response status, or null when the transport threw (network error, timeout, abort). */
+  status: number | null;
+  durationMs: number;
+}
+
 export interface GuardedHttpClientOptions extends RequestPolicy {
   inner: HttpClient;
+  /**
+   * Called once per request handed to the transport (each followed redirect is its own request). Errors thrown by
+   * the callback are swallowed. Transport-level retries inside one `inner.send` count as one request.
+   */
+  audit?: (entry: OutboundAuditEntry) => void;
+  /** Milliseconds for `durationMs` (default `performance.now`). */
+  now?: () => number;
 }
 
 interface CompiledRoute {
@@ -44,25 +66,51 @@ interface CompiledPolicy {
  */
 export function createGuardedHttpClient(o: GuardedHttpClientOptions): HttpClient {
   const policy = compilePolicy(o);
-  const inner = o.inner;
+  const { inner, audit } = o;
+  const now = o.now ?? (() => performance.now());
+
+  async function sendOnce(req: HttpRequest, route: AllowedRoute, signal: AbortSignal): Promise<HttpResponse> {
+    if (audit === undefined) return inner.send(req, signal);
+    const started = now();
+    let status: number | null = null;
+    try {
+      const res = await inner.send(req, signal);
+      status = res.status;
+      return res;
+    } finally {
+      try {
+        audit({
+          method: req.method,
+          host: req.url.host,
+          routeId: route.pathPattern,
+          category: route.category,
+          status,
+          durationMs: Math.max(0, Math.round(now() - started)),
+        });
+      } catch {
+        // The audit log never breaks a request.
+      }
+    }
+  }
+
   return {
     async send(req: HttpRequest, signal: AbortSignal): Promise<HttpResponse> {
-      check(policy, req);
       let current = req;
-      let res = await inner.send(current, signal);
+      let res = await sendOnce(current, check(policy, req), signal);
       for (let hops = 0; REDIRECT_STATUSES.has(res.status); hops++) {
         const location = res.headers['location'];
         if (location === undefined || location === '') return res;
         if (hops >= MAX_REDIRECTS) throw new RouteDeniedError('redirect_denied');
         let next: HttpRequest;
+        let route: AllowedRoute;
         try {
           next = redirectRequest(current, res.status, new URL(location, current.url));
-          check(policy, next);
+          route = check(policy, next);
         } catch {
           throw new RouteDeniedError('redirect_denied');
         }
         current = next;
-        res = await inner.send(current, signal);
+        res = await sendOnce(current, route, signal);
       }
       return res;
     },
@@ -200,7 +248,8 @@ function queryMatches(rules: CompiledRoute['query'], params: URLSearchParams): b
   return true;
 }
 
-function check(p: CompiledPolicy, req: HttpRequest): void {
+/** Checks `req` against the policy; returns the matched allow-list route or throws RouteDeniedError. */
+function check(p: CompiledPolicy, req: HttpRequest): AllowedRoute {
   const url = req.url;
   // 1. origin pinning (userinfo is never allowed)
   if (url.username !== '' || url.password !== '') throw new RouteDeniedError('host_mismatch');
@@ -230,11 +279,11 @@ function check(p: CompiledPolicy, req: HttpRequest): void {
   const queryOk = candidates.filter((r) => queryMatches(r.query, params));
   if (queryOk.length === 0) throw new RouteDeniedError('query_not_allowed');
   const plain = queryOk.find((r) => r.route.category !== 'graphql_read');
-  if (plain !== undefined) return;
+  if (plain !== undefined) return plain.route;
   const graphqlRoutes = queryOk.map((r) => r.route).filter((r) => r.category === 'graphql_read');
-  if (!graphqlRoutes.some((r) => graphqlBodyAllowed(p, r.persistedQueryIds, req.body))) {
-    throw new RouteDeniedError('graphql_document_not_allowed');
-  }
+  const matched = graphqlRoutes.find((r) => graphqlBodyAllowed(p, r.persistedQueryIds, req.body));
+  if (matched === undefined) throw new RouteDeniedError('graphql_document_not_allowed');
+  return matched;
 }
 
 function graphqlBodyAllowed(p: CompiledPolicy, ids: readonly string[], body: string | undefined): boolean {

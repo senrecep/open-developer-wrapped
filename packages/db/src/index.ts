@@ -28,6 +28,7 @@ export {
   TERMINAL_JOB_STATES,
   enqueueJob,
   isTerminalJobState,
+  pruneFinishedSyncJobs,
   type EnqueueJobInput,
   type EnqueueJobResult,
   type SyncJobState,
@@ -110,3 +111,25 @@ export {
   type ReportSnapshotRow,
   type ReportSnapshotSummary,
 } from './report-snapshots.js';
+export {
+  EXPORT_EXCLUDED_TABLES,
+  EXPORT_TABLES,
+  appliedMigrationCount,
+  domainExportChunks,
+  streamDomainExport,
+  type OdwExport,
+} from './export.js';
+export { deleteEverything, wipeableTables, WipeIncompleteError, type DeleteEverythingResult } from './wipe.js';
+export {
+  BACKUP_FILE_PATTERN,
+  PARTIAL_BACKUP_PATTERN,
+  backupFileName,
+  backupTo,
+  bundledMigrationCount,
+  inspectBackup,
+  listBackups,
+  pruneBackups,
+  type BackupFile,
+  type BackupInspection,
+  type BackupResult,
+} from './backup.js';

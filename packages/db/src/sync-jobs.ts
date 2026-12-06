@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
-import type { DbExecutor } from './database.js';
+import type { DatabaseHandle, DbExecutor } from './database.js';
 import { newId } from './ids.js';
+import { REPO_COMMITS_JOB } from './read-model.js';
 import { syncJob, SYNC_JOB_STATES } from './schema.js';
 
 export type SyncJobState = (typeof SYNC_JOB_STATES)[number];
@@ -81,4 +82,31 @@ export function enqueueJob(db: DbExecutor, input: EnqueueJobInput): EnqueueJobRe
       .run();
     return { id, reused: false, state: 'queued' };
   });
+}
+
+/**
+ * Deletes jobs in a terminal state whose `finished_at` (or, when unset, `updated_at`) is before `olderThan`
+ * (maintenance job). Non-terminal jobs are never removed. The newest `repo.commits` job of each repository (the
+ * order of `readModel.latestCommitJobs`: `updated_at`, then `id`, descending) is kept whatever its age: coverage reads
+ * its state, and deleting a failed one would show a walk that never completed as synced. Returns the number of deleted
+ * rows.
+ */
+export function pruneFinishedSyncJobs(handle: Pick<DatabaseHandle, 'sqlite'>, olderThan: Date): number {
+  const placeholders = TERMINAL_JOB_STATES.map(() => '?').join(',');
+  return handle.sqlite
+    .prepare(
+      `DELETE FROM sync_job
+        WHERE state IN (${placeholders})
+          AND coalesce(finished_at, updated_at) < ?
+          AND id NOT IN (
+            SELECT id FROM (
+              SELECT id, row_number() OVER (
+                PARTITION BY json_extract(payload_json, '$.repositoryId') ORDER BY updated_at DESC, id DESC
+              ) AS rn
+              FROM sync_job
+              WHERE type = ? AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.repositoryId') = 'text' ELSE 0 END
+            ) WHERE rn = 1
+          )`,
+    )
+    .run(...TERMINAL_JOB_STATES, olderThan.toISOString(), REPO_COMMITS_JOB).changes;
 }
