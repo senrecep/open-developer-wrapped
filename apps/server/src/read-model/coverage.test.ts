@@ -1,7 +1,7 @@
 import type { CheckpointRecord, RepoCommitsJobState } from '@odw/db';
 import type { InstantUtc } from '@odw/domain';
 import { describe, expect, it } from 'vitest';
-import { deriveCoverageCells, MAX_COVERAGE_MONTHS, type CoverageRepository } from './coverage.js';
+import { deriveCoverageCells, MAX_COVERAGE_MONTHS, type CoverageRepository, type CoverageSources } from './coverage.js';
 
 const NOW = '2026-12-05T12:00:00.000Z' as InstantUtc;
 
@@ -37,13 +37,23 @@ function job(o: Partial<RepoCommitsJobState> = {}): RepoCommitsJobState {
   return { repositoryId: 'r1', state: 'succeeded', lastErrorCode: null, ...o };
 }
 
-function cells(o: { repositories?: CoverageRepository[]; checkpoints?: CheckpointRecord[]; latestJobs?: RepoCommitsJobState[]; timezone?: string; now?: InstantUtc }) {
+function cells(o: {
+  repositories?: CoverageRepository[];
+  checkpoints?: CheckpointRecord[];
+  latestJobs?: RepoCommitsJobState[];
+  timezone?: string;
+  now?: InstantUtc;
+  openIssues?: CoverageSources['openIssues'];
+  filteredRepositoryIds?: string[];
+}) {
   return deriveCoverageCells({
     repositories: o.repositories ?? [repo()],
     checkpoints: o.checkpoints ?? [],
     latestJobs: o.latestJobs ?? [],
     timezone: o.timezone ?? 'UTC',
     now: o.now ?? NOW,
+    ...(o.openIssues !== undefined ? { openIssues: o.openIssues } : {}),
+    ...(o.filteredRepositoryIds !== undefined ? { filteredRepositoryIds: o.filteredRepositoryIds } : {}),
   });
 }
 
@@ -141,5 +151,59 @@ describe('deriveCoverageCells', () => {
     const list = cells({ repositories: [repo({ pushedAt: 'last week' })], checkpoints: [checkpoint({ rangeStart: 'garbage' })] });
     expect(list[0]?.month).toBe('2025-01');
     expect(list.some((c) => c.pushedInMonth)).toBe(false);
+  });
+});
+
+describe('deriveCoverageCells: P8 heuristic stop and filtered mode', () => {
+  const pushedEarly = repo({ pushedAt: '2026-03-02T00:00:00.000Z' });
+
+  it('an open heuristic_stop makes the cells from the range start onward partial, never synced', () => {
+    const list = cells({ repositories: [pushedEarly], checkpoints: [checkpoint()], openIssues: [{ repositoryId: 'r1', code: 'heuristic_stop' }] });
+    const inRange = list.filter((c) => c.month >= '2026-06');
+    expect(inRange).toHaveLength(7);
+    expect(inRange.every((c) => c.status === 'partial' && c.reason === 'heuristic_stop')).toBe(true);
+    // Months before the walk range stay not_synced (the walk was never asked to cover them).
+    const before = list.filter((c) => c.month < '2026-06');
+    expect(before.every((c) => c.status === 'not_synced' && c.reason === undefined)).toBe(true);
+    expect(list.some((c) => c.status === 'synced')).toBe(false);
+  });
+
+  it('a heuristic stop on a walk that has not completed yet is still partial', () => {
+    const list = cells({ checkpoints: [checkpoint({ status: 'in_progress', lastCompletedAt: null })], openIssues: [{ repositoryId: 'r1', code: 'heuristic_stop' }] });
+    expect(statuses(list.filter((c) => c.month >= '2026-06'))).toEqual(['partial']);
+  });
+
+  it('a failed repository stays failed with its own reason despite a heuristic stop', () => {
+    const list = cells({ checkpoints: [checkpoint({ status: 'failed' })], latestJobs: [job({ state: 'failed', lastErrorCode: 'server_error' })], openIssues: [{ repositoryId: 'r1', code: 'heuristic_stop' }] });
+    expect(statuses(list)).toEqual(['failed']);
+    expect(list.every((c) => c.reason === 'server_error')).toBe(true);
+  });
+
+  it('issues of other repositories and other codes change nothing', () => {
+    const base = cells({ checkpoints: [checkpoint()] });
+    const other = cells({
+      checkpoints: [checkpoint()],
+      openIssues: [
+        { repositoryId: 'r2', code: 'heuristic_stop' },
+        { repositoryId: 'r2', code: 'filtered_mode' },
+        { repositoryId: 'r1', code: 'rate_limited' },
+      ],
+      filteredRepositoryIds: ['r2'],
+    });
+    expect(other).toEqual(base);
+    expect(base.every((c) => c.caveat === undefined)).toBe(true);
+  });
+
+  it('an open filtered_mode issue adds the filtered_mode caveat to every cell without changing the status', () => {
+    const list = cells({ repositories: [pushedEarly], checkpoints: [checkpoint()], openIssues: [{ repositoryId: 'r1', code: 'filtered_mode' }] });
+    expect(list.every((c) => c.caveat === 'filtered_mode')).toBe(true);
+    expect(list.filter((c) => c.month >= '2026-06').every((c) => c.status === 'synced' && c.reason === undefined)).toBe(true);
+    expect(list.filter((c) => c.month < '2026-06').every((c) => c.status === 'not_synced')).toBe(true);
+  });
+
+  it('a filtered commit checkpoint carries the same caveat; both issues together give partial cells with the caveat', () => {
+    expect(cells({ checkpoints: [checkpoint()], filteredRepositoryIds: ['r1'] }).every((c) => c.caveat === 'filtered_mode' && c.status === 'synced')).toBe(true);
+    const both = cells({ checkpoints: [checkpoint()], openIssues: [{ repositoryId: 'r1', code: 'heuristic_stop' }, { repositoryId: 'r1', code: 'filtered_mode' }] });
+    expect(both.every((c) => c.status === 'partial' && c.reason === 'heuristic_stop' && c.caveat === 'filtered_mode')).toBe(true);
   });
 });

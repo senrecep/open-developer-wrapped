@@ -5,8 +5,9 @@
 // before its only sync. The scripted adapter must see no listCommits/listBranches between the alias change and the
 // first read after it: the new attribution comes from stored graph rows, not from a re-walk. Line counts, message
 // statistics and verifiedShare are compared once the queued commit.stats jobs ran: those jobs fill every column a
-// promoted row lacks (§12.4 step 4), so only the immediate read leaves them out. coAuthored is compared there too; it
-// is not_collected in both paths (§10.2: trailers of other people's commits are never parsed). The fixed world also
+// promoted row lacks (§12.4 step 4), so only the immediate read leaves them out. coAuthored (P8, §10.2) is compared at
+// both reads: it comes from the co-authors the walk stored on the seen-graph rows, so confirming b counts a stranger's
+// commit that names b as a co-author at once, with no re-walk, and never changes a total. The fixed world also
 // runs with one repository excluded over /api/repos in both paths: exclusion is a read-time filter, so it must not
 // change what the alias change attributes. (This is the user-exclusion variant, not §12.4's author-filtered walk
 // mode.) Synthetic data only.
@@ -29,14 +30,25 @@ type Who = keyof typeof EMAIL;
 const TYPES = ['feat', 'fix', 'docs', 'chore'] as const;
 
 /**
+ * The parsed co-authors of commit `n` by `who` (contract 1.2.0 `CommitDTO.coAuthors`). A stranger's commit names b
+ * (n % 3 = 0), a (n % 3 = 1) or nobody, and is not parsed at all when n % 5 = 4; a or b commits name the stranger when
+ * n is even.
+ */
+function coAuthorsOf(n: number, who: Who): Who[] | undefined {
+  if (who === 's') return n % 5 === 4 ? undefined : n % 3 === 0 ? ['b'] : n % 3 === 1 ? ['a'] : [];
+  return n % 2 === 0 ? ['s'] : [];
+}
+
+/**
  * A commit by `who` at `iso` (author, committer and provider date), attributable by its email only. Message length,
- * conventional type, a co-author trailer and the signature vary with `n`, so message statistics and verifiedShare
+ * conventional type, the co-author trailers and the signature vary with `n`, so message statistics and verifiedShare
  * tell a promoted row without its detail from a fully fetched one.
  */
 function by(n: number, parents: number[], who: Who, iso: string): CommitDTO {
   const c = commit(n, parents, `user-${who}`);
   const body = 'x'.repeat(n % 7);
-  const trailer = n % 2 === 0 ? `\n\nCo-authored-by: Pair <${EMAIL.s}>` : '';
+  const coAuthors = coAuthorsOf(n, who);
+  const trailer = (coAuthors ?? []).map((x) => `\n\nCo-authored-by: Pair <${EMAIL[x]}>`).join('');
   return {
     ...c,
     author: { ...c.author, email: EMAIL[who] },
@@ -45,6 +57,7 @@ function by(n: number, parents: number[], who: Who, iso: string): CommitDTO {
     providerDate: iso,
     message: `${TYPES[n % TYPES.length]}: change ${n}${body}${trailer}`,
     verification: { status: 'available', value: n % 3 === 0 ? { verified: true, reason: 'valid' } : { verified: false, reason: 'unsigned' } },
+    ...(coAuthors === undefined ? {} : { coAuthors: coAuthors.map((x) => ({ email: EMAIL[x], externalUserId: null })) }),
   } as CommitDTO;
 }
 
@@ -189,8 +202,9 @@ function analytics(h: Harness): AnalyticsResult {
 }
 
 /**
- * What the property compares; repository groups without the local ids (they differ between the databases). With
- * `settled`, also every fact the commit.stats jobs fill (lines, message statistics, verification, co-authors).
+ * What the property compares; repository groups without the local ids (they differ between the databases), and the
+ * co-authored count (read from the seen-graph rows). With `withLines`, also every fact the commit.stats jobs fill
+ * (lines, message statistics, verification).
  */
 function compared(r: AnalyticsResult, withLines: boolean): unknown {
   const { commits: c, activity: a } = r;
@@ -215,13 +229,13 @@ function compared(r: AnalyticsResult, withLines: boolean): unknown {
     busiestHour: a.busiestHour,
     busiestDay: a.busiestDay,
     busiestWeek: a.busiestWeek,
+    coAuthored: r.coAuthored,
     ...(withLines
       ? {
           linesAdded: r.lines.added,
           linesDeleted: r.lines.deleted,
           message: r.message,
           verifiedShare: r.verifiedShare,
-          coAuthored: r.coAuthored,
         }
       : {}),
   };
@@ -279,8 +293,8 @@ async function pathX(x: World, b: Exclude<BState, 'confirmed'>, y: { result: Ana
   for (const id of NON_LINE_KPIS) expect(xKpis.get(id), id).toEqual(y.kpis.get(id));
   expect(compared(analytics(x.h), false)).toEqual(compared(y.result, false));
 
-  // Once the queued stats jobs ran, lines, message statistics and verifiedShare agree too (coAuthored stays
-  // not_collected in both); still only stats were fetched.
+  // Once the queued stats jobs ran, lines, message statistics and verifiedShare agree too; still only stats were
+  // fetched.
   await x.h.engine.settled();
   expect(compared(analytics(x.h), true)).toEqual(compared(y.result, true));
   expect(await dashboardKpis(x)).toEqual(y.kpis);
@@ -309,9 +323,14 @@ describe.each(SCOPES)('alias change after a sync equals a fresh sync (scope %s)'
       const full = { status: 'available', value: { coverage: { available: expectedTotal[scope], total: expectedTotal[scope] } } };
       expect(y.result.verifiedShare).toMatchObject(full);
       expect(y.result.message.medianLength).toMatchObject(full);
+      // Commit 3 (the stranger's, on r1's default branch) names b as a co-author: the only co-authored commit, and r1
+      // the only repository with someone else's commit once b is confirmed.
+      expect(y.result.coAuthored).toEqual({ status: 'available', value: { value: 1, coverage: { available: 1, total: 1 } } });
 
       const x = await syncedWorld(fixedWorld(), b, scope, exclude);
       expect(totalOf(analytics(x.h))).toBe(aOnlyTotal);
+      // Before the change b is someone else: commit 3 does not count yet (b's own commits name only the stranger).
+      expect(analytics(x.h).coAuthored).toMatchObject({ status: 'available', value: { value: 0 } });
       expect((await dashboardKpis(x)).get('commits')).toMatchObject({ kind: 'value', value: aOnlyTotal });
 
       const reattribution = await pathX(x, b, y);

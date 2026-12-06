@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadConfig } from './config.js';
+import { ConfigError, DEFAULT_FILTERED_MODE_THRESHOLD, loadConfig } from './config.js';
 import { DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
 import { DEFAULT_PROVIDER_IDS, providerEnvName, SELF_MANAGED_CAPABLE } from './providers.js';
@@ -176,6 +176,41 @@ describe('loadConfig', () => {
       expect(caught).toBeInstanceOf(ConfigError);
       expect((caught as ConfigError).message).not.toContain(secret);
       expect((caught as ConfigError).message).not.toContain('forge.example.com');
+    });
+  });
+
+  describe('commit-walk settings', () => {
+    it('defaults: filtered mode above 20,000 commits per year, provider walk caps', () => {
+      const { config } = loadConfig({}, '/');
+      expect(config.filteredModeThreshold).toBe(DEFAULT_FILTERED_MODE_THRESHOLD);
+      expect(DEFAULT_FILTERED_MODE_THRESHOLD).toBe(20_000);
+      expect(config.commitWalkMaxPages).toBeNull();
+      expect(loadConfig({ ODW_FILTERED_MODE_THRESHOLD: '', ODW_COMMIT_WALK_MAX_PAGES: ' ' }, '/').config).toMatchObject({
+        filteredModeThreshold: 20_000,
+        commitWalkMaxPages: null,
+      });
+    });
+
+    it('reads both variables within their ranges', () => {
+      expect(loadConfig({ ODW_FILTERED_MODE_THRESHOLD: '1000', ODW_COMMIT_WALK_MAX_PAGES: '1' }, '/').config).toMatchObject({
+        filteredModeThreshold: 1_000,
+        commitWalkMaxPages: 1,
+      });
+      expect(loadConfig({ ODW_FILTERED_MODE_THRESHOLD: ' 10000000 ', ODW_COMMIT_WALK_MAX_PAGES: '100000' }, '/').config).toMatchObject({
+        filteredModeThreshold: 10_000_000,
+        commitWalkMaxPages: 100_000,
+      });
+    });
+
+    it('rejects out-of-range or non-integer values with an error naming the variable', () => {
+      for (const bad of ['999', '10000001', '-1', '2e4', '20000.5', 'many']) {
+        expect(() => loadConfig({ ODW_FILTERED_MODE_THRESHOLD: bad }, '/'), bad).toThrow(ConfigError);
+        expect(() => loadConfig({ ODW_FILTERED_MODE_THRESHOLD: bad }, '/'), bad).toThrow('ODW_FILTERED_MODE_THRESHOLD must be');
+      }
+      expect(() => loadConfig({ ODW_FILTERED_MODE_THRESHOLD: '999' }, '/')).toThrow('ODW_FILTERED_MODE_THRESHOLD must be between 1000 and 10000000');
+      for (const bad of ['0', '100001', '-3', '1.5', 'all']) {
+        expect(() => loadConfig({ ODW_COMMIT_WALK_MAX_PAGES: bad }, '/'), bad).toThrow('ODW_COMMIT_WALK_MAX_PAGES must be');
+      }
     });
   });
 

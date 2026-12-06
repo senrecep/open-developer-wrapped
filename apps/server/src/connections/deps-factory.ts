@@ -41,8 +41,16 @@ export interface DepsFactorySdk {
     audit?: (entry: OutboundAuditEntry) => void;
   }): HttpClient;
   createRateGovernor(o: { clock: Clock; seeds: readonly RateBucketSeed[]; store?: GovernorStore }): RateGovernor;
-  validateBaseUrl(raw: string, o: { allowPrivateNetwork: boolean }): Promise<URL>;
+  /** `resolve` (host -> addresses) replaces the system resolver; the factory never passes one, tests do. */
+  validateBaseUrl(raw: string, o: { allowPrivateNetwork: boolean; resolve?: (host: string) => Promise<string[]> }): Promise<URL>;
 }
+
+/**
+ * How long a successful base-URL check (DNS resolution plus the address screen, report §9.5) is reused before the host
+ * is resolved and screened again (P7-SEC-3). Deps are built per sync job, so a job that started before a DNS change
+ * keeps its checked URL until it ends; every later job, connect or revoke re-checks once the entry is older than this.
+ */
+export const BASE_URL_REVALIDATE_TTL_MS = 60_000;
 
 export const DEFAULT_DEPS_SDK: DepsFactorySdk = {
   createFetchHttpClient: (o) => createFetchHttpClient(o),
@@ -65,7 +73,10 @@ export interface DepsFactoryOptions {
   /** ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1: private-network base URLs are allowed (self-hosted code hosts). */
   allowPrivateNetwork: boolean;
   userAgent: string;
-  /** Outbound audit log (report §11.6): called once per provider request with the connection it was made for. */
+  /**
+   * Outbound audit log (report §11.6, P8-A19): called once per transport attempt (retries included, numbered by
+   * `entry.attempt`) with the connection it was made for. Count requests with `attempt === 1`.
+   */
   audit?: (entry: OutboundAuditEntry, target: { provider: ProviderId; connectionId: ConnectionId }) => void;
 }
 
@@ -83,7 +94,7 @@ export function createProviderDepsFactory(o: DepsFactoryOptions, sdk: DepsFactor
   let transport: HttpClient | undefined;
   const inner = () => (transport ??= sdk.createFetchHttpClient({ clock: o.clock, userAgent: o.userAgent }));
   const governors = new Map<ProviderId, RateGovernor>();
-  const baseUrls = new Map<string, URL>();
+  const baseUrls = new Map<string, { url: URL; validatedAt: number }>();
 
   function governorFor(manifest: ProviderManifest): RateGovernor {
     let g = governors.get(manifest.id);
@@ -99,11 +110,16 @@ export function createProviderDepsFactory(o: DepsFactoryOptions, sdk: DepsFactor
   }
 
   async function baseUrlFor(raw: string): Promise<URL> {
+    const now = o.clock.now().getTime();
     const cached = baseUrls.get(raw);
-    if (cached !== undefined) return cached;
-    // Only successes are cached: a DNS failure is retried on the next use.
+    // Reused for less than the TTL only; an expired entry is dropped first, so a failed re-check fails closed.
+    if (cached !== undefined && now - cached.validatedAt < BASE_URL_REVALIDATE_TTL_MS) return cached.url;
+    baseUrls.delete(raw);
+    // Only successes are cached: a DNS failure or a refused address is checked again on the next use. The address is
+    // not pinned: the transport resolves the host again for each request, so a rebind inside the TTL window (or
+    // between this check and the request) is not seen (residual TOCTOU, docs/security.md).
     const url = await sdk.validateBaseUrl(raw, { allowPrivateNetwork: o.allowPrivateNetwork });
-    baseUrls.set(raw, url);
+    baseUrls.set(raw, { url, validatedAt: now });
     return url;
   }
 

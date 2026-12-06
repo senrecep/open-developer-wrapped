@@ -150,9 +150,9 @@ describe('connection flows', () => {
     const conns = h.connections.list().filter((c) => c.authMethodId === METHOD.app);
     expect(conns).toHaveLength(2);
     const [first, second] = conns;
-    expect(await (await h.del(`/api/connections/${first?.id}?data=keep`, cookie)).json()).toEqual({ revoke: 'failed', dataDeleted: false });
+    expect(await (await h.del(`/api/connections/${first?.id}?data=keep`, cookie)).json()).toEqual({ revoke: 'failed', dataDeleted: false, instanceBaseUrl: API_BASE });
     revokeDown = false;
-    expect(await (await h.del(`/api/connections/${second?.id}?data=delete`, cookie)).json()).toEqual({ revoke: 'revoked', dataDeleted: true });
+    expect(await (await h.del(`/api/connections/${second?.id}?data=delete`, cookie)).json()).toEqual({ revoke: 'revoked', dataDeleted: true, instanceBaseUrl: API_BASE });
 
     const secrets = [...pasted, ...hub.issued, hub.deviceCode, FAKE_CLIENT_SECRET, verifier];
     expect(hub.issued.length).toBeGreaterThanOrEqual(6);

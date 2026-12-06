@@ -630,7 +630,7 @@ describe('DELETE /api/connections/:id', () => {
     const { conn } = await connectFineGrained(c);
     const res = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
     expect(res.status).toBe(200);
-    expect(await json(res)).toEqual({ revoke: 'not_supported', dataDeleted: false });
+    expect(await json(res)).toEqual({ revoke: 'not_supported', dataDeleted: false, instanceBaseUrl: API_BASE });
     expect(c.h.connections.get(asConnectionId(conn.id))?.status).toBe('disabled');
     expect(credentialRows(c.h)).toEqual([]);
     expect(c.h.engine.calls.cancelConnection).toEqual([conn.id]);
@@ -644,7 +644,7 @@ describe('DELETE /api/connections/:id', () => {
     const c = await setup();
     const { conn } = await connectFineGrained(c);
     const res = await c.h.del(`/api/connections/${conn.id}?data=delete`, c.cookie);
-    expect(await json(res)).toEqual({ revoke: 'not_supported', dataDeleted: true });
+    expect(await json(res)).toEqual({ revoke: 'not_supported', dataDeleted: true, instanceBaseUrl: API_BASE });
     expect(c.h.connections.list()).toEqual([]);
     expect((await c.h.get(`/api/connections/${conn.id}/coverage`, c.cookie)).status).toBe(404);
     const { aliases } = await json<{ aliases: unknown[] }>(await c.h.get('/api/identity/aliases', c.cookie));
@@ -655,14 +655,14 @@ describe('DELETE /api/connections/:id', () => {
     const c = await setup();
     const conn = await connectDevice(c);
     const res = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
-    expect(await json(res)).toEqual({ revoke: 'revoked', dataDeleted: false });
+    expect(await json(res)).toEqual({ revoke: 'revoked', dataDeleted: false, instanceBaseUrl: API_BASE });
     expect(c.hub.counts.revoke).toBe(1);
 
     const c2 = await setup();
     const conn2 = await connectDevice(c2);
     c2.hub.revokeStatus = 500;
     const res2 = await c2.h.del(`/api/connections/${conn2.id}?data=delete`, c2.cookie);
-    expect(await json(res2)).toEqual({ revoke: 'failed', dataDeleted: true });
+    expect(await json(res2)).toEqual({ revoke: 'failed', dataDeleted: true, instanceBaseUrl: API_BASE });
     expect(c2.h.connections.list()).toEqual([]);
   });
 
@@ -671,7 +671,7 @@ describe('DELETE /api/connections/:id', () => {
     const conn = await connectDevice(c);
     server.use(http.delete(`${API_BASE}/applications/:clientId/grant`, () => HttpResponse.error()));
     const res = await c.h.del(`/api/connections/${conn.id}?data=keep`, c.cookie);
-    expect(await json(res)).toEqual({ revoke: 'failed', dataDeleted: false });
+    expect(await json(res)).toEqual({ revoke: 'failed', dataDeleted: false, instanceBaseUrl: API_BASE });
     expect(credentialRows(c.h)).toEqual([]);
   });
 

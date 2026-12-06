@@ -235,7 +235,7 @@ describe('credential source', () => {
       { ...b, ciphertext: a.ciphertext, nonce: a.nonce },
     ]).run();
     const res = await c.h.del(`/api/connections/${c.id}?data=keep`, c.cookie);
-    expect(await res.json()).toEqual({ revoke: 'failed', dataDeleted: false });
+    expect(await res.json()).toEqual({ revoke: 'failed', dataDeleted: false, instanceBaseUrl: API_BASE });
     expect(c.hub.counts.revoke).toBe(0);
     expect(c.h.handle.db.select().from(providerCredential).all()).toEqual([]);
     expect(c.h.logs.join('\n')).toContain('connection.revoke_unreadable');

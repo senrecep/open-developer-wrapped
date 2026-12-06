@@ -104,9 +104,22 @@ export interface DeviceStartView {
 
 export type DevicePollView = { status: 'pending' | 'slow_down' | 'expired' | 'denied' } | { status: 'complete'; connection: ConnectionView };
 
+/**
+ * Outcome of the provider-side revocation on disconnect: the SDK's RevokeResult, or `skipped_instance_changed` when
+ * the connection was created against another instance than the configured one, so no revoke request was sent
+ * (P7-SEC-1). Only the server reports it; the provider contract is unchanged.
+ */
+export type DisconnectRevoke = RevokeResult | 'skipped_instance_changed';
+
 export interface DisconnectView {
-  revoke: RevokeResult;
+  revoke: DisconnectRevoke;
   dataDeleted: boolean;
+  /**
+   * The instance root URL stored on the connection when it was created (for example `https://gitlab.example.com`, or
+   * the provider's cloud default such as `https://api.github.com`), so the web app can link manual revocation on
+   * self-managed instances. Never contains credentials (config and the SDK refuse URLs with userinfo).
+   */
+  instanceBaseUrl: string;
 }
 
 export interface ConnectionsServiceOptions {
@@ -121,6 +134,12 @@ export interface ConnectionsServiceOptions {
   publicOrigin: string;
   clock: Clock;
   logger: RedactingLogger;
+  /**
+   * True when the connection was created against another provider instance than the configured one (providers.ts
+   * connectionInstanceChanged). Disconnect then sends no revoke request: the configured host never issued the
+   * credentials. Absent: never.
+   */
+  instanceChanged?: (conn: ConnectionRecord) => boolean;
 }
 
 export interface ConnectionsService {
@@ -171,7 +190,7 @@ export function estimatedHours(pendingItems: number, requestsPerItem: number, re
   return Math.ceil(((pendingItems * requestsPerItem) / requestsPerHour) * 10) / 10;
 }
 
-const KNOWN_CHECK_CODES = new Set(['auth_expired', 'missing_scope', 'forbidden_scope_present', 'pending_approval']);
+const KNOWN_CHECK_CODES = new Set(['auth_expired', 'missing_scope', 'forbidden_scope_present', 'pending_approval', 'instance_version_too_old']);
 
 const invalidBody = () => new ConnectionError(400, 'invalid_body');
 const methodUnavailable = () => new ConnectionError(422, 'method_unavailable');
@@ -549,27 +568,32 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       // A refresh started by a cancelled job may still be running: stop it before reading the tokens to revoke, so
       // it can neither rotate them under the revoke nor store them again after the delete below.
       await o.credentials.invalidate(conn.id);
-      let revoke: RevokeResult = 'not_supported';
-      let creds: Credentials | undefined;
-      try {
-        creds = o.credentials.read(conn);
-      } catch (err) {
-        o.logger.warn({ event: 'connection.revoke_unreadable', connectionId: conn.id, err }, 'stored credentials could not be decrypted');
-        revoke = 'failed';
-      }
-      if (creds !== undefined) {
+      let revoke: DisconnectRevoke = 'not_supported';
+      if (o.instanceChanged?.(conn) === true) {
+        // The configured instance never issued these credentials: no auth strategy is built and nothing is sent.
+        revoke = 'skipped_instance_changed';
+      } else {
+        let creds: Credentials | undefined;
         try {
-          const auth = await o.factory.authFor(conn, signal);
-          revoke = auth.revoke === undefined ? 'not_supported' : await auth.revoke(creds, signal);
+          creds = o.credentials.read(conn);
         } catch (err) {
-          // Revocation is best effort; the local credentials are deleted regardless.
-          o.logger.warn({ event: 'connection.revoke_failed', connectionId: conn.id, err }, 'credential revocation failed');
+          o.logger.warn({ event: 'connection.revoke_unreadable', connectionId: conn.id, err }, 'stored credentials could not be decrypted');
           revoke = 'failed';
+        }
+        if (creds !== undefined) {
+          try {
+            const auth = await o.factory.authFor(conn, signal);
+            revoke = auth.revoke === undefined ? 'not_supported' : await auth.revoke(creds, signal);
+          } catch (err) {
+            // Revocation is best effort; the local credentials are deleted regardless.
+            o.logger.warn({ event: 'connection.revoke_failed', connectionId: conn.id, err }, 'credential revocation failed');
+            revoke = 'failed';
+          }
         }
       }
       const { deletedRows } = o.connections.disconnect(conn.id, mode);
       o.logger.info({ event: 'connection.disconnected', connectionId: conn.id, mode, revoke, deletedRows }, 'provider connection disconnected');
-      return { revoke, dataDeleted: mode === 'delete_data' };
+      return { revoke, dataDeleted: mode === 'delete_data', instanceBaseUrl: conn.instanceBaseUrl };
     },
 
     requestSync(id) {

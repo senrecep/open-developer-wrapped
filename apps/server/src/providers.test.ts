@@ -7,8 +7,10 @@ import { describe, expect, it } from 'vitest';
 import { createFakeProvider } from './test-support/fake-provider.js';
 import { FAKE_CLIENT_ID, FAKE_PROVIDER_ID } from './test-support/fixtures/provider.js';
 import {
+  connectionInstanceChanged,
   DEFAULT_PROVIDER_IDS,
   pinConfiguredInstance,
+  ProviderConfigError,
   loadProviderRegistry,
   loadProviders,
   parseProviderIds,
@@ -143,6 +145,95 @@ describe('loadProviderRegistry', () => {
       },
     };
     await expect(loadProviderRegistry({ ids: [FAKE_PROVIDER_ID], clients: {} }, { loaders })).rejects.toThrow('module not found');
+  });
+});
+
+describe('provider base URL refused at startup (P7-CFG-1)', () => {
+  // The fixture id is the self-managed provider with an `/api/v3` REST prefix; the other one takes an instance root.
+  const API_V3_PROVIDER = FAKE_PROVIDER_ID;
+  const [ROOT_ONLY_PROVIDER = ''] = SELF_MANAGED.filter((id) => id !== API_V3_PROVIDER);
+  const secret = ['synthetic', 'client', 'secret', '7f3a'].join('-');
+
+  async function refusal(id: string, baseUrl: string): Promise<unknown> {
+    try {
+      await loadProviderRegistry({ ids: [id], clients: { [id]: { clientId: FAKE_CLIENT_ID, clientSecret: secret, baseUrl } } });
+      return undefined;
+    } catch (e) {
+      return e;
+    }
+  }
+
+  it('refuses an API path where the instance root belongs, naming the variable and echoing neither the URL nor a secret', async () => {
+    expect(SELF_MANAGED).toContain(API_V3_PROVIDER);
+    expect(ROOT_ONLY_PROVIDER).not.toBe('');
+    const err = await refusal(ROOT_ONLY_PROVIDER, 'https://forge.example.com/api/v4');
+    expect(err).toBeInstanceOf(ProviderConfigError);
+    if (!(err instanceof ProviderConfigError)) return;
+    expect(err.providerId).toBe(ROOT_ONLY_PROVIDER);
+    expect(err.message.startsWith(`${providerEnvName(ROOT_ONLY_PROVIDER, 'BASE_URL')} is not accepted by the ${ROOT_ONLY_PROVIDER} provider: `)).toBe(true);
+    expect(err.message).not.toContain('forge.example.com');
+    expect(err.message).not.toContain(secret);
+    expect(err.message).not.toContain(FAKE_CLIENT_ID);
+  });
+
+  it('accepts the documented `/api/v3` form of the other self-managed provider and pins the instance root', async () => {
+    expect(await refusal(API_V3_PROVIDER, 'https://forge.example.com/api/v3')).toBeUndefined();
+    const registry = await loadProviderRegistry({ ids: [API_V3_PROVIDER], clients: { [API_V3_PROVIDER]: { baseUrl: 'https://forge.example.com/api/v3/' } } });
+    expect(registry.get(API_V3_PROVIDER).manifest.defaultBaseUrl).toBe('https://forge.example.com');
+  });
+
+  it('replaces the configured value if a factory message ever contains it', async () => {
+    const [id = ''] = SELF_MANAGED;
+    const value = 'https://forge.example.com/odd';
+    const loaders: ProviderLoaders = {
+      [id]: async () => () => {
+        throw new TypeError(`cannot use ${value} here`);
+      },
+    };
+    const err = await loadProviderRegistry({ ids: [id], clients: { [id]: { baseUrl: value } } }, { loaders }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderConfigError);
+    expect((err as Error).message).toBe(`${providerEnvName(id, 'BASE_URL')} is not accepted by the ${id} provider: cannot use <value> here`);
+  });
+
+  it('leaves other failures alone: a TypeError without a configured base URL, or any other error', async () => {
+    const [id = ''] = SELF_MANAGED;
+    const throwing = (err: Error): ProviderLoaders => ({
+      [id]: async () => () => {
+        throw err;
+      },
+    });
+    const noBase = await loadProviderRegistry({ ids: [id], clients: {} }, { loaders: throwing(new TypeError('bad client id')) }).catch((e: unknown) => e);
+    expect(noBase).toBeInstanceOf(TypeError);
+    expect(noBase).not.toBeInstanceOf(ProviderConfigError);
+    const other = await loadProviderRegistry({ ids: [id], clients: { [id]: { baseUrl: 'https://forge.example.com' } } }, { loaders: throwing(new RangeError('boom')) }).catch(
+      (e: unknown) => e,
+    );
+    expect(other).toBeInstanceOf(RangeError);
+  });
+});
+
+describe('connectionInstanceChanged', () => {
+  function registryWith(defaultBaseUrl: string | undefined) {
+    const inner = createFakeProvider({});
+    const { defaultBaseUrl: _omitted, ...rest } = inner.manifest;
+    const manifest = defaultBaseUrl === undefined ? rest : { ...rest, defaultBaseUrl };
+    return { list: () => [manifest] };
+  }
+
+  it('is true when the stored instance differs from the configured one, and false when it matches', () => {
+    const registry = registryWith('https://forge.example.com');
+    expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://old-forge.example.com' })).toBe(true);
+    expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://forge.example.com/other' })).toBe(true);
+    expect(connectionInstanceChanged(registry, { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://FORGE.example.com/' })).toBe(false);
+  });
+
+  it('is false for a provider that is not registered or has no configured instance', () => {
+    expect(connectionInstanceChanged(registryWith('https://forge.example.com'), { provider: 'nosuchforge', instanceBaseUrl: 'https://old.example.com' })).toBe(false);
+    expect(connectionInstanceChanged(registryWith(undefined), { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://old.example.com' })).toBe(false);
+  });
+
+  it('treats an unparsable configured instance as changed (never sends credentials to it)', () => {
+    expect(connectionInstanceChanged(registryWith('not a url'), { provider: FAKE_PROVIDER_ID, instanceBaseUrl: 'https://forge.example.com' })).toBe(true);
   });
 });
 

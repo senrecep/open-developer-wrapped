@@ -57,6 +57,8 @@ export function connectionRoutes(service: ConnectionsService, logger: Logger): H
     }
   });
 
+  // 200 `{ revoke, dataDeleted, instanceBaseUrl }` (DisconnectView): revoke is revoked | not_supported | failed |
+  // skipped_instance_changed (the configured instance differs from the stored one, so nothing was sent).
   r.delete('/:id', (c) =>
     handle(c, async () => {
       const data = c.req.query('data') ?? '';

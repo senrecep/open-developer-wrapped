@@ -8,7 +8,7 @@ import { createTestClock } from '../test-support/clock.js';
 import { createFakeProvider } from '../test-support/fake-provider.js';
 import { API_BASE, AUTH_BASE, FAKE_PROVIDER_ID, METHOD } from '../test-support/fixtures/provider.js';
 import { noCredentials } from './credential-source.js';
-import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk } from './deps-factory.js';
+import { BASE_URL_REVALIDATE_TTL_MS, createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk } from './deps-factory.js';
 import type { ConnectionRecord } from './ports.js';
 
 const id = (n: number) => asConnectionId(`00000000-0000-4000-8000-${String(n).padStart(12, '0')}`);
@@ -43,6 +43,8 @@ function setup(s: Setup = {}) {
   const sent: HttpRequest[] = [];
   const counts = { transport: 0, governor: 0, validate: 0 };
   let dnsFailures = s.dnsFailures ?? 0;
+  let address = s.address ?? PUBLIC_ADDRESS;
+  const clock = createTestClock();
   const transport: HttpClient = {
     async send(req) {
       sent.push(req);
@@ -65,7 +67,7 @@ function setup(s: Setup = {}) {
         dnsFailures -= 1;
         throw new Error('getaddrinfo EAI_AGAIN');
       }
-      return validateBaseUrl(raw, { ...o, resolve: async () => [s.address ?? PUBLIC_ADDRESS] });
+      return validateBaseUrl(raw, { ...o, resolve: async () => [address] });
     },
   };
   const records = new Map<ConnectionId, ConnectionRecord>([1, 2].map((n) => [id(n), record(n)]));
@@ -77,14 +79,26 @@ function setup(s: Setup = {}) {
       registry,
       connections: { get: (cid) => records.get(cid) },
       credentials: { forConnection: async (cid) => noCredentials(cid) },
-      clock: createTestClock(),
+      clock,
       logger: createRedactingLogger(createLogger({ level: 'debug', destination: { write: (x: string) => void lines.push(x) } })),
       allowPrivateNetwork: s.allowPrivateNetwork ?? false,
       userAgent: 'odw-test',
     },
     sdk,
   );
-  return { factory, sent, counts, records, lines };
+  return {
+    factory,
+    sent,
+    counts,
+    records,
+    lines,
+    clock,
+    /** Every host resolves to `next` from now on (a DNS rebind); `fail` makes the next lookups fail. */
+    rebind: (next: string, fail = 0) => {
+      address = next;
+      dnsFailures = fail;
+    },
+  };
 }
 
 const signal = () => new AbortController().signal;
@@ -146,6 +160,45 @@ describe('provider deps factory', () => {
     await expect(t.factory.providerDeps(id(1), signal())).rejects.toThrow('EAI_AGAIN');
     await expect(t.factory.providerDeps(id(1), signal())).resolves.toBeDefined();
     expect(t.counts.validate).toBe(2);
+  });
+
+  describe('base-URL re-validation (DNS TTL)', () => {
+    it('re-uses a validated base URL for 60 s', async () => {
+      expect(BASE_URL_REVALIDATE_TTL_MS).toBe(60_000);
+      const t = setup();
+      await t.factory.providerDeps(id(1), signal());
+      t.rebind(PRIVATE_ADDRESS);
+      t.clock.advance(59_000);
+      expect((await t.factory.providerDeps(id(1), signal())).baseUrl).toBe(API_BASE);
+      expect(t.counts.validate).toBe(1);
+    });
+
+    it('re-validates after the TTL and refuses a host that now resolves to a private address', async () => {
+      const t = setup();
+      expect((await t.factory.providerDeps(id(1), signal())).baseUrl).toBe(API_BASE);
+      t.rebind('10.0.0.1');
+      t.clock.advance(61_000);
+      expect(await denial(t.factory.providerDeps(id(1), signal()))).toBe('forbidden_address');
+      // The refusal is not cached and the stale entry is gone: every later call checks again and is refused.
+      expect(await denial(t.factory.providerDeps(id(2), signal()))).toBe('forbidden_address');
+      expect(t.counts.validate).toBe(3);
+      // Once the host is public again the next check passes and starts a new 60 s window.
+      t.rebind(PUBLIC_ADDRESS);
+      expect((await t.factory.providerDeps(id(1), signal())).baseUrl).toBe(API_BASE);
+      t.clock.advance(30_000);
+      await t.factory.providerDeps(id(2), signal());
+      expect(t.counts.validate).toBe(4);
+    });
+
+    it('fails closed when the re-check after the TTL cannot resolve the host', async () => {
+      const t = setup();
+      await t.factory.providerDeps(id(1), signal());
+      t.rebind(PUBLIC_ADDRESS, 1);
+      t.clock.advance(BASE_URL_REVALIDATE_TTL_MS);
+      await expect(t.factory.providerDeps(id(1), signal())).rejects.toThrow('EAI_AGAIN');
+      expect((await t.factory.providerDeps(id(1), signal())).baseUrl).toBe(API_BASE);
+      expect(t.counts.validate).toBe(3);
+    });
   });
 
   it('refuses an unknown connection and an aborted caller', async () => {

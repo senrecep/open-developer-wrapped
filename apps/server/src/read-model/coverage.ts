@@ -23,7 +23,19 @@ export interface CoverageSources {
   latestJobs: readonly RepoCommitsJobState[];
   timezone: string;
   now: InstantUtc;
+  /**
+   * Unresolved repository-scoped sync issues (P8). An open 'heuristic_stop' (the walk stopped at its cost cap and
+   * resumes next sync) makes the repository's cells from its range start onward 'partial'; an open 'filtered_mode'
+   * adds the 'filtered_mode' caveat to every cell of the repository (only the developer's own commits are listed).
+   */
+  openIssues?: readonly { repositoryId: string; code: string }[];
+  /** Repositories whose commit checkpoint is filtered to the developer's commits: the same caveat as 'filtered_mode'. */
+  filteredRepositoryIds?: readonly string[];
 }
+
+/** Sync issue codes that change how a repository's cells read. */
+export const HEURISTIC_STOP = 'heuristic_stop';
+export const FILTERED_MODE = 'filtered_mode';
 
 /** Upper bound on months per repository (50 years), so a corrupt range start cannot blow up the cell list. */
 export const MAX_COVERAGE_MONTHS = 600;
@@ -77,7 +89,9 @@ function repositoryStatus(
  * One cell per accessible-or-lost repository × month, from the earliest month the walk covers (its checkpoint's
  * range start, else the default window start: January of the previous year) — or the month of the last push when
  * that is earlier — through the current month. Months before the walk's range start were never asked for and are
- * 'not_synced' unless the repository failed. Deleted repositories have no cells.
+ * 'not_synced' unless the repository failed. Deleted repositories have no cells. An open heuristic stop turns the
+ * non-failed cells from the range start onward into 'partial' (reason 'heuristic_stop'); filtered mode (an open
+ * 'filtered_mode' issue or a filtered checkpoint) adds caveat 'filtered_mode' to every cell of the repository.
  */
 export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
   const currentMonth = toLocalDate(src.now, src.timezone).slice(0, 7);
@@ -90,6 +104,12 @@ export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
     if (prev === undefined || cp.rangeStart < prev.rangeStart) checkpointByRepo.set(cp.repositoryId, cp);
   }
   const jobByRepo = new Map(src.latestJobs.map((j) => [j.repositoryId, j]));
+  const stopped = new Set<string>();
+  const filtered = new Set<string>(src.filteredRepositoryIds ?? []);
+  for (const i of src.openIssues ?? []) {
+    if (i.code === HEURISTIC_STOP) stopped.add(i.repositoryId);
+    else if (i.code === FILTERED_MODE) filtered.add(i.repositoryId);
+  }
 
   const cells: CoverageCell[] = [];
   for (const repo of src.repositories) {
@@ -103,14 +123,19 @@ export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
     for (let i = first; i <= current; i++) {
       const month = monthAt(i);
       const beforeRange = i < rangeStart;
-      const cellStatus = beforeRange && status === 'synced' ? 'not_synced' : status;
+      let cellStatus: CoverageCell['status'] = beforeRange && status === 'synced' ? 'not_synced' : status;
+      // A walk stopped by the cost heuristic covered only part of its range: never complete, never 'failed'.
+      const partial = !beforeRange && cellStatus !== 'failed' && stopped.has(repo.id);
+      if (partial) cellStatus = 'partial';
+      const cellReason = partial ? HEURISTIC_STOP : cellStatus === 'failed' ? reason : undefined;
       cells.push({
         repositoryId: repo.id,
         connectionId: asConnectionId(repo.connectionId),
         fullName: repo.fullName,
         month,
         status: cellStatus,
-        ...(reason !== undefined && cellStatus === 'failed' ? { reason } : {}),
+        ...(cellReason !== undefined ? { reason: cellReason } : {}),
+        ...(filtered.has(repo.id) ? { caveat: FILTERED_MODE } : {}),
         pushedInMonth: month === pushedMonth,
       });
     }

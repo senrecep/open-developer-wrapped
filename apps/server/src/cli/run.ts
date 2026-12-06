@@ -6,6 +6,7 @@ import { credentials, openDatabase, runMigrations, type DatabaseHandle } from '@
 import { ZodError } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import { ConfigError, loadConfig } from '../config.js';
+import { ProviderConfigError } from '../providers.js';
 import { generateKeyMaterial, KeyBootstrapError, MasterKey, writeNewKeyFile } from '../secrets/index.js';
 import { backupNow, backupVerify, LifecycleCliError, restore } from './lifecycle.js';
 
@@ -248,7 +249,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       write(io.stderr, `odw: ${err.message}\n`);
       return err.exitCode;
     }
-    if (err instanceof ConfigError || err instanceof KeyBootstrapError) {
+    if (err instanceof ConfigError || err instanceof ProviderConfigError || err instanceof KeyBootstrapError) {
       write(io.stderr, `odw: ${err.message}\n`);
       return 1;
     }

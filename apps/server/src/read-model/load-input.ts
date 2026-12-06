@@ -10,6 +10,7 @@ import {
   toAliasLink,
   toCapabilities,
   toConnectionInfos,
+  toCoAuthorRow,
   toContributionDay,
   toDeveloper,
   toLanguageStat,
@@ -65,8 +66,13 @@ export function analyticsInputFromRows(rows: AnalyticsRows, setupTimezone: strin
       latestJobs: rows.latestCommitJobs,
       timezone: developer.timezone,
       now,
+      openIssues: rows.openCoverageIssues,
+      filteredRepositoryIds: rows.filteredRepositoryIds,
     }),
     excludedRepositoryIds: rows.repositories.filter((r) => r.excludedByUser).map((r) => r.id),
+    // P8: co-author candidates of every repository (selection and exclusion apply in the analytics, so sha_set works).
+    coAuthorRows: mapDefined(rows.coAuthorRows, toCoAuthorRow),
+    filteredRepositoryIds: [...rows.filteredRepositoryIds],
   };
 }
 

@@ -50,7 +50,20 @@ export interface ServerConfig {
   maintenanceCron: string;
   /** ODW_DB_SIZE_WARN_MB: database size that logs a warning; 0 disables the check. */
   dbSizeWarnMb: number;
+  /**
+   * ODW_FILTERED_MODE_THRESHOLD: commits per year above which an eligible repository is walked in filtered mode
+   * (only the connected account's own commits; report §12.4). 1,000-10,000,000.
+   */
+  filteredModeThreshold: number;
+  /**
+   * ODW_COMMIT_WALK_MAX_PAGES: overrides the provider's commit-walk cost cap (pages per repository per run,
+   * 1-100,000). Null keeps each provider's own default.
+   */
+  commitWalkMaxPages: number | null;
 }
+
+/** Default ODW_FILTERED_MODE_THRESHOLD (commits per year). */
+export const DEFAULT_FILTERED_MODE_THRESHOLD = 20_000;
 
 /** Secret inputs, kept apart from {@link ServerConfig} so a config object can never leak them when printed. */
 export interface SecretEnv {
@@ -81,6 +94,8 @@ const envSchema = z.object({
   ODW_BACKUP_RETENTION_DAYS: optionalString,
   ODW_MAINTENANCE_CRON: optionalString,
   ODW_DB_SIZE_WARN_MB: optionalString,
+  ODW_FILTERED_MODE_THRESHOLD: optionalString,
+  ODW_COMMIT_WALK_MAX_PAGES: optionalString,
 });
 
 export class ConfigError extends Error {
@@ -205,6 +220,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   }
   const backupRetentionDays = parseIntegerVar('ODW_BACKUP_RETENTION_DAYS', e.ODW_BACKUP_RETENTION_DAYS, DEFAULT_BACKUP_RETENTION_DAYS, 1, 365);
   const dbSizeWarnMb = parseIntegerVar('ODW_DB_SIZE_WARN_MB', e.ODW_DB_SIZE_WARN_MB, DEFAULT_DB_SIZE_WARN_MB, 0, Number.MAX_SAFE_INTEGER);
+  const filteredModeThreshold = parseIntegerVar(
+    'ODW_FILTERED_MODE_THRESHOLD',
+    e.ODW_FILTERED_MODE_THRESHOLD,
+    DEFAULT_FILTERED_MODE_THRESHOLD,
+    1_000,
+    10_000_000,
+  );
+  const commitWalkMaxPages =
+    e.ODW_COMMIT_WALK_MAX_PAGES === undefined ? null : parseIntegerVar('ODW_COMMIT_WALK_MAX_PAGES', e.ODW_COMMIT_WALK_MAX_PAGES, 1, 1, 100_000);
   const maintenanceCron = e.ODW_MAINTENANCE_CRON?.trim() ?? DEFAULT_MAINTENANCE_CRON;
   try {
     assertValidCron(maintenanceCron);
@@ -245,6 +269,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     backupRetentionDays,
     maintenanceCron,
     dbSizeWarnMb,
+    filteredModeThreshold,
+    commitWalkMaxPages,
   };
   const blank = (v: string | undefined) => (v === undefined || v.trim() === '' ? undefined : v);
   const secrets: SecretEnv = {

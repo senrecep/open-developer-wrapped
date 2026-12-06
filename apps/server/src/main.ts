@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { startServer, type RunningServer } from './bootstrap.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createLogger } from './logger.js';
+import { ProviderConfigError } from './providers.js';
 import { KeyBootstrapError } from './secrets/index.js';
 
 export { createApp, type AppDeps, type KeyInfo } from './app.js';
@@ -29,7 +30,11 @@ export async function main(): Promise<void> {
   try {
     server = await startServer(config, secrets, logger);
   } catch (err) {
-    if (err instanceof KeyBootstrapError) {
+    if (err instanceof ProviderConfigError) {
+      // Same shape as a ConfigError: the message names the variable and the provider's reason, never the value.
+      logger.fatal({ event: 'provider.config_invalid', provider: err.providerId }, err.message);
+      process.stderr.write(`odw: ${err.message}\n`);
+    } else if (err instanceof KeyBootstrapError) {
       // Operator-facing message: keyIds and paths only.
       logger.fatal({ event: 'key.bootstrap_failed', code: err.code }, err.message);
       process.stderr.write(`${err.message}\n`);

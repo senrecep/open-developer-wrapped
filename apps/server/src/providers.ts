@@ -102,21 +102,31 @@ function instanceRootKey(raw: string): string | null {
 }
 
 /**
+ * True when a connection stored against `connInstanceBaseUrl` no longer belongs to the instance a provider is
+ * configured for (`configured`, its `manifest.defaultBaseUrl`). No configured instance means nothing to compare
+ * (false); an unparsable configured URL never matches (true).
+ */
+function instanceDiffers(configured: string | undefined, connInstanceBaseUrl: string): boolean {
+  if (configured === undefined) return false;
+  const key = instanceRootKey(configured);
+  return key === null || instanceRootKey(connInstanceBaseUrl) !== key;
+}
+
+/**
  * Pins every connection to the instance the provider is configured for. A connection stores the instance root it was
  * created against; if ODW_<ID>_BASE_URL has since changed, the provider's token, revoke and authorize routes point at
  * the new host, which never issued (and must never receive) the connection's credentials. Such a connection gets no
  * adapter and no auth strategy: building one fails with a non-refreshable AuthExpired, so sync marks it needs_reauth,
- * a refresh never runs and disconnect deletes the credentials without a revoke request. Reconnecting creates a new
- * connection against the configured instance.
+ * a refresh never runs and disconnect deletes the credentials without a revoke request (see
+ * {@link connectionInstanceChanged}). Reconnecting creates a new connection against the configured instance.
  */
 export function pinConfiguredInstance(factory: ProviderFactory): ProviderFactory {
   const configured = factory.manifest.defaultBaseUrl;
   if (configured === undefined) return factory;
-  const key = instanceRootKey(configured);
   return {
     ...factory,
     create(deps, conn) {
-      if (key === null || instanceRootKey(conn.instanceBaseUrl) !== key) {
+      if (instanceDiffers(configured, conn.instanceBaseUrl)) {
         deps.logger.warn(
           { event: 'connection.instance_changed', provider: factory.manifest.id },
           'the configured provider instance differs from the one this connection was created against; reconnect required',
@@ -128,7 +138,49 @@ export function pinConfiguredInstance(factory: ProviderFactory): ProviderFactory
   };
 }
 
-/** Imports and registers every enabled provider. An unknown id is a startup error. */
+/**
+ * True when `conn` was created against another instance than the one its provider is configured for now (the same
+ * comparison as {@link pinConfiguredInstance}). Disconnect uses it to skip the revoke request, which would otherwise
+ * carry the connection's credentials to the new host. A provider that is not registered, or has no configured
+ * instance, gives false.
+ */
+export function connectionInstanceChanged(registry: Pick<ProviderRegistry, 'list'>, conn: { provider: string; instanceBaseUrl: string }): boolean {
+  const manifest = registry.list().find((m) => m.id === conn.provider);
+  return manifest !== undefined && instanceDiffers(manifest.defaultBaseUrl, conn.instanceBaseUrl);
+}
+
+/**
+ * A provider factory refused its configuration at startup (P7-CFG-1), e.g. ODW_GITLAB_BASE_URL ending in `/api/v4`.
+ * Declared here rather than in config.ts, which imports this module. The message names the variable and never echoes
+ * its value. main.ts and the CLI report it like a ConfigError.
+ */
+export class ProviderConfigError extends Error {
+  override readonly name = 'ProviderConfigError';
+  constructor(
+    readonly providerId: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Builds one provider; a TypeError from the factory for a configured base URL becomes a {@link ProviderConfigError}. */
+function buildProvider(id: string, build: ProviderBuilder, client: ProviderClientConfig): ProviderFactory {
+  try {
+    return build(client);
+  } catch (err) {
+    if (!(err instanceof TypeError) || client.baseUrl === undefined) throw err;
+    const name = providerEnvName(id, 'BASE_URL');
+    // Provider messages describe the problem without the value; strip it anyway, it is operator input.
+    const reason = client.baseUrl === '' ? err.message : err.message.split(client.baseUrl).join('<value>');
+    throw new ProviderConfigError(id, `${name} is not accepted by the ${id} provider: ${reason}`);
+  }
+}
+
+/**
+ * Imports and registers every enabled provider. An unknown id is a startup error, and so is a base URL the provider
+ * factory refuses ({@link ProviderConfigError}).
+ */
 export async function loadProviderRegistry(o: LoadProviderRegistryOptions, deps: LoadProviderRegistryDeps = {}): Promise<ProviderRegistry> {
   const loaders = deps.loaders ?? PROVIDER_LOADERS;
   const registry = (deps.createRegistry ?? createProviderRegistry)();
@@ -136,7 +188,7 @@ export async function loadProviderRegistry(o: LoadProviderRegistryOptions, deps:
     const load = Object.hasOwn(loaders, id) ? loaders[id] : undefined;
     if (load === undefined) throw new UnknownProviderError(id);
     const build = await load();
-    registry.register(pinConfiguredInstance(build(o.clients[id] ?? {})));
+    registry.register(pinConfiguredInstance(buildProvider(id, build, o.clients[id] ?? {})));
   }
   return registry;
 }

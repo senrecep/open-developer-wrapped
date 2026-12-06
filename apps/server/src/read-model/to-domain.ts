@@ -45,7 +45,7 @@ import {
   type Sha,
   type SourceRecord,
 } from '@odw/domain';
-import type { ConnectionInfo, RepoShaState } from '@odw/analytics';
+import type { CoAuthorRow, ConnectionInfo, RepoShaState } from '@odw/analytics';
 import type {
   CanonicalRepositoryRecord,
   CommitAttributionRecord,
@@ -61,6 +61,7 @@ import type {
   RepositoryGroupRecord,
   RepositoryRecord,
   ReviewCommentRecord,
+  AnalyticsRows,
   ReviewRecord,
 } from '@odw/db';
 
@@ -403,6 +404,58 @@ export function toManualAttribution(r: CommitAttributionRecord): CommitAttributi
 export function toRepoShaState(r: RepoSeenShaRecord): RepoShaState | undefined {
   if (!isSha(r.sha)) return undefined;
   return { repositoryId: r.repositoryId, sha: r.sha, reachable: r.reachable, onDefaultBranch: r.onDefaultBranch };
+}
+
+/** A stored co-author candidate row (seen graph, P8); `@odw/db` exports it only through `AnalyticsRows`. */
+export type CoAuthorCandidateRecord = AnalyticsRows['coAuthorRows'][number];
+
+/**
+ * Parses `co_authors_json` (L4 contract: a JSON array of {"e": email | null, "u": external user id | null}). NULL (not
+ * parsed) and malformed JSON both give null, so the row lowers the metric's coverage instead of counting as "none".
+ * Entries with neither field are dropped; '[]' is a parsed commit without trailers.
+ */
+export function parseCoAuthors(json: string | null): CoAuthorRow['coAuthors'] {
+  if (json === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(value)) return null;
+  const out: NonNullable<CoAuthorRow['coAuthors']> = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) return null;
+    const e = (entry as { e?: unknown }).e;
+    const u = (entry as { u?: unknown }).u;
+    const email = typeof e === 'string' && e.trim() !== '' ? e : null;
+    const externalUserId = typeof u === 'string' && u !== '' ? u : typeof u === 'number' && Number.isFinite(u) ? String(u) : null;
+    if (email !== null || externalUserId !== null) out.push({ email, externalUserId });
+  }
+  return out;
+}
+
+/**
+ * A co-author candidate for the analytics. `at` is the provider date, else the committer date, else the author date;
+ * a row with none of them, or with a malformed SHA, is dropped.
+ */
+export function toCoAuthorRow(r: CoAuthorCandidateRecord): CoAuthorRow | undefined {
+  const authorAt = instantOrNull(r.authorDate);
+  const committerAt = instantOrNull(r.committerDate);
+  const at = instantOrNull(r.providerDate) ?? committerAt ?? authorAt;
+  if (at === null || !isSha(r.sha)) return undefined;
+  return {
+    repositoryId: r.repositoryId,
+    connectionId: asConnectionId(r.connectionId),
+    sha: r.sha,
+    at,
+    coAuthors: parseCoAuthors(r.coAuthorsJson),
+    authorAt,
+    committerAt,
+    onDefaultBranch: r.onDefaultBranch,
+    authorEmailNorm: r.authorEmailNorm,
+    authorUserId: r.authorUserId,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

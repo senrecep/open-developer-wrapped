@@ -1,7 +1,11 @@
 import { readModel, setupState } from '@odw/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FAKE_PROVIDER_ID } from '../test-support/fixtures/provider.js';
-import { DATASET, OUTSIDE_PARENT, seedCommit, seedConnection, seedDataset, seedManualAttribution, seedRepo, seedSha, tempDatabase } from '../test-support/seed.js';
+import { DATASET, OUTSIDE_PARENT, seedCommit, seedConnection, seedDataset, seedIssue, seedManualAttribution, seedRepo, seedSha, seedSync, tempDatabase } from '../test-support/seed.js';
+import { computeAnalytics } from '@odw/analytics';
+import { yearParams } from '@odw/analytics/test-support';
+import { commit, createHarness, repo as syncRepo, sha as syncSha } from '@odw/sync/test-support';
+import { parseCoAuthors, toCoAuthorRow } from './to-domain.js';
 import { analyticsInputFromRows, loadAnalyticsInput } from './load-input.js';
 import { patchRepo } from './repos.js';
 
@@ -17,7 +21,7 @@ describe('loadAnalyticsInput', () => {
   it('maps an empty database to an empty input with a placeholder developer', () => {
     const input = loadAnalyticsInput(h.db, { now: NOW });
     expect(input.developer).toEqual({ id: 'primary', displayName: '', timezone: 'UTC', weekStartsOn: 1, weekendDays: [6, 0] });
-    for (const key of ['aliases', 'observations', 'manualAttributions', 'repoShas', 'pullRequests', 'reviews', 'reviewComments', 'languages', 'calendar', 'repositories', 'groups', 'connections', 'coverage', 'excludedRepositoryIds'] as const) {
+    for (const key of ['aliases', 'observations', 'manualAttributions', 'repoShas', 'pullRequests', 'reviews', 'reviewComments', 'languages', 'calendar', 'repositories', 'groups', 'connections', 'coverage', 'excludedRepositoryIds', 'coAuthorRows', 'filteredRepositoryIds'] as const) {
       expect(input[key], key).toEqual([]);
     }
     expect(input.capabilities).toEqual({});
@@ -158,5 +162,141 @@ describe('loadAnalyticsInput', () => {
     expect(months(NOW).at(-1)).toBe('2026-12');
     expect(months(new Date('2027-02-10T00:00:00.000Z')).at(-1)).toBe('2027-02');
     expect(DATASET.repos.app).toBe('repo-app');
+  });
+});
+
+describe('co-author rows and coverage issues (P8)', () => {
+  const insertSeen = (repositoryId: string, sha: string, o: { parents?: string[]; coAuthors?: string | null; reachable?: boolean; authorEmail?: string | null; at?: string; providerDate?: string | null } = {}) =>
+    h.sqlite
+      .prepare(
+        'INSERT INTO repo_seen_sha (repository_id, sha, parents_json, author_email_norm, author_date, committer_date, provider_date, reachable, on_default_branch, co_authors_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+      )
+      .run(
+        repositoryId,
+        sha,
+        JSON.stringify(o.parents ?? [OUTSIDE_PARENT]),
+        o.authorEmail === undefined ? 'pair@example.com' : o.authorEmail,
+        o.at ?? '2026-03-05T10:00:00.000Z',
+        o.at ?? '2026-03-05T10:00:00.000Z',
+        o.providerDate ?? null,
+        o.reachable === false ? 0 : 1,
+        o.coAuthors === undefined ? null : o.coAuthors,
+      );
+
+  it('maps the seen-graph co-author rows (reachable, non-merge) and the coAuthored count follows them', () => {
+    const conn = seedConnection(h, { id: 'conn-a', login: 'octocat', externalAccountId: '1' });
+    seedRepo(h.db, { id: 'r1', connectionId: conn, name: 'r1' });
+    seedCommit(h.db, { connectionId: conn, repositoryId: 'r1', sha: seedSha(1), at: '2026-02-01T00:00:00.000Z', authorUserId: '1' });
+    seedSync(h.db, { connectionId: conn, repositoryId: 'r1', finishedAt: '2026-12-01T00:00:00.000Z', rangeStart: '2026-01-01T00:00:00.000Z' });
+    insertSeen('r1', seedSha(101), { coAuthors: JSON.stringify([{ e: 'pair@example.com', u: null }, { e: null, u: '1' }]) });
+    insertSeen('r1', seedSha(102), { coAuthors: '[]' });
+    insertSeen('r1', seedSha(103), { coAuthors: null });
+    insertSeen('r1', seedSha(104), { coAuthors: JSON.stringify([{ e: null, u: '1' }]), parents: [OUTSIDE_PARENT, seedSha(102)] });
+    insertSeen('r1', seedSha(105), { coAuthors: JSON.stringify([{ e: null, u: '1' }]), reachable: false });
+    const input = loadAnalyticsInput(h.db, { now: NOW });
+    const bySha = new Map<string, NonNullable<typeof input.coAuthorRows>[number]>((input.coAuthorRows ?? []).map((r) => [r.sha, r]));
+    // The own commit's seen row is loaded too (the analytics skip own commits); the merge and the unreachable row are not.
+    expect([...bySha.keys()].sort()).toEqual([seedSha(1), seedSha(101), seedSha(102), seedSha(103)].sort());
+    expect(bySha.get(seedSha(101))).toEqual({
+      repositoryId: 'r1',
+      connectionId: conn,
+      sha: seedSha(101),
+      at: '2026-03-05T10:00:00.000Z',
+      coAuthors: [
+        { email: 'pair@example.com', externalUserId: null },
+        { email: null, externalUserId: '1' },
+      ],
+      authorAt: '2026-03-05T10:00:00.000Z',
+      committerAt: '2026-03-05T10:00:00.000Z',
+      onDefaultBranch: true,
+      authorEmailNorm: 'pair@example.com',
+      authorUserId: null,
+    });
+    expect(bySha.get(seedSha(102))?.coAuthors).toEqual([]);
+    expect(bySha.get(seedSha(103))?.coAuthors).toBeNull();
+    const r = computeAnalytics(input, yearParams(2026, NOW.toISOString()));
+    // 101 names the connected account as a co-author; r1 has an unparsed in-period row (103), so coverage is 0 / 1.
+    expect(r.coAuthored).toEqual({ status: 'available', value: { value: 1, coverage: { available: 0, total: 1 } } });
+    const ownOnly = { ...input, coAuthorRows: (input.coAuthorRows ?? []).filter((x) => x.sha !== seedSha(103)) };
+    expect(computeAnalytics(ownOnly, yearParams(2026, NOW.toISOString())).coAuthored).toEqual({ status: 'available', value: { value: 1, coverage: { available: 1, total: 1 } } });
+    expect(computeAnalytics(input, yearParams(2026, NOW.toISOString())).commits.total).toEqual(computeAnalytics({ ...input, coAuthorRows: [] }, yearParams(2026, NOW.toISOString())).commits.total);
+  });
+
+  it('parseCoAuthors: NULL and malformed JSON are not parsed; empty entries are dropped; numeric ids become strings', () => {
+    expect(parseCoAuthors(null)).toBeNull();
+    expect(parseCoAuthors('not json')).toBeNull();
+    expect(parseCoAuthors('{"e":"a@example.com"}')).toBeNull();
+    expect(parseCoAuthors('[1]')).toBeNull();
+    expect(parseCoAuthors('[]')).toEqual([]);
+    expect(parseCoAuthors('[{"e":"  ","u":""},{"e":"a@example.com"},{"u":42}]')).toEqual([
+      { email: 'a@example.com', externalUserId: null },
+      { email: null, externalUserId: '42' },
+    ]);
+  });
+
+  it('toCoAuthorRow: the provider date wins, then committer, then author; no date or a bad SHA drops the row', () => {
+    const base = { repositoryId: 'r1', connectionId: 'conn-a', sha: seedSha(7), authorDate: '2026-01-01T00:00:00.000Z', committerDate: '2026-01-02T00:00:00.000Z', providerDate: null, providerDateKind: null, authorUserId: null, authorEmailNorm: null, onDefaultBranch: false, coAuthorsJson: '[]' };
+    expect(toCoAuthorRow(base)?.at).toBe('2026-01-02T00:00:00.000Z');
+    expect(toCoAuthorRow({ ...base, providerDate: '2026-01-03T00:00:00.000Z' })?.at).toBe('2026-01-03T00:00:00.000Z');
+    expect(toCoAuthorRow({ ...base, committerDate: null })?.at).toBe('2026-01-01T00:00:00.000Z');
+    expect(toCoAuthorRow({ ...base, committerDate: null, authorDate: 'soon' })).toBeUndefined();
+    expect(toCoAuthorRow({ ...base, sha: 'XYZ' })).toBeUndefined();
+    expect(toCoAuthorRow(base)?.onDefaultBranch).toBe(false);
+  });
+
+  it('passes open heuristic_stop / filtered_mode issues and filtered checkpoints to the coverage cells', () => {
+    const conn = seedConnection(h, { id: 'conn-a', login: 'octocat', externalAccountId: '1' });
+    for (const id of ['r1', 'r2', 'r3', 'r4']) {
+      seedRepo(h.db, { id, connectionId: conn, name: id });
+      seedSync(h.db, { connectionId: conn, repositoryId: id, finishedAt: '2026-12-01T00:00:00.000Z', rangeStart: '2026-06-01T00:00:00.000Z', ...(id === 'r3' ? { authorFilterHash: 'f' } : {}) });
+    }
+    seedIssue(h.db, { id: 'i1', connectionId: conn, repositoryId: 'r1', code: 'heuristic_stop', at: '2026-12-01T00:00:00.000Z' });
+    seedIssue(h.db, { id: 'i2', connectionId: conn, repositoryId: 'r2', code: 'filtered_mode', at: '2026-12-01T00:00:00.000Z' });
+    seedIssue(h.db, { id: 'i3', connectionId: conn, repositoryId: 'r4', code: 'heuristic_stop', at: '2026-11-01T00:00:00.000Z', resolvedAt: '2026-11-02T00:00:00.000Z' });
+    const input = loadAnalyticsInput(h.db, { now: NOW });
+    const of = (repo: string) => input.coverage.filter((c) => c.repositoryId === repo && c.month >= '2026-06');
+    expect(of('r1').every((c) => c.status === 'partial' && c.reason === 'heuristic_stop' && c.caveat === undefined)).toBe(true);
+    expect(of('r2').every((c) => c.status === 'synced' && c.caveat === 'filtered_mode')).toBe(true);
+    expect(of('r3').every((c) => c.status === 'synced' && c.caveat === 'filtered_mode')).toBe(true);
+    // A resolved issue changes nothing.
+    expect(of('r4').every((c) => c.status === 'synced' && c.caveat === undefined)).toBe(true);
+    expect(input.filteredRepositoryIds).toEqual(['r3']);
+  });
+
+  it('a real capped walk (§9.5 cost cap) gives partial cells, and the completing run makes them synced', async () => {
+    // A 10-commit linear history served two commits per page under a 2-page cap: the first run stops early (open
+    // heuristic_stop, commits checkpoint idle, job and run 'partial'), the third run completes and resolves it.
+    const s = createHarness({
+      repos: [syncRepo(1)],
+      capabilities: { semantics: { branchExclude: true, walkCostCap: { defaultMaxPages: 2 } } },
+      commitQueries: [],
+      graphs: new Map([['r1', { branches: [{ name: 'main', tipSha: syncSha(10) }], commits: Array.from({ length: 10 }, (_, i) => commit(i + 1, i === 0 ? [] : [i], 'ext-k1')) }]]),
+    });
+    try {
+      s.addConnection('k1');
+      const run = async (): Promise<void> => {
+        s.engine.start();
+        s.engine.requestSync('k1', 'manual');
+        await s.engine.settled();
+      };
+      const now = new Date(s.clock.now().getTime() + 86_400_000);
+      // The only repository (its local id is generated by discovery).
+      const cellsOf = () => loadAnalyticsInput(s.db, { now }).coverage;
+      await run();
+      // The exact stored state the stop leaves: an idle, completed commits checkpoint and a 'partial' job.
+      expect(s.handle.sqlite.prepare("SELECT status, last_completed_at IS NOT NULL AS done FROM sync_checkpoint WHERE stream = 'commits'").get()).toEqual({ status: 'idle', done: 1 });
+      expect(s.handle.sqlite.prepare("SELECT state FROM sync_job WHERE type = 'repo.commits'").get()).toEqual({ state: 'partial' });
+      const stopped = cellsOf().filter((c) => c.status !== 'not_synced');
+      expect(stopped.length).toBeGreaterThan(0);
+      expect(stopped.every((c) => c.status === 'partial' && c.reason === 'heuristic_stop')).toBe(true);
+      await run();
+      await run();
+      const done = cellsOf().filter((c) => c.status !== 'not_synced');
+      expect(done.length).toBe(stopped.length);
+      expect(done.every((c) => c.status === 'synced' && c.reason === undefined)).toBe(true);
+    } finally {
+      await s.engine.stop();
+      s.close();
+    }
   });
 });

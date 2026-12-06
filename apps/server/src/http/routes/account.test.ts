@@ -1,6 +1,6 @@
 import { statSync, writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { EXPORT_EXCLUDED_TABLES, EXPORT_TABLES, enqueueJob, openDatabase, type OdwExport } from '@odw/db';
+import { EXPORT_EXCLUDED_TABLES, EXPORT_TABLES, bundledMigrationCount, enqueueJob, openDatabase, type OdwExport } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { authCookieNames } from '../../auth.js';
 import { ADMIN, createLifecycleHarness, type LifecycleHarness } from '../../test-support/lifecycle.js';
@@ -45,7 +45,7 @@ describe('POST /api/account/export', () => {
     expect(res.headers.get('content-disposition')).toBe('attachment; filename="odw-export-2026-07-04.json"');
     expect(res.headers.get('cache-control')).toBe('no-store');
     const doc = JSON.parse(await res.text()) as OdwExport;
-    expect(doc).toMatchObject({ format: 'odw-export', version: 1, exportedAt: NOW.toISOString(), migrationCount: 5 });
+    expect(doc).toMatchObject({ format: 'odw-export', version: 1, exportedAt: NOW.toISOString(), migrationCount: bundledMigrationCount() });
     expect(doc.tables['repository']).toEqual([expect.objectContaining({ id: 'repo-1', name: `${MARKER}-repo` })]);
   });
 
@@ -239,7 +239,7 @@ describe('POST /api/account/delete-everything', () => {
     for (const t of ['user', 'session', 'account', 'repository', 'provider_credential', 'provider_connection']) {
       expect((h.handle.sqlite.prepare(`SELECT count(*) AS n FROM "${t}"`).get() as { n: number }).n, t).toBe(0);
     }
-    expect((h.handle.sqlite.prepare('SELECT count(*) AS n FROM "__drizzle_migrations"').get() as { n: number }).n).toBe(5);
+    expect((h.handle.sqlite.prepare('SELECT count(*) AS n FROM "__drizzle_migrations"').get() as { n: number }).n).toBe(bundledMigrationCount());
     expect(statSync(h.setupTokenPath).mode & 0o777).toBe(0o600);
     for (const path of ['/api/me', '/api/dashboard', '/api/wrapped', '/api/setup/key', '/api/connections']) {
       expect((await h.get(path, cookie)).status, path).toBe(401);
