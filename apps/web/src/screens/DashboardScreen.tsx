@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { api, dashboardQueryString, errorMessage, type DashboardScopeParam, type Me } from "../api-client";
 import {
+  coverageCaveatLabel,
   coverageReasonLabel,
   issueLabel,
   providerLabel,
@@ -18,7 +19,7 @@ import { PunchCard } from "../components/charts/PunchCard";
 import { Tile } from "../components/Tile";
 import { formatDateTime, relativeTime } from "../components/time";
 import { useAsync } from "../components/useAsync";
-import { dateKindNoticeText, formatCount, formatHours, formatPercent, internalHref, readable } from "../dashboard/format";
+import { coAuthoredTileView, coverageCaveatRepos, dateKindNoticeText, formatCount, formatHours, formatPercent, internalHref, readable } from "../dashboard/format";
 import { ratioFraction, shareFractions } from "../dashboard/layout";
 import { dashboardSearchParams, parseDashboardSearch, toDashboardQuery, toggleConnection, type DashboardSearch } from "../dashboard/query";
 import { Card } from "../ui";
@@ -234,6 +235,7 @@ function ReadyDashboard({
         <div className="tiles">
           {model.kpis.map((t) => <Tile key={t.id} tile={t} />)}
         </div>
+        <CoAuthoredAside model={model} />
       </section>
 
       <HeatmapPanel activity={model.heatmap.activity} contributions={model.heatmap.contributions} />
@@ -469,7 +471,51 @@ function DateKindNotice({ caveat }: { caveat: DashboardViewModel["dateKindCaveat
   );
 }
 
+/**
+ * The co-authored commits tile (P8), beside the KPIs and never one of them: its own row under the eight tiles, with
+ * the server's note ("not included in totals"). An older server sends no tile and nothing is shown.
+ */
+function CoAuthoredAside({ model }: { model: DashboardViewModel }) {
+  const tile = coAuthoredTileView(model);
+  if (tile === null) return null;
+  return (
+    <div className="tiles-aside" data-aside="co_authored">
+      <Tile tile={tile} />
+    </div>
+  );
+}
+
+/** Repositories that were read, but only in part (filtered mode); listed so the reduced coverage is never hidden. */
+function CoverageCaveats({ coverage }: { coverage: DashboardViewModel["coverage"] }) {
+  const repos = coverageCaveatRepos(coverage);
+  if (repos.length === 0) return null;
+  return (
+    <div className="notices">
+      <div className="notice info stack" role="note" data-coverage-caveats="">
+        <p>
+          {repos.length === 1 ? "1 repository is" : `${formatCount(repos.length)} repositories are`} read with a caveat.{" "}
+          <Link to="/about-data#coverage">How coverage is measured</Link>
+        </p>
+        <ul className="notes">
+          {repos.map((r) => (
+            <li key={`${r.fullName}:${r.caveat}`}><code>{r.fullName}</code>: {coverageCaveatLabel(r.caveat)}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 function CoverageBanner({ coverage }: { coverage: DashboardViewModel["coverage"] }) {
+  return (
+    <>
+      <CoverageProblems coverage={coverage} />
+      <CoverageCaveats coverage={coverage} />
+    </>
+  );
+}
+
+function CoverageProblems({ coverage }: { coverage: DashboardViewModel["coverage"] }) {
   const id = useId();
   const ratio = ratioFraction(coverage.ratio);
   if (coverage.failingRepos.length === 0 && !coverage.blocking) {

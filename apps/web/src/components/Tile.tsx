@@ -1,15 +1,15 @@
-import type { TileModel } from "@odw/reports";
 import { useId } from "react";
 import { Link } from "react-router";
 import { coverageReasonLabel, notCollectedReasonLabel, providerListLabel, unavailableReasonLabel } from "../capability-presentation";
-import { formatCount, internalHref, readable, tileDescription } from "../dashboard/format";
+import { formatCount, internalHref, readable, tileDescription, type TileView } from "../dashboard/format";
 
 /**
  * One KPI tile. Every state is told apart by text and shape, never by colour alone: a plain number, a muted "0" with
  * "None in this period", "≥ N" with a PARTIAL corner badge, a hatched card with a glyph and no number, a dashed card
- * with a call to action, and a confirm-your-emails card.
+ * with a call to action, and a confirm-your-emails card. A tile shown beside the KPIs (co-authored commits) also
+ * carries a short note under its label, such as "not included in totals".
  */
-export function Tile({ tile, displayNames }: { tile: TileModel; displayNames?: ReadonlyMap<string, string> }) {
+export function Tile({ tile, displayNames }: { tile: TileView; displayNames?: ReadonlyMap<string, string> }) {
   const labelId = useId();
   const s = tile.state;
   const about = internalHref(tile.aboutHref);
@@ -23,6 +23,7 @@ export function Tile({ tile, displayNames }: { tile: TileModel; displayNames?: R
           <UnavailableGlyph />
           <h3 className="tile-label" id={labelId}>{tile.label}</h3>
         </div>
+        {tile.note && <p className="tile-note tile-aside-note">{tile.note}</p>}
         <p className="tile-note-strong">Not available on {providerListLabel(s.providerIds, displayNames)}</p>
         <p className="tile-note">{unavailableReasonLabel(s.reason)}</p>
         {s.caveat && <p className="tile-note">{s.caveat}</p>}
@@ -38,6 +39,7 @@ export function Tile({ tile, displayNames }: { tile: TileModel; displayNames?: R
   return (
     <div {...common} aria-labelledby={labelId}>
       <h3 className="tile-label" id={labelId}>{tile.label}</h3>
+      {tile.note && <p className="tile-note tile-aside-note">{tile.note}</p>}
       {s.kind === "value" && (
         <p className="tile-value">{s.display || formatCount(s.value)}</p>
       )}

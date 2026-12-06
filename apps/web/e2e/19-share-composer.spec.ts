@@ -158,7 +158,7 @@ test("each option sends only its own query parameter and the checklist reflects 
   await openComposer(page);
   const steps: { label: string; query: string; line: string }[] = [
     { label: "Hide public repository names", query: "hidePublic=1", line: "Public repository names: hidden" },
-    { label: "Show organisation of private repositories", query: "revealOrgs=1", line: "Private repository owners: shown" },
+    { label: "Show organisation of private repositories", query: "revealOrgs=1", line: "Private repository owners: shown as organisation labels" },
     { label: "Round counts", query: "round=1", line: "Counts: rounded" },
     { label: "Use initials instead of name", query: "initials=1", line: "Name: initials only" },
     { label: "Hide provider split", query: "hideProviders=1", line: "Provider split: hidden" },

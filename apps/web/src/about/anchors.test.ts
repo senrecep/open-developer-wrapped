@@ -34,6 +34,9 @@ describe("about-data anchors", () => {
     expect(resolveAboutAnchor("#reviews-given")).toBe("reviews");
     expect(resolveAboutAnchor("#longest-streak")).toBe("streaks");
     expect(resolveAboutAnchor("#prs-merged")).toBe("pull-requests");
+    // Co-authored commits are explained in the commits section.
+    expect(resolveAboutAnchor("#co-authored")).toBe("commits");
+    expect(resolveAboutAnchor("#co-authored-commits")).toBe("commits");
   });
 
   it("accepts ids with or without '#', encoded or in another case, and rejects the rest", () => {

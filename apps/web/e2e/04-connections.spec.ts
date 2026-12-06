@@ -136,6 +136,17 @@ test("read-only token: rejected then accepted, and the token never leaks", async
   await expectTokenNowhere(page, mock, rejected);
 });
 
+test("a token check refused for an instance older than the minimum version names that version", async ({ page, mock }) => {
+  mock.on("POST", "/api/connections/token", () => ({ status: 422, json: { error: "instance_version_too_old" } }));
+  await openConnections(page);
+  const card = methodCard(page, readOnlyToken.id);
+  await card.getByLabel("Access token").fill(makeToken());
+  await card.getByRole("button", { name: "Connect" }).click();
+  // The provider-specific text (with its minimum version), not the generic one.
+  await expect(card.getByRole("alert")).toContainText(/is older than \d+(\.\d+)+\. Ask your administrator to upgrade\./);
+  await expect(card.getByRole("alert")).not.toContainText("minimum version ODW supports");
+});
+
 test("write-capable token is blocked until acknowledged and its warning persists", async ({ page, mock }) => {
   await openConnections(page);
   await page.getByText("Full coverage (opt-in, grants write access)").click();
@@ -307,17 +318,40 @@ test("disconnect keeps data by default and deletes it only after typed confirmat
   await expect(connectionCard(page, activeConn.id)).toHaveCount(0);
 });
 
-test("disconnect reports a credential that could not be revoked", async ({ page, mock }) => {
+// A self-managed instance (documentation domain): the manual-revoke link must point at it, never at the hosted service.
+const SELF_MANAGED_INSTANCE = "https://code.example.com";
+const SELF_MANAGED_LINK = /^https:\/\/code\.example\.com\//;
+
+const disconnectIdleWith = async (page: Page, mock: MockApi, revoke: string) => {
   mock.on("DELETE", /^\/api\/connections\//, (req) => {
     mock.connections = mock.connections.filter((c) => !req.path.endsWith(`/${c.id}`));
-    return { json: { revoke: "not_supported", dataDeleted: false } };
+    return { json: { revoke, dataDeleted: false, instanceBaseUrl: SELF_MANAGED_INSTANCE } };
   });
   await openConnections(page);
   await connectionCard(page, idleConn.id).getByRole("button", { name: "Disconnect" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Disconnect", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(`ODW asks ${provider.displayName} to revoke it where the provider allows this.`);
+  await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
   expect(mock.callsTo("DELETE", `/api/connections/${idleConn.id}`)[0]?.search.get("data")).toBe("keep");
-  await expect(notices(page)).toContainText(`Disconnected ${idleConn.login}. Its synced data was kept. ${provider.displayName} does not let this server revoke the credential.`);
-  await expect(notices(page).getByRole("link", { name: "Open settings" })).toBeVisible();
+};
+
+test("disconnect reports a credential that could not be revoked", async ({ page, mock }) => {
+  await disconnectIdleWith(page, mock, "not_supported");
+  await expect(notices(page)).toContainText(
+    `Disconnected ${idleConn.login}. Its synced data was kept. ${provider.displayName} does not let this server revoke the credential. It stays valid until you revoke it.`,
+  );
+  const link = notices(page).getByRole("link", { name: "Open settings" });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("href", SELF_MANAGED_LINK);
+  await expect(connectionCard(page, idleConn.id)).toHaveCount(0);
+});
+
+test("disconnect explains a revoke skipped because the instance changed", async ({ page, mock }) => {
+  await disconnectIdleWith(page, mock, "skipped_instance_changed");
+  await expect(notices(page)).toContainText(
+    `Disconnected ${idleConn.login}. Its synced data was kept. The credential was not revoked: this connection belongs to a different ${provider.displayName} instance than the one this server is now configured for, so ODW sent it nowhere. It stays valid until you revoke it on that instance.`,
+  );
+  await expect(notices(page).getByRole("link", { name: "Open settings" })).toHaveAttribute("href", SELF_MANAGED_LINK);
   await expect(connectionCard(page, idleConn.id)).toHaveCount(0);
 });
 

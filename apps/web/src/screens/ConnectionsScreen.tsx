@@ -1,29 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
-import { api, errorCodeMessage, errorMessage, type ConnectionView, type DisconnectResponse, type Me } from "../api-client";
-import { manualRevokeHelp, providerLabel } from "../capability-presentation";
+import { api, errorCodeMessage, errorMessage, type ConnectionView, type Me } from "../api-client";
+import { providerLabel } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
-import { NoticeList, useNotices, type PushNotice } from "../components/Notices";
+import { NoticeList, useNotices } from "../components/Notices";
 import { useAsync } from "../components/useAsync";
 import { ACTIVE_POLL_MS, IDLE_POLL_MS, usePolled } from "../components/usePolled";
 import { AddConnectionPanel } from "../connections/AddConnectionPanel";
 import { ConnectionCard } from "../connections/ConnectionCard";
+import { disconnectNotice } from "../connections/disconnect-notice";
 import { DisconnectDialog } from "../connections/DisconnectDialog";
 import { ErrorText } from "../ui";
 
 export function ConnectionsScreen() {
   return <SessionGate>{(me) => <Connections me={me} />}</SessionGate>;
-}
-
-/** Text for a disconnect result; the revoke outcome and the data choice are both stated explicitly. */
-export function disconnectNotice(result: DisconnectResponse, providerId: string, providerName: string, login: string): Parameters<PushNotice>[0] {
-  const data = result.dataDeleted ? "Its synced data was deleted." : "Its synced data was kept.";
-  if (result.revoke === "revoked") return { tone: "ok", text: `Disconnected ${login}. The credential was revoked at ${providerName}. ${data}` };
-  const help = manualRevokeHelp(providerId);
-  const why = result.revoke === "not_supported" ? `${providerName} does not let this server revoke the credential.` : `Revoking the credential at ${providerName} failed.`;
-  const notice: Parameters<PushNotice>[0] = { tone: "info", text: `Disconnected ${login}. ${data} ${why} ${help.text}` };
-  if (help.url) notice.link = { href: help.url, label: "Open settings" };
-  return notice;
 }
 
 function Connections({ me }: { me: Me }) {

@@ -1,4 +1,4 @@
-import type { DashboardViewModel, TileModel } from "@odw/reports";
+import type { CoAuthoredTile, DashboardViewModel, TileModel } from "@odw/reports";
 import { notCollectedReasonLabel, providerListLabel, unavailableReasonLabel } from "../capability-presentation";
 
 // Text helpers for the dashboard. Pure: no DOM, no React.
@@ -41,8 +41,54 @@ export function readable(text: string): string {
   return text;
 }
 
+/**
+ * What a tile needs to render: a KPI tile, or the P8 co-authored tile, which sits beside the KPIs (never one of them)
+ * and carries a short note such as "not included in totals".
+ */
+export type TileView = Omit<TileModel, "id"> & { id: string; note?: string };
+
+/**
+ * The co-authored tile of a dashboard answer, when it is present and well-formed; null for an older server (no field)
+ * or anything malformed, so the dashboard then shows no tile rather than a broken one.
+ */
+export function coAuthoredTileView(model: Pick<DashboardViewModel, "coAuthored">): TileView | null {
+  // Read as untrusted JSON: an older or newer server may send other shapes or texts.
+  const t = model.coAuthored as { [K in keyof CoAuthoredTile]?: unknown } | null | undefined;
+  if (t === undefined || t === null || typeof t !== "object") return null;
+  if (t.id !== "co_authored" || typeof t.label !== "string" || !isTileState(t.state)) return null;
+  return {
+    id: t.id,
+    label: t.label,
+    state: t.state,
+    detail: typeof t.detail === "string" ? t.detail : null,
+    aboutHref: typeof t.aboutHref === "string" ? t.aboutHref : "",
+    ...(typeof t.note === "string" && t.note !== "" ? { note: t.note } : {}),
+  };
+}
+
+const CO_AUTHORED_STATES: ReadonlySet<string> = new Set(["value", "zero", "unavailable", "not_collected", "identity_unresolved"]);
+
+function isTileState(v: unknown): v is CoAuthoredTile["state"] {
+  return v !== null && typeof v === "object" && CO_AUTHORED_STATES.has(String((v as { kind?: unknown }).kind));
+}
+
+/** Repositories read with a coverage caveat (filtered mode), deduplicated by name; [] for an older server. */
+export function coverageCaveatRepos(coverage: DashboardViewModel["coverage"]): Array<{ fullName: string; caveat: string }> {
+  const list = Array.isArray(coverage.caveatRepos) ? coverage.caveatRepos : [];
+  const seen = new Set<string>();
+  const out: Array<{ fullName: string; caveat: string }> = [];
+  for (const r of list) {
+    if (r === null || typeof r !== "object" || typeof r.fullName !== "string" || typeof r.caveat !== "string") continue;
+    const key = `${r.fullName}\u0000${r.caveat}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ fullName: r.fullName, caveat: r.caveat });
+  }
+  return out;
+}
+
 /** The sentence a tile states in words, used both as visible text and as its accessible name. */
-export function tileDescription(tile: TileModel, displayNames?: ReadonlyMap<string, string>): string {
+export function tileDescription(tile: TileView, displayNames?: ReadonlyMap<string, string>): string {
   const s = tile.state;
   switch (s.kind) {
     case "value":

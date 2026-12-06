@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RepoListItem, ReposResponse } from "../api-client";
-import { addGroup, applyRepoPatch, applySettings, canCreateGroup, removeGroup, replaceRepo, revertRepoPatch } from "./model";
+import { addGroup, applyRepoPatch, applySettings, canCreateGroup, removeGroup, replaceRepo, repoCaveats, revertRepoPatch } from "./model";
 
 const repo = (id: string, extra: Partial<RepoListItem> = {}): RepoListItem => ({
   id,
@@ -91,5 +91,36 @@ describe("groups", () => {
     expect(canCreateGroup("  ", ["a", "b"])).toBe(false);
     expect(canCreateGroup("Copies", ["a", "a"])).toBe(false);
     expect(canCreateGroup("Copies", ["a"])).toBe(false);
+  });
+});
+
+describe("repoCaveats", () => {
+  const r = { connectionId: "conn-1", fullName: "octo-org/big", filtered: false };
+  const issue = (code: string, over: { connectionId?: string; repoFullName?: string | null } = {}) => ({
+    code,
+    connectionId: "conn-1",
+    repoFullName: "octo-org/big" as string | null,
+    ...over,
+  });
+
+  it("has no caveats for an ordinary repository", () => {
+    expect(repoCaveats(r, [])).toEqual([]);
+    expect(repoCaveats(r, [issue("rate_limited"), issue("never_seen_issue_code")])).toEqual([]);
+  });
+
+  it("marks filtered mode from the repository flag and from an open issue, once", () => {
+    expect(repoCaveats({ ...r, filtered: true }, [])).toEqual(["filtered_mode"]);
+    expect(repoCaveats(r, [issue("filtered_mode")])).toEqual(["filtered_mode"]);
+    expect(repoCaveats({ ...r, filtered: true }, [issue("repo_too_large"), issue("filtered_mode")])).toEqual(["filtered_mode"]);
+  });
+
+  it("marks a commit walk stopped at the cost cap, after filtered mode", () => {
+    expect(repoCaveats(r, [issue("heuristic_stop")])).toEqual(["heuristic_stop"]);
+    expect(repoCaveats({ ...r, filtered: true }, [issue("heuristic_stop"), issue("heuristic_stop")])).toEqual(["filtered_mode", "heuristic_stop"]);
+  });
+
+  it("ignores issues of another connection, another repository or no repository", () => {
+    const others = [issue("heuristic_stop", { connectionId: "conn-2" }), issue("heuristic_stop", { repoFullName: "octo-org/small" }), issue("heuristic_stop", { repoFullName: null })];
+    expect(repoCaveats(r, others)).toEqual([]);
   });
 });

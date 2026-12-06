@@ -4,6 +4,7 @@ import {
   api,
   errorMessage,
   type ExclusionMode,
+  type IssueView,
   type Me,
   type RepoGroup,
   type RepoGroupKind,
@@ -13,12 +14,12 @@ import {
   type RepoScope,
   type RepoSettingsPatch,
 } from "../api-client";
-import { providerLabel } from "../capability-presentation";
+import { issueBadgeLabel, issueHint, issueLabel, providerLabel } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
 import { NoticeList, useNotices } from "../components/Notices";
 import { relativeTime } from "../components/time";
 import { useAsync } from "../components/useAsync";
-import { addGroup, applyRepoPatch, applySettings, canCreateGroup, removeGroup, replaceRepo, revertRepoPatch } from "../repos/model";
+import { addGroup, applyRepoPatch, applySettings, canCreateGroup, removeGroup, replaceRepo, repoCaveats, revertRepoPatch, type RepoCaveat } from "../repos/model";
 import { onSubmit } from "../ui";
 
 export function ReposScreen() {
@@ -56,6 +57,14 @@ const EXCLUSION_MODES: { value: ExclusionMode; label: string; help: string }[] =
   },
 ];
 
+const NO_ISSUES: IssueView[] = [];
+
+/** The full caveat sentence: what happened, then what it means for this repository. */
+function caveatText(providerId: string | null, code: RepoCaveat): string {
+  const hint = issueHint(providerId, code);
+  return hint === null ? `${issueLabel(code)}.` : `${issueLabel(code)}. ${hint}`;
+}
+
 const scopeLabel = (s: string) => (Object.hasOwn(SCOPE_LABELS, s) ? SCOPE_LABELS[s as RepoScope] : s.replace(/_/g, " "));
 const accessOf = (s: string) => (Object.hasOwn(ACCESS, s) ? ACCESS[s as RepoListItem["accessState"]] : { text: s.replace(/_/g, " "), tone: "warn" as const });
 
@@ -71,6 +80,9 @@ function Repos({ me }: { me: Me }) {
   const [unauthorized, setUnauthorized] = useState(false);
   const connections = useAsync(() => api.connections().catch(() => ({ connections: [] })), []);
   const providers = useAsync(() => api.providers().catch(() => ({ providers: [] })), []);
+  // Open sync issues mark repositories in filtered mode or with a commit walk stopped early; the table works without them.
+  const sync = useAsync(() => api.sync().catch(() => ({ issues: [] as IssueView[] })), []);
+  const issues = sync.status === "ok" ? sync.value.issues : NO_ISSUES;
 
   useEffect(() => {
     let live = true;
@@ -167,7 +179,7 @@ function Repos({ me }: { me: Me }) {
       {data && (
         <>
           <Settings data={data} onSave={(p) => void saveSettings(p)} />
-          <RepoTable data={data} connectionOf={connectionOf} onPatch={(r, p) => void patchRepo(r, p)} />
+          <RepoTable data={data} issues={issues} connectionOf={connectionOf} onPatch={(r, p) => void patchRepo(r, p)} />
           <Groups data={data} onCreate={createGroup} onDelete={(g) => void deleteGroup(g)} />
         </>
       )}
@@ -225,10 +237,17 @@ function Settings({ data, onSave }: { data: ReposResponse; onSave: (p: RepoSetti
   );
 }
 
-function RepoTable({ data, connectionOf, onPatch }: { data: ReposResponse; connectionOf: (r: RepoListItem) => string; onPatch: (r: RepoListItem, p: RepoPatch) => void }) {
+function RepoTable({ data, issues, connectionOf, onPatch }: {
+  data: ReposResponse;
+  issues: IssueView[];
+  connectionOf: (r: RepoListItem) => string;
+  onPatch: (r: RepoListItem, p: RepoPatch) => void;
+}) {
   const headingId = useId();
   const groupNames = new Map(data.groups.map((g) => [g.id, g.name] as const));
-  const filtered = data.repos.filter((r) => r.filtered).length;
+  const caveatsOf = new Map(data.repos.map((r) => [r.id, repoCaveats(r, issues)] as const));
+  // One legend line per caveat present in the table (the hints carry no provider wording, so any repository's will do).
+  const legend = [...new Set([...caveatsOf.values()].flat())];
   return (
     <section className="card stack" aria-labelledby={headingId}>
       <h2 id={headingId}>Your repositories</h2>
@@ -236,12 +255,11 @@ function RepoTable({ data, connectionOf, onPatch }: { data: ReposResponse; conne
         <p className="muted">No repositories yet. They appear after the first sync of a connection.</p>
       ) : (
         <>
-          {filtered > 0 && (
-            <p className="muted">
-              <span className="badge info">Filtered</span> marks a repository hidden by its connection&apos;s repository filter: nothing from it is counted until
-              the filter changes.
+          {legend.map((code) => (
+            <p key={code} className="muted" data-repo-caveat-legend={code}>
+              <span className="badge info">{issueBadgeLabel(code)}</span> {caveatText(null, code)}
             </p>
-          )}
+          ))}
           <div className="table-wrap">
             <table className="repo-table" aria-label="Repositories">
               <thead>
@@ -257,13 +275,18 @@ function RepoTable({ data, connectionOf, onPatch }: { data: ReposResponse; conne
               <tbody>
                 {data.repos.map((r) => {
                   const access = accessOf(r.accessState);
+                  const caveats = caveatsOf.get(r.id) ?? [];
                   return (
                     <tr key={r.id} data-repo-id={r.id}>
                       <th scope="row">
                         <code>{r.fullName}</code>
                         <div className="badges">
                           <span className={`badge ${access.tone}`}>{access.text}</span>
-                          {r.filtered && <span className="badge info">Filtered</span>}
+                          {caveats.map((code) => (
+                            <span key={code} className="badge info" title={caveatText(r.providerId, code)} data-repo-caveat={code}>
+                              {issueBadgeLabel(code)}
+                            </span>
+                          ))}
                           {r.isFork === true && <span className="badge neutral">Fork</span>}
                           {r.excluded && <span className="badge neutral">Excluded</span>}
                         </div>

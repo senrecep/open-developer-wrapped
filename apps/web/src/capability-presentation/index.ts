@@ -292,23 +292,69 @@ export function writeScopeAcknowledgement(providerId: string): string {
 // Disconnect: revoke result follow-up
 // ---------------------------------------------------------------------------------------------------------------
 
-const MANUAL_REVOKE: Record<string, { text: string; url: string }> = {
+interface ManualRevoke {
+  text: string;
+  /** Path of the settings page under the instance's web root. */
+  path: string;
+  /** API hosts whose web pages live on another origin (hosted service): API host → web origin. */
+  apiHostWebRoots: Record<string, string>;
+  /** API path suffixes an instance URL may carry; dropped to get the web root (lower case). */
+  apiSuffixes: string[];
+}
+
+const MANUAL_REVOKE: Record<string, ManualRevoke> = {
   github: {
     text: "Revoke it on GitHub (or your GitHub Enterprise Server): delete personal access tokens under Settings → Developer settings, or revoke the app under Settings → Applications. On GitHub Enterprise Server, open the same pages on your instance.",
-    url: "https://github.com/settings/applications",
+    path: "/settings/applications",
+    apiHostWebRoots: { "api.github.com": "https://github.com" },
+    apiSuffixes: ["/api/v3", "/api/graphql"],
   },
   bitbucket: {
     text: "Revoke it on Bitbucket under Personal settings → API tokens (or the workspace's access tokens).",
-    url: "https://bitbucket.org/account/settings/",
+    path: "/account/settings/",
+    apiHostWebRoots: { "api.bitbucket.org": "https://bitbucket.org" },
+    apiSuffixes: ["/2.0"],
   },
   gitlab: {
     text: "Revoke the token or application under Preferences → Access tokens / Applications on your GitLab instance.",
-    url: "https://gitlab.com/-/user_settings/personal_access_tokens",
+    path: "/-/user_settings/personal_access_tokens",
+    apiHostWebRoots: {},
+    apiSuffixes: ["/api/v4", "/api/graphql"],
   },
 };
 
-export function manualRevokeHelp(providerId: string): { text: string; url: string | null } {
-  return lookup(MANUAL_REVOKE, providerId) ?? { text: `Revoke the credential in your ${providerLabel(providerId)} account settings.`, url: null };
+/**
+ * The web root of the instance a connection belongs to, from the instance URL the server reports: hosted API hosts
+ * map to their web origin; a self-managed root keeps its path (a GitLab under a sub-path) minus any API suffix.
+ * Credentials, query and fragment are dropped. Null for anything that is not an absolute http(s) URL.
+ */
+function instanceWebRoot(entry: ManualRevoke, instanceBaseUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(instanceBaseUrl.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const hosted = lookup(entry.apiHostWebRoots, url.host.toLowerCase());
+  if (hosted !== undefined) return hosted;
+  let path = url.pathname.replace(/\/+$/, "");
+  const lower = path.toLowerCase();
+  const suffix = entry.apiSuffixes.find((x) => lower.endsWith(x));
+  if (suffix !== undefined) path = path.slice(0, path.length - suffix.length).replace(/\/+$/, "");
+  return `${url.protocol}//${url.host}${path}`;
+}
+
+/**
+ * How to revoke a credential by hand, with a link to the settings page on the connection's own instance (so a
+ * self-managed instance is never sent to the hosted service). The link is null when the instance URL is missing,
+ * unparsable or not http(s), and for providers without a known settings page.
+ */
+export function manualRevokeHelp(providerId: string, instanceBaseUrl?: string | null): { text: string; url: string | null } {
+  const entry = lookup(MANUAL_REVOKE, providerId);
+  if (entry === undefined) return { text: `Revoke the credential in your ${providerLabel(providerId)} account settings.`, url: null };
+  const root = instanceBaseUrl ? instanceWebRoot(entry, instanceBaseUrl) : null;
+  return { text: entry.text, url: root === null ? null : `${root}${entry.path}` };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -336,10 +382,20 @@ const COVERAGE_REASONS: Record<string, string> = {
   excluded_by_user: "Excluded by you",
   not_in_allow_list: "Not in the repository allow list",
   workspace_scope: "Outside the token's workspace",
+  heuristic_stop: "History only partly read: the commit walk stopped at its page cap and continues on the next sync",
 };
 
 export function coverageReasonLabel(reason: string): string {
   return lookup(COVERAGE_REASONS, reason) ?? humanize(reason);
+}
+
+/** Dashboard coverage caveats (P8): repositories that were read, but in a reduced way. */
+const COVERAGE_CAVEATS: Record<string, string> = {
+  filtered_mode: "Filtered mode (very large history): only your own commits are listed, so co-authored commits there are not seen",
+};
+
+export function coverageCaveatLabel(caveat: string): string {
+  return lookup(COVERAGE_CAVEATS, caveat) ?? humanize(caveat);
 }
 
 const COVERAGE_SOURCES: Record<string, string> = {
@@ -431,12 +487,40 @@ const GENERIC_ISSUE_HINTS: Record<string, string> = {
   workspace_scope: "The credential cannot list this owner's repositories. Connect a credential that covers it, then sync again.",
   instance_version_too_old:
     "This self-managed instance is older than the oldest version Open Developer Wrapped supports. Ask your administrator to upgrade, then sync again.",
+  heuristic_stop: "This repository's history is large; sync continues where it stopped on the next run.",
+  filtered_mode: "Only your own commits are listed for this large repository.",
+  repo_too_large: "Only your own commits are listed for this large repository.",
 };
 
 /** Longer how-to-fix text for an issue code, provider-specific when known; null when there is none. */
 export function issueHint(providerId: string | null | undefined, code: string): string | null {
   const own = providerId ? lookup(ISSUE_HINTS, providerId) : undefined;
   return (own ? lookup(own, code) : undefined) ?? lookup(GENERIC_ISSUE_HINTS, code) ?? null;
+}
+
+/** Issue codes whose provider-specific hint also explains a failed credential check when connecting. */
+const CHECK_FAILURE_CODES: ReadonlySet<string> = new Set(["instance_version_too_old"]);
+
+/**
+ * Provider-specific text for a failed connect (credential check) error code, e.g. the minimum supported version of
+ * the provider's self-managed instance. Null when the provider has no specific text for the code, so the caller
+ * falls back to its generic error message (the generic sync hints say "sync again", which is wrong before connecting).
+ */
+export function checkFailureMessage(providerId: string | null | undefined, code: string): string | null {
+  if (!CHECK_FAILURE_CODES.has(code) || !providerId) return null;
+  const own = lookup(ISSUE_HINTS, providerId);
+  return (own ? lookup(own, code) : undefined) ?? null;
+}
+
+/** Short badge text for a repository caveat; the full sentence comes from issueLabel. */
+const ISSUE_BADGES: Record<string, string> = {
+  filtered_mode: "Filtered mode",
+  repo_too_large: "Filtered mode",
+  heuristic_stop: "Partly synced",
+};
+
+export function issueBadgeLabel(code: string): string {
+  return lookup(ISSUE_BADGES, code) ?? issueLabel(code);
 }
 
 const JOB_TYPES: Record<string, string> = {

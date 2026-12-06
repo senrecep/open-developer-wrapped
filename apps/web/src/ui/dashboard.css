@@ -40,6 +40,10 @@ select, .field select, .control select {
 /* KPI tiles: 4 x 2 on wide screens, 2 x 4 below 1024px. */
 .tiles { display: grid; gap: var(--space-3); grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 0; list-style: none; }
 @media (max-width: 1023.98px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Tiles beside the KPIs (P8 co-authored commits): same grid, own row, never one of the eight. */
+.tiles-aside { display: grid; gap: var(--space-3); grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1023.98px) { .tiles-aside { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.tile-aside-note { font-style: italic; }
 .tile {
   position: relative; display: flex; flex-direction: column; gap: var(--space-1); min-height: 148px; min-width: 0;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3);

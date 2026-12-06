@@ -27,6 +27,46 @@ test("the repository table shows access, filtered, fork and excluded as words", 
   await expect(page.getByLabel("Branches counted for octo-org/spoon-knife")).toHaveValue("default");
 });
 
+test("filtered mode and a commit walk stopped at the cost cap show as repository caveats", async ({ page, mock }) => {
+  mock.on("GET", "/api/sync", () => ({
+    json: {
+      ...mock.sync,
+      issues: [
+        ...mock.sync.issues,
+        {
+          code: "heuristic_stop",
+          connectionId: "conn-active",
+          repoFullName: "octo-org/spoon-knife",
+          stream: "commits",
+          firstSeenAt: new Date().toISOString(),
+          lastSeenAt: new Date().toISOString(),
+          detail: null,
+        },
+      ],
+    },
+  }));
+  await openRepos(page);
+  await expect(row(page, "repo-vendored").locator('[data-repo-caveat="filtered_mode"]')).toHaveText("Filtered mode");
+  await expect(row(page, "repo-spoon").locator('[data-repo-caveat="heuristic_stop"]')).toHaveText("Partly synced");
+  await expect(row(page, "repo-hello").locator("[data-repo-caveat]")).toHaveCount(0);
+  await expect(page.locator('[data-repo-caveat-legend="filtered_mode"]')).toContainText(
+    "Repository switched to filtered mode (very large history). Only your own commits are listed for this large repository.",
+  );
+  await expect(page.locator('[data-repo-caveat-legend="heuristic_stop"]')).toContainText(
+    "Commit walk stopped at the cost cap; it continues on the next sync. This repository's history is large; sync continues where it stopped on the next run.",
+  );
+  // The old legend described a repository filter that hides everything; filtered mode still counts your own commits.
+  await expect(page.getByText("hidden by its connection's repository filter")).toHaveCount(0);
+});
+
+test("the repository table works when the sync overview cannot be loaded", async ({ page, mock }) => {
+  mock.on("GET", "/api/sync", () => ({ status: 500, json: { error: "internal" } }));
+  await openRepos(page);
+  await expect(page.getByRole("table", { name: "Repositories" }).locator("tbody tr")).toHaveCount(5);
+  await expect(row(page, "repo-vendored").locator('[data-repo-caveat="filtered_mode"]')).toHaveText("Filtered mode");
+  await expect(page.locator("[data-repo-caveat=heuristic_stop]")).toHaveCount(0);
+});
+
 test("a per-repository scope sends a PATCH with just that scope, and back to default sends null", async ({ page, mock }) => {
   await openRepos(page);
   const select = page.getByLabel("Branches counted for octo-org/spoon-knife");

@@ -50,7 +50,8 @@ const base: ShareViewModel = {
   redaction: {
     privateRepoCount: 2,
     privateNamesRevealed: 0,
-    privateOrgsRevealed: false,
+    privateOwnersInNames: 0,
+    privateOwnerLabels: 0,
     publicNamesHidden: false,
     countsRounded: false,
     activityHidden: true,
@@ -72,7 +73,7 @@ export const SHARE_VMS: Record<string, ShareViewModel> = {
   orgsRevealed: {
     ...base,
     topRepos: base.topRepos.map((r) => (r.name.kind === "private" ? { ...r, name: { ...r.name, org: name("octo-org") } } : r)),
-    redaction: { ...base.redaction, privateOrgsRevealed: true },
+    redaction: { ...base.redaction, privateOwnerLabels: 2 },
   },
   publicHidden: {
     ...base,

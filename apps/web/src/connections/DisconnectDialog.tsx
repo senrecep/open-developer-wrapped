@@ -4,7 +4,7 @@ import { ErrorText, onSubmit } from "../ui";
 
 /**
  * Disconnect confirmation. Keeping synced data is the default; deleting it requires typing the account login.
- * The credential is always deleted and the server attempts to revoke it at the provider.
+ * The credential is always deleted; the server asks the provider to revoke it where the provider allows this.
  */
 export function DisconnectDialog({ connection, providerName, onClose, onDone }: {
   connection: ConnectionView;
@@ -53,8 +53,8 @@ export function DisconnectDialog({ connection, providerName, onClose, onDone }: 
       <form className="stack" onSubmit={onSubmit(submit)}>
         <h2 id={titleId}>Disconnect {providerName} account {connection.login}?</h2>
         <p>
-          The stored credential is deleted from this server and {providerName} is asked to revoke it. To sync this account again you will
-          have to connect it again.
+          The stored credential is deleted from this server and ODW asks {providerName} to revoke it where the provider allows this. To
+          sync this account again you will have to connect it again.
         </p>
         <fieldset className="stack">
           <legend>Synced data</legend>

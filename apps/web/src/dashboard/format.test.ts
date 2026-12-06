@@ -1,6 +1,6 @@
 import type { TileModel, TileState } from "@odw/reports";
 import { describe, expect, it } from "vitest";
-import { dateKindNoticeText, formatHours, formatPercent, internalHref, readable, tileDescription } from "./format";
+import { coAuthoredTileView, coverageCaveatRepos, dateKindNoticeText, formatHours, formatPercent, internalHref, readable, tileDescription } from "./format";
 
 function tile(state: TileState): TileModel {
   return { id: "reviews_given", label: "Reviews given", state, detail: null, aboutHref: "/about-data#reviews" };
@@ -94,5 +94,71 @@ describe("dateKindNoticeText", () => {
 
   it("omits the provider list when no provider declared the unknown date kind", () => {
     expect(dateKindNoticeText({ count: 3, text, providerIds: [] })).toBe(`3 commits have a date of unknown kind. ${text}`);
+  });
+});
+
+describe("coAuthoredTileView (P8)", () => {
+  const tileOf = (state: unknown) => ({
+    id: "co_authored",
+    label: "Co-authored commits",
+    note: "not included in totals",
+    state,
+    detail: "trailers read in 3 of 4 repositories",
+    aboutHref: "/about-data#co-authored",
+  });
+
+  it("passes a well-formed tile through with its note and detail", () => {
+    const view = coAuthoredTileView({ coAuthored: tileOf({ kind: "value", value: 7, display: "7" }) } as never);
+    expect(view).toEqual({
+      id: "co_authored",
+      label: "Co-authored commits",
+      note: "not included in totals",
+      state: { kind: "value", value: 7, display: "7" },
+      detail: "trailers read in 3 of 4 repositories",
+      aboutHref: "/about-data#co-authored",
+    });
+    expect(tileDescription(view!)).toBe("Co-authored commits: 7");
+  });
+
+  it("shows nothing for an older server or a malformed tile", () => {
+    expect(coAuthoredTileView({})).toBeNull();
+    expect(coAuthoredTileView({ coAuthored: null } as never)).toBeNull();
+    expect(coAuthoredTileView({ coAuthored: { ...tileOf({ kind: "zero" }), id: "commits" } } as never)).toBeNull();
+    expect(coAuthoredTileView({ coAuthored: tileOf(null) } as never)).toBeNull();
+    // A partial lower bound would read as a total; the co-authored count is never one.
+    expect(coAuthoredTileView({ coAuthored: tileOf({ kind: "partial", lowerBound: 1, display: "≥ 1", missingRepos: [] }) } as never)).toBeNull();
+    expect(coAuthoredTileView({ coAuthored: { ...tileOf({ kind: "zero" }), label: 3 } } as never)).toBeNull();
+  });
+
+  it("keeps every allowed state and drops a missing note or detail", () => {
+    for (const kind of ["zero", "not_collected", "identity_unresolved", "unavailable"]) {
+      expect(coAuthoredTileView({ coAuthored: tileOf({ kind }) } as never)?.state.kind).toBe(kind);
+    }
+    const bare = coAuthoredTileView({ coAuthored: { ...tileOf({ kind: "zero" }), note: undefined, detail: undefined } } as never);
+    expect(bare).not.toHaveProperty("note");
+    expect(bare?.detail).toBeNull();
+  });
+});
+
+describe("coverageCaveatRepos (P8)", () => {
+  const base = { ratio: 1, blocking: false, failingRepos: [] };
+
+  it("is empty for an older server or an empty list", () => {
+    expect(coverageCaveatRepos(base)).toEqual([]);
+    expect(coverageCaveatRepos({ ...base, caveatRepos: [] })).toEqual([]);
+  });
+
+  it("lists filtered repositories once each and skips malformed entries", () => {
+    const caveatRepos = [
+      { fullName: "octo-org/monorepo", caveat: "filtered_mode" },
+      { fullName: "octo-org/monorepo", caveat: "filtered_mode" },
+      { fullName: 42, caveat: "filtered_mode" },
+      null,
+      { fullName: "octo-org/kernel", caveat: "filtered_mode" },
+    ] as never;
+    expect(coverageCaveatRepos({ ...base, caveatRepos })).toEqual([
+      { fullName: "octo-org/monorepo", caveat: "filtered_mode" },
+      { fullName: "octo-org/kernel", caveat: "filtered_mode" },
+    ]);
   });
 });

@@ -21,7 +21,8 @@ export const ABOUT_SECTIONS: ReadonlyArray<{ id: AboutSectionId; title: string; 
         </p>
         <p>
           Merge commits, commits by bots and commits no longer reachable from any branch (after a force-push or a deleted branch) are not counted.
-          Co-authored commits are not added to the total.
+          Co-authored commits are not added to the total. They are counted separately, from Co-authored-by trailers that match your confirmed
+          identities, and partial coverage is shown.
         </p>
       </>
     ),

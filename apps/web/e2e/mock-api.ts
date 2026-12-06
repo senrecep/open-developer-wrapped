@@ -119,6 +119,8 @@ export interface SeenRequest { method: string; url: string; body: string | null 
 const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos|wrapped|reports|share|account)(\/|$)/;
 /** The confirmation phrase of POST /api/account/delete-everything. */
 export const DELETE_PHRASE = "DELETE EVERYTHING";
+/** The instance a disconnected connection belonged to (documentation domain; the server reports it on DELETE). */
+const MOCK_INSTANCE_BASE_URL = "https://code.example.com";
 const YEAR_MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 const SCOPES = new Set(["all_branches", "default_branch"]);
@@ -280,7 +282,7 @@ export class MockApi {
       if (data !== "keep" && data !== "delete") return err(400, "invalid_body");
       if (!this.connections.some((c) => c.id === id)) return err(404, "not_found");
       this.connections = this.connections.filter((c) => c.id !== id);
-      return { json: { revoke: "revoked", dataDeleted: data === "delete" } };
+      return { json: { revoke: "revoked", dataDeleted: data === "delete", instanceBaseUrl: MOCK_INSTANCE_BASE_URL } };
     }
     if (method === "POST" && (m = /^\/api\/sync\/runs\/([^/]+)\/cancel$/.exec(path))) return this.cancel(decodeURIComponent(m[1] ?? ""));
     if (method === "GET" && path === "/api/sync") {

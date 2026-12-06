@@ -1,4 +1,4 @@
-import type { RepoGroup, RepoListItem, RepoPatch, ReposResponse, RepoSettingsPatch } from "../api-client";
+import type { IssueView, RepoGroup, RepoListItem, RepoPatch, ReposResponse, RepoSettingsPatch } from "../api-client";
 
 // Optimistic updates for the repositories screen. Pure: each function returns a new ReposResponse and never mutates.
 
@@ -70,4 +70,26 @@ export function removeGroup(state: ReposResponse, groupId: string): ReposRespons
 /** A group can be created once it has a name and at least two distinct repositories. */
 export function canCreateGroup(name: string, repositoryIds: readonly string[]): boolean {
   return name.trim().length > 0 && new Set(repositoryIds).size >= 2;
+}
+
+/** Repository caveat codes, in display order: the repository is in filtered mode, or its commit walk stopped early. */
+export type RepoCaveat = "filtered_mode" | "heuristic_stop";
+const CAVEAT_ORDER: readonly RepoCaveat[] = ["filtered_mode", "heuristic_stop"];
+/** Open sync issue codes that put a caveat on one repository (`repo_too_large` is the older name of filtered mode). */
+const ISSUE_CAVEATS: Readonly<Record<string, RepoCaveat>> = { filtered_mode: "filtered_mode", repo_too_large: "filtered_mode", heuristic_stop: "heuristic_stop" };
+
+/**
+ * The caveats of one repository: filtered mode when its history is walked with an author filter (`filtered`), plus
+ * the open sync issues of the same connection and repository that mean filtered mode or a commit walk stopped at the
+ * cost cap. Each caveat appears once, in a fixed order.
+ */
+export function repoCaveats(repo: Pick<RepoListItem, "connectionId" | "fullName" | "filtered">, issues: readonly Pick<IssueView, "code" | "connectionId" | "repoFullName">[]): RepoCaveat[] {
+  const found = new Set<RepoCaveat>();
+  if (repo.filtered) found.add("filtered_mode");
+  for (const issue of issues) {
+    if (issue.connectionId !== repo.connectionId || issue.repoFullName !== repo.fullName) continue;
+    const caveat = Object.hasOwn(ISSUE_CAVEATS, issue.code) ? ISSUE_CAVEATS[issue.code] : undefined;
+    if (caveat !== undefined) found.add(caveat);
+  }
+  return CAVEAT_ORDER.filter((c) => found.has(c));
 }

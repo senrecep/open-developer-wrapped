@@ -43,6 +43,7 @@ const byHour = Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 18 ? 80 : 20
 function view(o: Opts): ShareViewModel {
   const figure = (n: number, floor: number) => (o.round ? bucket(floor) : exact(n));
   const activityShown = o.activity === "show";
+  const privateWithOwner = o.revealOrgs ? REPOS.filter((r) => r.kind === "private" && r.org !== undefined) : [];
   return {
     schemaVersion: 1,
     reportKind: "wrapped",
@@ -86,7 +87,10 @@ function view(o: Opts): ShareViewModel {
     redaction: {
       privateRepoCount: 2,
       privateNamesRevealed: o.reveal.length,
-      privateOrgsRevealed: o.revealOrgs,
+      // Mirrors the server: an owner is on the card only through a private entry that carries one, either inside a
+      // revealed full name or as a hidden entry's organisation label.
+      privateOwnersInNames: privateWithOwner.filter((r) => o.reveal.includes(r.ordinal)).length,
+      privateOwnerLabels: privateWithOwner.filter((r) => !o.reveal.includes(r.ordinal)).length,
       publicNamesHidden: o.hidePublic,
       countsRounded: o.round,
       activityHidden: !activityShown,

@@ -7,9 +7,13 @@ import {
   authMethodLabel,
   authMethodPresentation,
   capabilityLabel,
+  checkFailureMessage,
   commitDateKindLabel,
   costHintLabel,
+  coverageCaveatLabel,
+  coverageReasonLabel,
   extraFieldPresentation,
+  issueBadgeLabel,
   issueHint,
   issueLabel,
   manualRevokeHelp,
@@ -60,6 +64,7 @@ describe("auth methods", () => {
     expect(authMethodPresentation("bitbucket", "unknown_method", OAUTH_SHAPE).title).toBe("Sign in with Bitbucket");
     expect(authMethodLabel("prov-alpha", "some_token")).toBe("Some token");
     expect(manualRevokeHelp("prov-alpha").url).toBeNull();
+    expect(manualRevokeHelp("prov-alpha", "https://code.example.com").url).toBeNull();
   });
 });
 
@@ -237,11 +242,40 @@ describe("GitLab (P7)", () => {
     expect(own).toContain("never writes");
   });
 
-  it("points manual revoke at the token and application pages and covers self-managed hosts", () => {
-    const help = manualRevokeHelp("gitlab");
-    expect(help.url).not.toBeNull();
-    expect(help.url).toBe("https://gitlab.com/-/user_settings/personal_access_tokens");
-    expect(help.text).toBe("Revoke the token or application under Preferences → Access tokens / Applications on your GitLab instance.");
+  it("points manual revoke at the token page of the connection's own instance", () => {
+    const hosted = manualRevokeHelp("gitlab", "https://gitlab.com");
+    expect(hosted.url).toBe("https://gitlab.com/-/user_settings/personal_access_tokens");
+    expect(hosted.text).toBe("Revoke the token or application under Preferences → Access tokens / Applications on your GitLab instance.");
+    // A self-managed instance links to itself, never to gitlab.com, and keeps a sub-path install.
+    expect(manualRevokeHelp("gitlab", "https://gitlab.example.com").url).toBe("https://gitlab.example.com/-/user_settings/personal_access_tokens");
+    expect(manualRevokeHelp("gitlab", "https://code.example.com/gitlab/").url).toBe(
+      "https://code.example.com/gitlab/-/user_settings/personal_access_tokens",
+    );
+    expect(manualRevokeHelp("gitlab", "https://code.example.com/gitlab/api/v4").url).toBe(
+      "https://code.example.com/gitlab/-/user_settings/personal_access_tokens",
+    );
+    expect(manualRevokeHelp("gitlab", "http://192.0.2.10:8080").url).toBe("http://192.0.2.10:8080/-/user_settings/personal_access_tokens");
+  });
+
+  it("drops credentials, query and fragment and links only http(s) instance URLs", () => {
+    expect(manualRevokeHelp("gitlab", "https://user:secret@gitlab.example.com/?a=1#x").url).toBe(
+      "https://gitlab.example.com/-/user_settings/personal_access_tokens",
+    );
+    for (const bad of ["javascript:alert(1)", "ftp://gitlab.example.com", "gitlab.example.com", "not a url", "", null, undefined]) {
+      const help = manualRevokeHelp("gitlab", bad);
+      expect(help.url).toBeNull();
+      expect(help.text).toContain("GitLab instance");
+    }
+  });
+
+  it("gives the minimum-version text for a failed credential check, and nothing else", () => {
+    expect(checkFailureMessage("gitlab", "instance_version_too_old")).toBe("This GitLab instance is older than 16.0. Ask your administrator to upgrade.");
+    expect(checkFailureMessage("github", "instance_version_too_old")).toBe("This GitHub Enterprise Server is older than 3.9. Ask your administrator to upgrade.");
+    // Sync-time hints ("sync again") are not reused for other codes or providers without a specific text.
+    expect(checkFailureMessage("gitlab", "missing_scope")).toBeNull();
+    expect(checkFailureMessage("bitbucket", "instance_version_too_old")).toBeNull();
+    expect(checkFailureMessage("prov-alpha", "instance_version_too_old")).toBeNull();
+    expect(checkFailureMessage(null, "instance_version_too_old")).toBeNull();
   });
 
   it("gives provider-specific issue hints with neutral fallbacks", () => {
@@ -289,10 +323,46 @@ describe("GitHub Enterprise Server wording (P7)", () => {
     );
     expect(writeScopeWarning("github")).toContain("GitHub (or your GitHub Enterprise Server)");
     expect(manualRevokeHelp("github").text).toContain("GitHub Enterprise Server");
-    expect(manualRevokeHelp("github").url).toBe("https://github.com/settings/applications");
+    expect(manualRevokeHelp("github", "https://api.github.com").url).toBe("https://github.com/settings/applications");
+    expect(manualRevokeHelp("github", "https://ghe.example.com").url).toBe("https://ghe.example.com/settings/applications");
+    expect(manualRevokeHelp("github", "https://ghe.example.com/api/v3/").url).toBe("https://ghe.example.com/settings/applications");
+    expect(manualRevokeHelp("github").url).toBeNull();
   });
 
   it("hints at the minimum GHES version", () => {
     expect(issueHint("github", "instance_version_too_old")).toContain("3.9");
+  });
+});
+
+describe("repository caveats", () => {
+  it("labels filtered mode and the cost-cap stop with short badges and how-to text", () => {
+    expect(issueBadgeLabel("filtered_mode")).toBe("Filtered mode");
+    expect(issueBadgeLabel("repo_too_large")).toBe("Filtered mode");
+    expect(issueBadgeLabel("heuristic_stop")).toBe("Partly synced");
+    expect(issueBadgeLabel("rate_limited")).toBe(issueLabel("rate_limited"));
+    expect(issueHint("prov-alpha", "heuristic_stop")).toBe("This repository's history is large; sync continues where it stopped on the next run.");
+    expect(issueHint("prov-alpha", "filtered_mode")).toBe("Only your own commits are listed for this large repository.");
+    expect(issueHint("bitbucket", "repo_too_large")).toBe(issueHint(null, "filtered_mode"));
+  });
+
+  it("links the hosted Bitbucket settings from its API host", () => {
+    expect(manualRevokeHelp("bitbucket", "https://api.bitbucket.org").url).toBe("https://bitbucket.org/account/settings/");
+    expect(manualRevokeHelp("bitbucket", "https://api.bitbucket.org/2.0").url).toBe("https://bitbucket.org/account/settings/");
+  });
+});
+
+describe("coverage reasons and caveats (P8)", () => {
+  it("names the cost-cap stop and the filtered-mode caveat in words", () => {
+    expect(coverageReasonLabel("heuristic_stop")).toBe(
+      "History only partly read: the commit walk stopped at its page cap and continues on the next sync",
+    );
+    expect(coverageCaveatLabel("filtered_mode")).toBe(
+      "Filtered mode (very large history): only your own commits are listed, so co-authored commits there are not seen",
+    );
+  });
+
+  it("falls back to readable text for an unknown code", () => {
+    expect(coverageCaveatLabel("some_new_caveat")).not.toContain("_");
+    expect(coverageReasonLabel("some_new_reason")).not.toContain("_");
   });
 });

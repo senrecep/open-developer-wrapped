@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, errorMessage, type AuthMethodView, type ConnectionView, type DeviceStartResponse, type ProviderView } from "../api-client";
+import { api, ApiError, type AuthMethodView, type ConnectionView, type DeviceStartResponse, type ProviderView } from "../api-client";
 import { safeExternalUrl } from "../components/AppShell";
 import { relativeTime } from "../components/time";
+import { connectErrorMessage } from "./connect-error";
 
 /** RFC 8628 §3.5: on `slow_down` the polling interval grows by 5 seconds. */
 export const SLOW_DOWN_STEP_MS = 5_000;
@@ -70,7 +71,7 @@ export function DeviceFlow({ provider, providerName, method, disabled, onConnect
       } catch (e) {
         if (!live) return;
         // Transient failures (network, 5xx, 429) keep polling until the code expires; anything else ends the flow.
-        if (e instanceof ApiError && e.status < 500 && e.status !== 429) return end("error", errorMessage(e));
+        if (e instanceof ApiError && e.status < 500 && e.status !== 429) return end("error", connectErrorMessage(provider.id, e));
         schedule();
       }
     };
@@ -79,7 +80,7 @@ export function DeviceFlow({ provider, providerName, method, disabled, onConnect
       live = false;
       clearTimeout(timer);
     };
-  }, [flow, providerName]);
+  }, [flow, provider.id, providerName]);
 
   async function start() {
     setPhase({ k: "starting" });
@@ -87,7 +88,7 @@ export function DeviceFlow({ provider, providerName, method, disabled, onConnect
       const started = await api.deviceStart({ provider: provider.id, authMethodId: method.id });
       setPhase({ k: "polling", flow: started });
     } catch (e) {
-      setPhase({ k: "ended", tone: "error", message: errorMessage(e) });
+      setPhase({ k: "ended", tone: "error", message: connectErrorMessage(provider.id, e) });
     }
   }
 

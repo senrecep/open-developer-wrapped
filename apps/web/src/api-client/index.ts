@@ -198,8 +198,15 @@ export type DevicePollResponse =
   | { status: "pending" | "slow_down" | "expired" | "denied" }
   | { status: "complete"; connection: ConnectionView };
 
-export type RevokeResult = "revoked" | "not_supported" | "failed";
-export interface DisconnectResponse { revoke: RevokeResult; dataDeleted: boolean }
+/**
+ * What happened to the credential at the code host when a connection was disconnected. `skipped_instance_changed`:
+ * the connection belongs to a different instance than the one the server is configured for, so it sent nothing.
+ */
+export type DisconnectRevoke = "revoked" | "not_supported" | "failed" | "skipped_instance_changed";
+/** The same union under its earlier name. */
+export type RevokeResult = DisconnectRevoke;
+/** `instanceBaseUrl` is the instance the connection belongs to, as stored on the server (not necessarily a web root). */
+export interface DisconnectResponse { revoke: DisconnectRevoke; dataDeleted: boolean; instanceBaseUrl: string }
 
 export interface SyncRequestResponse { runId: string; deduped: boolean }
 export interface CancelRunResponse { cancelled: boolean }
@@ -410,6 +417,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   provider_unavailable: "The code host could not be reached. Try again later.",
   provider_not_configured: "This sign-in method is not configured on this server.",
   method_unavailable: "This sign-in method is not configured on this server.",
+  instance_version_too_old: "This server's provider instance is older than the minimum version ODW supports.",
   // Device and web flows (also the ?error= code on the OAuth return URL).
   flow_not_found: "The sign-in flow expired. Start again.",
   flow_expired: "The sign-in flow expired. Start again.",

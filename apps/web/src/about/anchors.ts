@@ -4,7 +4,7 @@
  * tile's "how it is counted" link always lands on a section.
  */
 export const ABOUT_ANCHORS = [
-  { id: "commits", aliases: [] },
+  { id: "commits", aliases: ["co-authored", "co-authored-commits"] },
   { id: "active-days", aliases: [] },
   { id: "streaks", aliases: ["longest-streak"] },
   { id: "current-streak", aliases: [] },

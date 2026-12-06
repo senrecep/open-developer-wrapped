@@ -14,6 +14,7 @@ import {
 import { safeExternalUrl } from "../components/AppShell";
 import type { Async } from "../components/useAsync";
 import { ErrorText, onSubmit } from "../ui";
+import { connectErrorMessage } from "./connect-error";
 import { DeviceFlow } from "./DeviceFlow";
 import { extraFieldValue, tokenConnectBody, tokenExtraFields } from "./token-body";
 
@@ -176,7 +177,7 @@ function TokenForm({ provider, providerName, method, presentation, onConnected }
       setAck(false);
       onConnected(res.connection);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(connectErrorMessage(provider.id, e));
     } finally {
       setBusy(false);
     }
