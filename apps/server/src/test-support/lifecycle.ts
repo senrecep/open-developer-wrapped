@@ -47,6 +47,11 @@ export interface LifecycleHarness {
   /** Peer address of this harness's requests (documentation range). */
   peer: string;
   request(path: string, init?: RequestInit): Promise<Response>;
+  /**
+   * Simulates a server restart: closes the database connection and opens a new one on the same file, with a new
+   * Better Auth instance and a new app (fresh in-memory state). `app`, `auth` and `handle` then refer to the new ones.
+   */
+  restart(): void;
   get(path: string, cookie?: string): Promise<Response>;
   post(path: string, body?: unknown, cookie?: string, headers?: Record<string, string>): Promise<Response>;
   /** Creates the admin from the setup token file and signs in; returns the Cookie header. */
@@ -68,8 +73,9 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
   const dir = mkdtempSync(join(tmpdir(), 'odw-lifecycle-'));
   const dataDir = join(dir, 'data');
   mkdirSync(dataDir, { recursive: true });
-  const handle = openDatabase(join(dataDir, 'odw.db'));
-  runMigrations(handle.db);
+  const dbPath = join(dataDir, 'odw.db');
+  const firstHandle = openDatabase(dbPath);
+  runMigrations(firstHandle.db);
   const webDist = join(dir, 'web');
   mkdirSync(webDist, { recursive: true });
   writeFileSync(join(webDist, 'index.html'), '<!doctype html><html><body><div id="root"></div></body></html>');
@@ -79,24 +85,28 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
   const setupToken = new SetupToken(setupTokenPath);
   setupToken.issue();
   const origin = o.secure === true ? 'https://localhost:3000' : ORIGIN;
-  const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger });
   const lock = new MaintenanceLock();
   const backupDir = o.withBackupDir === true ? join(dir, 'backups') : null;
-  const app = createApp({
-    config: { publicOrigin: origin, secure: o.secure === true, allowedHosts: [new URL(origin).host], webDist },
-    handle,
-    auth,
-    keyInfo: { keyId: 'kid-test-01', source: 'file', path: '/secrets/odw.key' },
-    setupToken,
-    logger,
-    ...(o.clock !== undefined ? { clock: o.clock } : {}),
-    p2: emptyP2(handle.db),
-    lifecycle: { backupDir, lock, ...(o.now !== undefined ? { now: o.now } : {}) },
-  });
+  const build = (handle: DatabaseHandle) => {
+    const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger });
+    const app = createApp({
+      config: { publicOrigin: origin, secure: o.secure === true, allowedHosts: [new URL(origin).host], webDist },
+      handle,
+      auth,
+      keyInfo: { keyId: 'kid-test-01', source: 'file', path: '/secrets/odw.key' },
+      setupToken,
+      logger,
+      ...(o.clock !== undefined ? { clock: o.clock } : {}),
+      p2: emptyP2(handle.db),
+      lifecycle: { backupDir, lock, ...(o.now !== undefined ? { now: o.now } : {}) },
+    });
+    return { handle, auth, app };
+  };
+  let current = build(firstHandle);
   harnessCount += 1;
   const peer = `198.51.100.${(harnessCount % 250) + 1}`;
   const env = { incoming: { socket: { remoteAddress: peer, remoteFamily: 'IPv4' } } };
-  const request = (path: string, init?: RequestInit) => Promise.resolve(app.request(`${origin}${path}`, init, env));
+  const request = (path: string, init?: RequestInit) => Promise.resolve(current.app.request(`${origin}${path}`, init, env));
   const post = (path: string, body?: unknown, cookie?: string, headers: Record<string, string> = {}) => {
     const h: Record<string, string> = { origin, ...(cookie !== undefined ? { cookie } : {}), ...headers };
     const init: RequestInit = { method: 'POST', headers: h };
@@ -108,9 +118,15 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
   };
   const signInExisting = (password = ADMIN.password) => post('/api/auth/sign-in/email', { email: ADMIN.email, password });
   return {
-    app,
-    handle,
-    auth,
+    get app() {
+      return current.app;
+    },
+    get handle() {
+      return current.handle;
+    },
+    get auth() {
+      return current.auth;
+    },
     dir,
     dataDir,
     backupDir,
@@ -121,6 +137,10 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
     origin,
     peer,
     request,
+    restart() {
+      current.handle.close();
+      current = build(openDatabase(dbPath));
+    },
     get: (path, cookie) => request(path, { headers: cookie !== undefined ? { cookie } : {} }),
     post,
     async signIn() {
@@ -133,7 +153,7 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
     },
     signInExisting,
     close() {
-      handle.close();
+      current.handle.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };

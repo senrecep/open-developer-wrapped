@@ -106,6 +106,27 @@ describe('maintenance job', () => {
     expect(t.events().some((e) => e['event'] === 'maintenance.verifications_pruned')).toBe(false);
   });
 
+  it('prunes step-up tokens expired at the run and keeps live ones (millisecond expiry)', () => {
+    const t = setup({ backupDir: null });
+    const nowMs = new Date('2026-07-01T03:30:00.000Z').getTime();
+    t.db.sqlite.prepare("INSERT INTO user (id, name, email) VALUES ('u1', 'Admin', 'admin@example.test')").run();
+    t.db.sqlite
+      .prepare("INSERT INTO session (id, expires_at, token, updated_at, user_id) VALUES ('s1', ?, 'session-token-1', ?, 'u1')")
+      .run(nowMs + 86_400_000, nowMs);
+    const insert = t.db.sqlite.prepare("INSERT INTO step_up_token (token_hash, session_id, purpose, data, expires_at) VALUES (?, 's1', 'passkey-register', 'challenge', ?)");
+    insert.run('a'.repeat(64), nowMs);
+    insert.run('b'.repeat(64), nowMs - 86_400_000);
+    insert.run('c'.repeat(64), nowMs + 1);
+    const r = t.m.run();
+    expect(r.prunedStepUpTokens).toBe(2);
+    expect((t.db.sqlite.prepare('SELECT token_hash AS h FROM step_up_token').all() as Array<{ h: string }>).map((x) => x.h)).toEqual(['c'.repeat(64)]);
+    expect(t.events().find((e) => e['event'] === 'maintenance.step_up_tokens_pruned')).toMatchObject({ count: 2 });
+    expect(t.events().find((e) => e['event'] === 'maintenance.completed')).toMatchObject({ prunedStepUps: 2 });
+    t.lines.length = 0;
+    expect(t.m.run().prunedStepUpTokens).toBe(0);
+    expect(t.events().some((e) => e['event'] === 'maintenance.step_up_tokens_pruned')).toBe(false);
+  });
+
   it('warns when the database exceeds ODW_DB_SIZE_WARN_MB and stays quiet at 0', () => {
     const t = setup({ backupDir: null, sizeWarnMb: 1 });
     const insert = t.db.sqlite.prepare('INSERT INTO developer (id, display_name) VALUES (?, ?)');

@@ -52,7 +52,8 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
 
 /**
  * Tables never exported: Better Auth state (users, sessions, credential accounts with password hashes and OAuth
- * tokens, verification values, passkeys, rate-limit counters), encrypted provider tokens, and migration bookkeeping.
+ * tokens, verification values, passkeys, rate-limit counters), ODW step-up tokens, encrypted provider tokens, and
+ * migration bookkeeping.
  */
 export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   '__drizzle_migrations',
@@ -62,6 +63,7 @@ export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   'verification',
   'passkey',
   'rate_limit',
+  'step_up_token',
   'provider_credential',
 ];
 

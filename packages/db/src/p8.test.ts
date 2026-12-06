@@ -143,13 +143,14 @@ const botColumns = (h: DatabaseHandle, sha: string): unknown =>
     .get(sha);
 
 describe('migration 0006_p8_seen_author_is_bot', () => {
-  it('is the last journal entry, sorts after 0005, adds the nullable flag and marks every existing row pending', () => {
+  it('sorts after 0005 and before 0007, adds the nullable flag and marks every existing row pending', () => {
     const entries = journal().entries;
-    const last = entries[entries.length - 1];
-    const prev = entries[entries.length - 2];
-    expect(last?.tag).toBe('0006_p8_seen_author_is_bot');
+    const i = entries.findIndex((e) => e.tag === '0006_p8_seen_author_is_bot');
+    const [prev, self, next] = [entries[i - 1], entries[i], entries[i + 1]];
     expect(prev?.tag).toBe('0005_p8_hardening');
-    expect(last!.when).toBeGreaterThan(prev!.when);
+    expect(next?.tag).toBe('0007_acc_step_up_token');
+    expect(self!.when).toBeGreaterThan(prev!.when);
+    expect(next!.when).toBeGreaterThan(self!.when);
     expect(readFileSync(join(MIGRATIONS_FOLDER, '0006_p8_seen_author_is_bot.sql'), 'utf8').trim().split('\n')).toEqual([
       'ALTER TABLE `repo_seen_sha` ADD `author_is_bot` integer;--> statement-breakpoint',
       'ALTER TABLE `repo_seen_sha` ADD `author_is_bot_pending` integer DEFAULT false NOT NULL;--> statement-breakpoint',

@@ -238,7 +238,7 @@ function issue(id: string, connectionId: string, repositoryId: string | null, co
 }
 
 describe('migrations folder', () => {
-  it('holds only the P1, P2, P4, P5 and P8 migrations: P3 adds none, P5 adds only 0004, P8 only 0005 and 0006', () => {
+  it('holds only the P1, P2, P4, P5, P8 and account-security migrations: P3 adds none, P5 adds only 0004, P8 only 0005 and 0006, ACC only 0007', () => {
     expect(readdirSync(MIGRATIONS_FOLDER).filter((f) => f.endsWith('.sql')).sort()).toEqual([
       '0000_init.sql',
       '0001_p2_sync.sql',
@@ -247,6 +247,7 @@ describe('migrations folder', () => {
       '0004_p5_report_snapshot.sql',
       '0005_p8_hardening.sql',
       '0006_p8_seen_author_is_bot.sql',
+      '0007_acc_step_up_token.sql',
     ]);
     expect(readdirSync(join(MIGRATIONS_FOLDER, 'meta')).sort()).toEqual([
       '0000_snapshot.json',
@@ -256,6 +257,7 @@ describe('migrations folder', () => {
       '0004_snapshot.json',
       '0005_snapshot.json',
       '0006_snapshot.json',
+      '0007_snapshot.json',
       '_journal.json',
     ]);
   });

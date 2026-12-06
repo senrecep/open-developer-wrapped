@@ -235,6 +235,31 @@ export const rateLimit = sqliteTable('rate_limit', {
 /** Object to pass as `drizzleAdapter(db, { provider: 'sqlite', schema: authSchema })`. */
 export const authSchema = { user, session, account, verification, passkey, rateLimit } as const;
 
+/**
+ * ODW step-up tokens (ACC-A3, ACC-A8): single-use, short-lived proofs that the session's password was just checked,
+ * for two-request account actions (passkey enrollment). Not a Better Auth table. Only the SHA-256 hex of a token is
+ * stored; `data` is the server-side state the second request needs (the signed registration challenge cookie value).
+ * Deleting a session deletes its tokens. Rows are written and consumed through `packages/db/src/auth-records.ts`.
+ */
+export const stepUpToken = sqliteTable(
+  'step_up_token',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => session.id, { onDelete: 'cascade' }),
+    purpose: text('purpose').notNull(),
+    data: text('data').notNull(),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    index('step_up_token_session_idx').on(t.sessionId),
+    index('step_up_token_expires_idx').on(t.expiresAt),
+    check('step_up_token_purpose_check', inList(t.purpose, ['passkey-register'])),
+    check('step_up_token_hash_check', sql`length(${t.tokenHash}) = 64`),
+  ],
+);
+
 // ---------------------------------------------------------------------------------------------------------------
 // App settings and setup state
 // ---------------------------------------------------------------------------------------------------------------

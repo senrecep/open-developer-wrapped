@@ -397,7 +397,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       handle,
       account: auth.account,
       verifyReauth,
-      stepUps: new StepUpStore(deps.clock ?? Date.now),
+      stepUps: new StepUpStore(handle, deps.clock ?? Date.now),
       logger,
       // Better Auth writes session expiry with the system clock, so other sessions are counted against it too.
       now: () => new Date(),

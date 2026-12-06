@@ -50,6 +50,13 @@
       "when": 1796557520546,
       "tag": "0006_p8_seen_author_is_bot",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796570438362,
+      "tag": "0007_acc_step_up_token",
+      "breakpoints": true
     }
   ]
 }

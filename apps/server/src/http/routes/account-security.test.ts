@@ -6,7 +6,7 @@ import { AuthCallError } from '../../auth.js';
 import { ADMIN, cookieJar, createLifecycleHarness, type LifecycleHarness } from '../../test-support/lifecycle.js';
 import { SoftAuthenticator } from '../../test-support/webauthn.js';
 import { LOGIN_MAX_FAILURES, LOGIN_WINDOW_MS } from '../login-throttle.js';
-import { STEP_UP_TTL_MS } from '../step-up.js';
+import { STEP_UP_TTL_MS, stepUpTokenHash } from '../step-up.js';
 
 const harnesses: LifecycleHarness[] = [];
 afterEach(() => {
@@ -30,7 +30,7 @@ interface OptionsBody {
   expiresInSeconds: number;
 }
 
-const count = (h: LifecycleHarness, table: 'passkey' | 'session' | 'verification') =>
+const count = (h: LifecycleHarness, table: 'passkey' | 'session' | 'verification' | 'step_up_token') =>
   (h.handle.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
 
 async function secondSession(h: LifecycleHarness, password = ADMIN.password): Promise<string> {
@@ -250,10 +250,72 @@ describe('step-up token', () => {
     const o = await options(h, cookie);
     const changed = await h.post('/api/account/password', { currentPassword: ADMIN.password, newPassword: NEW_PASSWORD }, cookie);
     expect(changed.status).toBe(200);
+    expect(count(h, 'step_up_token')).toBe(0);
     const fresh = cookieJar(changed);
     const res = await h.post('/api/account/passkeys', { stepUpToken: o.stepUpToken, response: new SoftAuthenticator().register(o.options.challenge, h.origin, RP_ID) }, fresh);
     expect(res.status).toBe(403);
     await res.text();
+  });
+
+  it('does not survive "sign out other sessions", not even the caller\'s own token', async () => {
+    const { h } = setup();
+    const cookie = await h.signIn();
+    const other = await secondSession(h);
+    const mine = await options(h, cookie);
+    await options(h, other);
+    expect(count(h, 'step_up_token')).toBe(2);
+    const revoked = await h.post('/api/account/sessions/revoke-others', { password: ADMIN.password }, cookie);
+    expect(revoked.status).toBe(200);
+    await revoked.text();
+    expect(count(h, 'step_up_token')).toBe(0);
+    const res = await h.post('/api/account/passkeys', { stepUpToken: mine.stepUpToken, response: new SoftAuthenticator().register(mine.options.challenge, h.origin, RP_ID) }, cookie);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'step_up_required' });
+  });
+
+  it('is stored hashed in the database, never as the token itself', async () => {
+    const { h } = setup();
+    const cookie = await h.signIn();
+    const o = await options(h, cookie);
+    const stored = h.handle.sqlite.prepare('SELECT * FROM step_up_token').all() as Array<Record<string, unknown>>;
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.['token_hash']).toBe(stepUpTokenHash(o.stepUpToken));
+    expect(JSON.stringify(stored)).not.toContain(o.stepUpToken);
+  });
+
+  it('survives a server restart: minted before, redeemed once after, then refused', async () => {
+    const { h } = setup();
+    const cookie = await h.signIn();
+    const o = await options(h, cookie);
+    const response = new SoftAuthenticator().register(o.options.challenge, h.origin, RP_ID);
+    h.restart();
+    const res = await h.post('/api/account/passkeys', { stepUpToken: o.stepUpToken, name: 'After restart', response }, cookie);
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { passkey: { name: string } }).passkey.name).toBe('After restart');
+    expect(count(h, 'passkey')).toBe(1);
+    h.restart();
+    const replay = await h.post('/api/account/passkeys', { stepUpToken: o.stepUpToken, response: new SoftAuthenticator().register(o.options.challenge, h.origin, RP_ID) }, cookie);
+    expect(replay.status).toBe(403);
+    expect(await replay.json()).toEqual({ error: 'step_up_required' });
+    expect(count(h, 'passkey')).toBe(1);
+  });
+
+  it('after a restart, still expires after five minutes and stays bound to its session', async () => {
+    const { h, advance } = setup();
+    const owner = await h.signIn();
+    const other = await secondSession(h);
+    const expiring = await options(h, owner);
+    const bound = await options(h, owner);
+    h.restart();
+    const elsewhere = await h.post('/api/account/passkeys', { stepUpToken: bound.stepUpToken, response: new SoftAuthenticator().register(bound.options.challenge, h.origin, RP_ID) }, other);
+    expect(elsewhere.status).toBe(403);
+    await elsewhere.text();
+    advance(STEP_UP_TTL_MS);
+    const late = await h.post('/api/account/passkeys', { stepUpToken: expiring.stepUpToken, response: new SoftAuthenticator().register(expiring.options.challenge, h.origin, RP_ID) }, owner);
+    expect(late.status).toBe(403);
+    await late.text();
+    expect(count(h, 'passkey')).toBe(0);
+    expect(count(h, 'step_up_token')).toBe(0);
   });
 });
 

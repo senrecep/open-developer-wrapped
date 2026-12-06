@@ -23,7 +23,18 @@ export {
   type SetupState,
 } from './repositories.js';
 export { newId } from './ids.js';
-export { anyPasskeyEnrolled, countOtherSessions, pruneExpiredVerifications } from './auth-records.js';
+export {
+  anyPasskeyEnrolled,
+  countLiveStepUpTokens,
+  countOtherSessions,
+  deleteAllStepUpTokens,
+  insertStepUpToken,
+  pruneExpiredStepUpTokens,
+  pruneExpiredVerifications,
+  takeStepUpToken,
+  type InsertStepUpToken,
+  type StepUpTokenRow,
+} from './auth-records.js';
 export {
   NON_TERMINAL_JOB_STATES,
   TERMINAL_JOB_STATES,
