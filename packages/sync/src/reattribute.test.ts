@@ -1,5 +1,6 @@
 // §10.4 retroactive attribution: after an alias change, reattribute() promotes stored graph rows, recomputes
-// attribution and queues stats for the newly attributed commits, without a re-walk and without a provider call.
+// attribution and queues stats for the newly attributed commits, without a re-walk and without a provider call
+// (rows stored before migration 0006 are the exception: packages/sync/src/seen-bot-flag.test.ts, P8-A29).
 // Synthetic data only.
 import { ProviderFailure, type CommitDTO } from '@odw/provider-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -231,6 +232,40 @@ describe('reattribute', () => {
       .run(JSON.stringify({ states: { commitStats: { support: 'unavailable' } } }));
     confirm(h, "id = 'alias-old'");
     expect(h.engine.reattribute()).toMatchObject({ promoted: 1, statsJobsEnqueued: 0 });
+  });
+
+  it('promotes a bot commit with its bot flag and never attributes it (§10.3), like a fresh sync would', async () => {
+    // c2 is an app_user (bot) commit whose raw author email later becomes a confirmed alias of the developer.
+    const bot = by(2, [1], 'app-bot', 'ci@example.test');
+    const graph = () => ({
+      branches: [{ name: 'main', tipSha: sha(2) }],
+      commits: [commit(1, [], 'ext-k1'), { ...bot, author: { ...bot.author, isBot: true } }],
+    });
+    const aliasSql = `INSERT INTO identity_alias (id, developer_id, kind, email_norm, status, source, confirmed_at)
+       VALUES ('alias-ci', 'dev-1', 'email', 'ci@example.test', 'confirmed', 'manual', '2026-06-01T00:00:00.000Z')`;
+    h = createHarness({ repos: [repo(1)], graphs: new Map([['r1', graph()]]) });
+    h.addConnection('k1');
+    await sync(h);
+    expect(sql(h, 'SELECT author_is_bot FROM repo_seen_sha WHERE sha = ?', sha(2))).toEqual([{ author_is_bot: 1 }]);
+    h.handle.sqlite.prepare(aliasSql).run();
+    expect(h.engine.reattribute()).toMatchObject({ attributed: 1, unattributed: 0, promoted: 1 });
+    expect(sql(h, "SELECT author_is_bot, json_extract(source_json, '$.origin') AS origin FROM commit_observation WHERE sha = ?", sha(2))).toEqual([
+      { author_is_bot: 1, origin: 'promoted_from_seen' },
+    ]);
+    expect(attributed(h)).toEqual([sha(1)]);
+    // A later sync does not change the outcome.
+    await sync(h);
+    expect(attributed(h)).toEqual([sha(1)]);
+    await h.engine.stop();
+    h.close();
+
+    // The same alias confirmed before the first sync: the observation pass fetches c2 in full, also unattributed.
+    h = createHarness({ repos: [repo(1)], graphs: new Map([['r1', graph()]]) });
+    h.addConnection('k1');
+    h.handle.sqlite.prepare(aliasSql).run();
+    await sync(h);
+    expect(sql(h, 'SELECT author_is_bot FROM commit_observation WHERE sha = ?', sha(2))).toEqual([{ author_is_bot: 1 }]);
+    expect(attributed(h)).toEqual([sha(1)]);
   });
 });
 

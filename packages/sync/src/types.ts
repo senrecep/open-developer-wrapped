@@ -124,7 +124,8 @@ export interface SyncEngine {
   /**
    * Retroactive attribution after alias changes (§10.4), without a re-walk: promotes stored repo_seen_sha rows of
    * non-rejected aliases to observations, recomputes attribution store-wide and enqueues stats for attributed SHAs
-   * that lack them. Synchronous, one DB transaction, zero provider calls.
+   * that lack them. Synchronous, one DB transaction, zero provider calls. Rows stored before migration 0006 (bot flag
+   * never collected) are not promoted; their repository gets a queued `repo.commits` instead (P8-A29).
    */
   reattribute(): ReattributeResult;
 }

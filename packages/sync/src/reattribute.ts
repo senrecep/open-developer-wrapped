@@ -1,6 +1,8 @@
 // Retroactive attribution after alias changes (§10.4, §12.4 step 4): no provider call. The only re-walks are of
 // filtered repositories (§12.4 filtered mode): one that is no longer eligible leaves the mode (its next run walks
-// unfiltered), and one whose author filter changed gets a targeted repo.commits.
+// unfiltered), and one whose author filter changed gets a targeted repo.commits. A repository holding own rows stored
+// before their bot flag was collected (migration 0006) also gets a repo.commits: those rows are never promoted, and
+// its observation pass fetches them in full instead (§10.3).
 import { recomputeAttributionAll } from './handlers/attribution.js';
 import { eligibleFilter, exitFilteredMode, updateFilterHash } from './handlers/commits-filtered.js';
 import { detailBatches, shasMissingDetail } from './handlers/detail.js';
@@ -23,25 +25,46 @@ export interface AdapterMethods {
 /** The known optional methods of a connection's adapter; `undefined` when no adapter of it was built yet. */
 export type AdapterMethodsLookup = (connectionId: string) => AdapterMethods | undefined;
 
+/** Own (non-rejected alias) rows `s` of connection `c` without an observation in their repository. */
+const OWN_UNOBSERVED = `
+     NOT EXISTS (SELECT 1 FROM commit_observation o WHERE o.repository_id = s.repository_id AND o.sha = s.sha)
+     AND EXISTS (SELECT 1 FROM identity_alias a WHERE a.developer_id = c.developer_id AND a.status <> 'rejected' AND (
+           (a.kind = 'provider_account' AND a.provider = c.provider AND a.instance_base_url = c.instance_base_url
+              AND a.external_user_id = s.author_user_id)
+        OR (a.kind = 'email' AND s.author_email_norm IS NOT NULL AND a.email_norm = s.author_email_norm)))`;
+
 /**
  * Reachable stored rows of the developer's connections authored by a non-rejected alias that have no observation
  * in their repository yet. A row with no date at all (author, committer or provider) cannot satisfy provider_date and
- * stays unpromoted.
+ * stays unpromoted, and so does a row whose bot flag was never collected (`author_is_bot_pending`).
  */
 const PROMOTABLE = `
   SELECT r.connection_id, s.repository_id, s.sha, s.parents_json, s.author_user_id, s.author_email_norm,
-         s.author_date, s.committer_date, s.provider_date, s.provider_date_kind
+         s.author_date, s.committer_date, s.provider_date, s.provider_date_kind, s.author_is_bot
     FROM repo_seen_sha s
     JOIN repository r ON r.id = s.repository_id
     JOIN provider_connection c ON c.id = r.connection_id
    WHERE c.developer_id = ? AND s.reachable = 1
      AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
-     AND NOT EXISTS (SELECT 1 FROM commit_observation o WHERE o.repository_id = s.repository_id AND o.sha = s.sha)
-     AND EXISTS (SELECT 1 FROM identity_alias a WHERE a.developer_id = c.developer_id AND a.status <> 'rejected' AND (
-           (a.kind = 'provider_account' AND a.provider = c.provider AND a.instance_base_url = c.instance_base_url
-              AND a.external_user_id = s.author_user_id)
-        OR (a.kind = 'email' AND s.author_email_norm IS NOT NULL AND a.email_norm = s.author_email_norm)))
+     AND s.author_is_bot_pending = 0
+     AND ${OWN_UNOBSERVED}
    ORDER BY s.repository_id, s.sha`;
+
+/**
+ * Repositories a run would walk (enabled connection, accessible, not excluded) that hold reachable own rows without an
+ * observation whose bot flag was never collected: each gets a repo.commits, whose observation pass fetches them. A
+ * filtered repository's run has no observation pass and only lists the account's commits since rangeStart - 30 d, so
+ * rows outside that window are not fetched; that run records them as observation_unavailable instead.
+ */
+const PENDING_BOT_FLAG = `
+  SELECT DISTINCT r.connection_id, r.id AS repository_id
+    FROM repo_seen_sha s
+    JOIN repository r ON r.id = s.repository_id
+    JOIN provider_connection c ON c.id = r.connection_id
+   WHERE c.developer_id = ? AND s.reachable = 1 AND s.author_is_bot_pending = 1
+     AND c.status <> 'disabled' AND r.access_state = 'accessible' AND r.excluded_by_user = 0
+     AND ${OWN_UNOBSERVED}
+   ORDER BY r.id`;
 
 /**
  * Filtered repositories of the developer's connections: an ineligible one leaves filtered mode; an eligible one whose
@@ -86,7 +109,8 @@ function revisitFilteredRepositories(store: Store, developerId: string, now: str
 }
 
 /**
- * One transaction: (i) promote, (ii) recompute attribution store-wide, (iii) enqueue `commit.stats` batches (run_id
+ * One transaction: (i) promote (and enqueue `repo.commits` for repositories with own rows that cannot be promoted
+ * because their bot flag was never collected), (ii) recompute attribution store-wide, (iii) enqueue `commit.stats` batches (run_id
  * NULL) for attributed SHAs whose stats are missing, when the stats gate is enabled, and (iv) enqueue `commit.detail`
  * batches for promoted observations lacking their detail, when the connection's adapter is known to implement
  * `getCommitDetails` (otherwise the next `repo.commits` of the repository enqueues them). Before that, filtered
@@ -106,6 +130,9 @@ export function reattribute(
       for (const row of store.all<PromotableSeenRow>(PROMOTABLE, dev.id)) {
         promoteSeenRow(store, row, nowMs, now);
         result.promoted++;
+      }
+      for (const r of store.all<{ connection_id: string; repository_id: string }>(PENDING_BOT_FLAG, dev.id)) {
+        enqueue(r.connection_id, { type: 'repo.commits', payload: { repositoryId: r.repository_id } });
       }
       const delta = recomputeAttributionAll(store, dev.id, now);
       result.attributed += delta.attributed;

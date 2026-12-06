@@ -270,6 +270,8 @@ export interface PromotableSeenRow {
   committer_date: string | null;
   provider_date: string | null;
   provider_date_kind: string | null;
+  /** The graph walk's bot flag for the author (1, 0, or NULL = unknown); copied to the observation. */
+  author_is_bot: number | null;
 }
 
 /** A stored provider date kind; anything unrecognised is 'unknown', never upgraded to a committer date. */
@@ -278,9 +280,9 @@ function storedDateKind(kind: string | null): DateKind {
 }
 
 /**
- * Writes the observation of a stored graph row (§10.4, §12.4 step 4): identity and dates from the row, every other
- * facet `not_collected`, `source.origin = 'promoted_from_seen'`. The row must carry at least one date. The message,
- * verification and raw author date come later from `commit.detail` (or a stats batch).
+ * Writes the observation of a stored graph row (§10.4, §12.4 step 4): identity, bot flag and dates from the row, every
+ * other facet `not_collected`, `source.origin = 'promoted_from_seen'`. The row must carry at least one date. The
+ * message, verification and raw author date come later from `commit.detail` (or a stats batch).
  */
 export function promoteSeenRow(store: Store, row: PromotableSeenRow, nowMs: number, now: string): void {
   const date = (value: string | null) =>
@@ -300,7 +302,9 @@ export function promoteSeenRow(store: Store, row: PromotableSeenRow, nowMs: numb
     authorUserId: row.author_user_id,
     authorLogin: null,
     authorDisplayName: null,
-    authorIsBot: null,
+    // The bot flag the graph walk saw, so a promoted bot commit is excluded from attribution exactly like one the
+    // observation pass fetched in full (§10.3), whatever the walk cost cap left unfetched.
+    authorIsBot: row.author_is_bot,
     committerUserId: null,
     committerEmailNorm: null,
     authorDate: date(row.author_date),

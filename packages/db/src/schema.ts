@@ -742,6 +742,18 @@ export const repoSeenSha = sqliteTable(
      * page upserts never overwrite parsed data with NULL.
      */
     coAuthorsJson: text('co_authors_json'),
+    /**
+     * The provider's bot flag for the primary author (`CommitDTO.author.isBot`): true, false, or NULL when the provider
+     * gave no information. Promotion copies it to the observation (§10.3: a bot commit is never attributed, whether
+     * its observation was fetched in full or promoted from this row); page upserts never overwrite it with NULL.
+     */
+    authorIsBot: integer('author_is_bot', { mode: 'boolean' }),
+    /**
+     * True for a row stored before migration 0006, when the bot flag was not collected: its NULL flag means "never
+     * read", not "the provider gave none". Such a row is never promoted (§10.3: a bot commit is never attributed); the
+     * observation pass of a later `repo.commits` fetches the commit in full instead. A page listing the row clears it.
+     */
+    authorIsBotPending: integer('author_is_bot_pending', { mode: 'boolean' }).default(false).notNull(),
   },
   (t) => [
     primaryKey({ columns: [t.repositoryId, t.sha] }),

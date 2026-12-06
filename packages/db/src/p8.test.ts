@@ -1,4 +1,6 @@
-// P8: migration 0005 (repo_seen_sha.co_authors_json) and the column contract the sync page upsert relies on.
+// P8: migrations 0005 (repo_seen_sha.co_authors_json) and 0006 (repo_seen_sha.author_is_bot and
+// author_is_bot_pending), and the column contracts the sync page upsert relies on. The upsert itself (storePage) is
+// tested in packages/sync/src/seen-bot-flag.test.ts.
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,13 +72,16 @@ const coAuthors = (h: DatabaseHandle, sha: string): unknown =>
   (h.sqlite.prepare(`select co_authors_json as c from repo_seen_sha where repository_id = 'repo1' and sha = ?`).get(sha) as { c: unknown }).c;
 
 describe('migration 0005_p8_hardening', () => {
-  it('is the last journal entry and sorts after 0004', () => {
+  it('sorts after 0004 and before 0006', () => {
     const entries = journal().entries;
-    const last = entries[entries.length - 1];
-    const prev = entries[entries.length - 2];
-    expect(last?.tag).toBe('0005_p8_hardening');
+    const at = entries.findIndex((e) => e.tag === '0005_p8_hardening');
+    const self = entries[at];
+    const prev = entries[at - 1];
+    const next = entries[at + 1];
     expect(prev?.tag).toBe('0004_p5_report_snapshot');
-    expect(last!.when).toBeGreaterThan(prev!.when);
+    expect(next?.tag).toBe('0006_p8_seen_author_is_bot');
+    expect(self!.when).toBeGreaterThan(prev!.when);
+    expect(next!.when).toBeGreaterThan(self!.when);
     expect(readFileSync(join(MIGRATIONS_FOLDER, '0005_p8_hardening.sql'), 'utf8').trim()).toBe(
       'ALTER TABLE `repo_seen_sha` ADD `co_authors_json` text;',
     );
@@ -126,6 +131,82 @@ describe('migration 0005_p8_hardening', () => {
       // The Drizzle column maps the same field.
       h.db.insert(repoSeenSha).values({ repositoryId: 'repo1', sha: SHA_B, parentsJson: '[]', coAuthorsJson: '[]' }).run();
       expect(h.db.select({ c: repoSeenSha.coAuthorsJson }).from(repoSeenSha).all().map((r) => r.c).sort()).toEqual(['[]', '[]']);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+const botColumns = (h: DatabaseHandle, sha: string): unknown =>
+  h.sqlite
+    .prepare(`select author_is_bot, author_is_bot_pending from repo_seen_sha where repository_id = 'repo1' and sha = ?`)
+    .get(sha);
+
+describe('migration 0006_p8_seen_author_is_bot', () => {
+  it('is the last journal entry, sorts after 0005, adds the nullable flag and marks every existing row pending', () => {
+    const entries = journal().entries;
+    const last = entries[entries.length - 1];
+    const prev = entries[entries.length - 2];
+    expect(last?.tag).toBe('0006_p8_seen_author_is_bot');
+    expect(prev?.tag).toBe('0005_p8_hardening');
+    expect(last!.when).toBeGreaterThan(prev!.when);
+    expect(readFileSync(join(MIGRATIONS_FOLDER, '0006_p8_seen_author_is_bot.sql'), 'utf8').trim().split('\n')).toEqual([
+      'ALTER TABLE `repo_seen_sha` ADD `author_is_bot` integer;--> statement-breakpoint',
+      'ALTER TABLE `repo_seen_sha` ADD `author_is_bot_pending` integer DEFAULT false NOT NULL;--> statement-breakpoint',
+      'UPDATE `repo_seen_sha` SET `author_is_bot_pending` = true;',
+    ]);
+  });
+
+  it('upgrades a 0005 database holding seen rows in place: author_is_bot NULL and marked never collected', () => {
+    const old = openDatabase(join(dir, 'p8-0005.db'));
+    try {
+      runMigrations(old.db, foldersUpTo('0005_p8_hardening'));
+      const before = (old.sqlite.prepare(`select name from pragma_table_info('repo_seen_sha')`).all() as { name: string }[]).map((c) => c.name);
+      expect(before).not.toContain('author_is_bot');
+      seedRepository(old);
+      old.sqlite.prepare(`insert into repo_seen_sha (repository_id, sha, parents_json) values ('repo1', ?, '[]')`).run(SHA_A);
+      runMigrations(old.db);
+      expect((old.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number }).n).toBe(journal().entries.length);
+      const cols = old.sqlite
+        .prepare(`select name, type, "notnull", dflt_value from pragma_table_info('repo_seen_sha') where name like 'author_is_bot%' order by name`)
+        .all();
+      expect(cols).toEqual([
+        { name: 'author_is_bot', type: 'INTEGER', notnull: 0, dflt_value: null },
+        { name: 'author_is_bot_pending', type: 'INTEGER', notnull: 1, dflt_value: 'false' },
+      ]);
+      // A row the pre-0006 build stored: its NULL flag means "never read", so sync never promotes it (§10.3).
+      expect(botColumns(old, SHA_A)).toEqual({ author_is_bot: null, author_is_bot_pending: 1 });
+      // A row stored after the upgrade is not pending.
+      old.sqlite.prepare(`insert into repo_seen_sha (repository_id, sha, parents_json) values ('repo1', ?, '[]')`).run(SHA_B);
+      expect(botColumns(old, SHA_B)).toEqual({ author_is_bot: null, author_is_bot_pending: 0 });
+      expect(old.sqlite.pragma('foreign_key_check')).toEqual([]);
+      expect(old.sqlite.pragma('integrity_check', { simple: true })).toBe('ok');
+      // Idempotent.
+      runMigrations(old.db);
+      expect((old.sqlite.prepare('select count(*) as n from __drizzle_migrations').get() as { n: number }).n).toBe(journal().entries.length);
+    } finally {
+      old.close();
+    }
+  });
+
+  it('maps both columns through Drizzle: the flag as a nullable boolean, pending as a boolean defaulting to false', () => {
+    const h = openDatabase(join(dir, 'odw.db'));
+    try {
+      runMigrations(h.db);
+      seedRepository(h);
+      h.db.insert(repoSeenSha).values({ repositoryId: 'repo1', sha: SHA_A, parentsJson: '[]' }).run();
+      h.db.insert(repoSeenSha).values({ repositoryId: 'repo1', sha: SHA_B, parentsJson: '[]', authorIsBot: true, authorIsBotPending: true }).run();
+      expect(botColumns(h, SHA_A)).toEqual({ author_is_bot: null, author_is_bot_pending: 0 });
+      expect(botColumns(h, SHA_B)).toEqual({ author_is_bot: 1, author_is_bot_pending: 1 });
+      const rows = h.db
+        .select({ sha: repoSeenSha.sha, b: repoSeenSha.authorIsBot, p: repoSeenSha.authorIsBotPending })
+        .from(repoSeenSha)
+        .orderBy(repoSeenSha.sha)
+        .all();
+      expect(rows).toEqual([
+        { sha: SHA_A, b: null, p: false },
+        { sha: SHA_B, b: true, p: true },
+      ]);
     } finally {
       h.close();
     }

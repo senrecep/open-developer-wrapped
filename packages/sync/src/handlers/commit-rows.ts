@@ -47,19 +47,27 @@ export function coAuthorsJson(c: CommitDTO): string | null {
   return JSON.stringify(out);
 }
 
+/** The author's bot flag as stored (1, 0, or NULL when the provider gave no information). */
+function authorIsBot(c: CommitDTO): number | null {
+  return c.author.isBot === undefined ? null : c.author.isBot ? 1 : 0;
+}
+
 /**
  * Commits stored as rows; the per-page transaction never touches closed/old_run/is_boundary. A page without co-author
- * information never erases co-authors an earlier page parsed.
+ * information never erases co-authors (or the author's bot flag) an earlier page parsed. A listed row's bot flag is
+ * collected, so the page clears `author_is_bot_pending` (set on rows stored before migration 0006).
  */
 export function storePage(ctx: Pick<HandlerContext, 'store' | 'runId'>, repoId: string, page: readonly CommitDTO[]): void {
   for (const c of page) {
     ctx.store.run(
       `INSERT INTO repo_seen_sha (repository_id, sha, parents_json, author_user_id, author_email_norm, author_date, committer_date,
-                                  provider_date, provider_date_kind, seen_run_id, co_authors_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  provider_date, provider_date_kind, seen_run_id, co_authors_json, author_is_bot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (repository_id, sha) DO UPDATE SET
          seen_run_id = excluded.seen_run_id,
-         co_authors_json = COALESCE(excluded.co_authors_json, repo_seen_sha.co_authors_json)`,
+         co_authors_json = COALESCE(excluded.co_authors_json, repo_seen_sha.co_authors_json),
+         author_is_bot = COALESCE(excluded.author_is_bot, repo_seen_sha.author_is_bot),
+         author_is_bot_pending = 0`,
       repoId,
       c.sha,
       JSON.stringify(c.parentShas),
@@ -71,6 +79,7 @@ export function storePage(ctx: Pick<HandlerContext, 'store' | 'runId'>, repoId: 
       c.providerDateKind,
       ctx.runId,
       coAuthorsJson(c),
+      authorIsBot(c),
     );
   }
 }
@@ -109,7 +118,7 @@ export function insertObservation(ctx: HandlerContext, repoId: string, c: Commit
     authorUserId: c.author.externalUserId ?? null,
     authorLogin: c.author.username ?? null,
     authorDisplayName: c.author.displayName ?? null,
-    authorIsBot: c.author.isBot === undefined ? null : c.author.isBot ? 1 : 0,
+    authorIsBot: authorIsBot(c),
     committerUserId: c.committer?.externalUserId ?? null,
     committerEmailNorm: c.committer?.email === undefined ? null : normalizeEmail(c.committer.email) || null,
     authorDate: facet(c.authorDate),

@@ -581,16 +581,20 @@ function recomputeReachability(
   });
 }
 
-/** SHAs of reachable rows authored by a non-rejected alias of the developer that have no observation yet. */
-function wantedShas(ctx: HandlerContext, repoId: string): Set<string> {
+/**
+ * SHAs of reachable rows authored by a non-rejected alias of the developer that have no observation yet; with
+ * `pendingOnly`, only those whose bot flag was never collected (`author_is_bot_pending`, stored before migration 0006).
+ */
+function wantedShas(ctx: HandlerContext, repoId: string, pendingOnly = false): Set<string> {
   const rows = ctx.store.all<{ sha: string }>(
     `SELECT s.sha FROM repo_seen_sha s
-     WHERE s.repository_id = ? AND s.reachable = 1
+     WHERE s.repository_id = ? AND s.reachable = 1 AND (? = 0 OR s.author_is_bot_pending = 1)
        AND NOT EXISTS (SELECT 1 FROM commit_observation o WHERE o.connection_id = ? AND o.repository_id = s.repository_id AND o.sha = s.sha)
        AND EXISTS (SELECT 1 FROM identity_alias a WHERE a.developer_id = ? AND a.status <> 'rejected' AND (
              (a.kind = 'provider_account' AND a.provider = ? AND a.instance_base_url = ? AND a.external_user_id = s.author_user_id)
           OR (a.kind = 'email' AND a.email_norm = s.author_email_norm)))`,
     repoId,
+    pendingOnly ? 1 : 0,
     ctx.conn.id,
     ctx.conn.developerId,
     ctx.conn.provider,
@@ -601,17 +605,21 @@ function wantedShas(ctx: HandlerContext, repoId: string): Set<string> {
 
 /**
  * Promotes the stored graph rows of `shas` (own commits without an observation) in one transaction and returns the
- * promoted SHAs. Rows without any date are skipped (`promoteSeenRow` needs a provider date).
+ * promoted SHAs. Rows without any date are skipped (`promoteSeenRow` needs a provider date), and so are rows stored
+ * before their bot flag was collected (`author_is_bot_pending`, §10.3): those stay observation_unavailable until the
+ * observation pass reaches them. A filtered run has no observation pass: such rows outside its walk window stay
+ * observation_unavailable.
  */
 function promoteWanted(ctx: HandlerContext, repoId: string, shas: ReadonlySet<string>): string[] {
   const { store } = ctx;
   return store.tx(() => {
     const rows = store.all<PromotableSeenRow>(
       `SELECT ? AS connection_id, s.repository_id, s.sha, s.parents_json, s.author_user_id, s.author_email_norm,
-              s.author_date, s.committer_date, s.provider_date, s.provider_date_kind
+              s.author_date, s.committer_date, s.provider_date, s.provider_date_kind, s.author_is_bot
          FROM repo_seen_sha s
         WHERE s.repository_id = ? AND s.sha IN (SELECT value FROM json_each(?))
           AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
+          AND s.author_is_bot_pending = 0
         ORDER BY s.sha`,
       ctx.conn.id,
       repoId,
@@ -854,7 +862,11 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
     if (starved && wanted.size > 0) {
       for (const sha of promoteWanted(ctx, repo.id, wanted)) wanted.delete(sha);
     }
-    if (wanted.size > 0) {
+    // A filtered walk lists only the account's commits since rangeStart - 30 d and never collects the bot flag of rows
+    // stored before migration 0006 outside that window. Those rows are never promoted (§10.3) nor observed, so they are
+    // reported here and coverage reads the repository as incomplete instead of silently under-counting.
+    const unavailable = filtered ? wantedShas(ctx, repo.id, true).size : wanted.size;
+    if (unavailable > 0) {
       result = 'partial';
       recordIssue(
         store,
@@ -864,7 +876,7 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
           runId: ctx.runId,
           stream: 'observations',
           code: 'observation_unavailable',
-          detail: { count: wanted.size },
+          detail: { count: unavailable },
         },
         ctx.now(),
       );
