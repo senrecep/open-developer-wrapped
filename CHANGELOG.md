@@ -13,7 +13,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 The first stable release, covering phases P1 to P8. Supported providers are GitHub (github.com and GitHub Enterprise
 Server 3.9 or later), Bitbucket Cloud and GitLab (GitLab.com and self-managed GitLab 16.0 or later). Decisions:
-P1 to P6 and the P7 (P7-A1 to P7-A27) and P8 hardening amendments in the architecture report.
+P1 to P6, the P7 (P7-A1 to P7-A27) and P8 hardening amendments, and the 1.0 account settings amendments (ACC-A1 to
+ACC-A7) in the architecture report.
 
 ### Upgrade note
 
@@ -21,11 +22,29 @@ Wrapped snapshots created before 1.0 whose period had a tie for the busiest mont
 figures were unavailable, report as changed (`data_changed`) once after the upgrade, because the summary text for
 those cases was corrected (P6-A25). Create a fresh Wrapped for the period; the old snapshot can be deleted.
 
+Migration `0006_p8_seen_author_is_bot.sql` marks every stored graph row as pending (`author_is_bot_pending`): the
+build that stored it did not keep the provider's bot flag, and later incremental walks do not list those rows again.
+A pending row is never promoted. Once an alias change makes one of them your own commit, the observation pass of the
+next `repo.commits` (queued by retroactive attribution) fetches it in full with its bot flag; in a filtered-mode
+repository only commits inside the filtered walk's window are fetched (see Known limitations). Among the rows it
+reaches, a bot commit is never attributed and a human one is attributed, the same as on a fresh install. Observations
+that an earlier build already promoted keep their NULL flag.
+
 ### Known limitations
 
-- Passkeys cannot be enrolled, the password cannot be changed, and sessions cannot be listed or revoked one by one:
-  `/api/auth/*` exposes only sign-in, session read and sign-out. Setting a new `SESSION_SECRET` and restarting ends
-  every session ([docs/security.md](docs/security.md), "Known limitations in 1.0").
+- Sessions cannot be listed or ended one by one. "Sign out other sessions" (and a password change) ends every
+  session but the current one; setting a new `SESSION_SECRET` and restarting ends every session, the current one
+  included. A passkey enrollment confirmation is kept in memory, so a restart between the password step and the
+  browser ceremony asks for the password again ([docs/security.md](docs/security.md#known-limitations)).
+- On a database upgraded from a pre-1.0 build, an own commit stored before the upgrade (a pending graph row, see the
+  Upgrade note) is counted only once an observation pass lists it in full. In a repository under the per-run page
+  cap (`ODW_COMMIT_WALK_MAX_PAGES`), the pass lists from the branch tips with the pages a run has left, so an old
+  commit beyond them stays `observation_unavailable` (the repository reads as incomplete) instead of being promoted.
+  In a filtered-mode repository there is no observation pass: the filtered walk lists only your commits since 30 days
+  before the start of the synced range, so a pending own commit older than that stays `observation_unavailable` and
+  the repository reads as incomplete.
+  Observations an earlier build promoted from graph rows keep a NULL bot flag, so a bot commit among them stays
+  attributed if its email is a confirmed alias.
 
 ### Added
 
@@ -142,6 +161,14 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
   totals", lists filtered-mode repositories in a coverage notice, and names a commit walk stopped by the cost cap as a
   coverage reason.
 
+#### 1.0: account security
+
+- Settings → Security (`/settings/security`): change the password (12 to 128 characters), sign out every other
+  session, and add, list and remove passkeys. Each change asks for the current password in the same request.
+  Passkey sign-in on the login page now has an enrollment path, and the "Sign in with a passkey" button appears only
+  once a passkey is enrolled (`GET /api/setup/status` returns `passkeyAvailable`).
+- The daily maintenance job prunes expired WebAuthn challenge rows from the `verification` table.
+
 ### Changed
 
 - P1: Docker Compose publishes the port on `127.0.0.1` only; remote access goes through a reverse proxy.
@@ -171,6 +198,13 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
 
 ### Fixed
 
+- Bot commits whose author email matches a confirmed email alias are no longer attributed when the walk cost cap
+  leaves them to be promoted from stored graph rows (or when retroactive attribution promotes them):
+  `repo_seen_sha` now keeps the provider's bot flag (`author_is_bot`, migration `0006_p8_seen_author_is_bot.sql`)
+  and promotion copies it, so attribution is the same whether a run is capped or not (§10.3, P8-A28, P8-A29).
+  Rows stored before the upgrade carry no flag; they are marked pending and never promoted. Retroactive attribution
+  queues a `repo.commits` for their repository instead, whose observation pass fetches them in full (see the
+  Upgrade note).
 - A Bitbucket commit walk stopped by the per-run page cap resumes its saved position even when the branch got new
   commits between runs, instead of starting over from the new tip.
 - A commit-detail job parked in `blocked_auth` after its run was re-attributed is queued again by the next sync of
@@ -229,10 +263,15 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
   answers 404 `not_found`. This closes a path on which a stolen session could enroll its own passkey through
   `/passkey/generate-register-options` and `/passkey/verify-registration` and keep signing in after every session
   was revoked. Passkey registration and management, `list-sessions`, `update-user` and `revoke-sessions` have no HTTP
-  route; passkey sign-in works only for passkeys enrolled by a future password-confirmed flow.
+  route over `/api/auth`.
 - Better Auth's `/api/auth/change-password`, `/api/auth/verify-password` and `/api/auth/delete-user` are disabled
   (404). They check the password with only a session cookie and outside the login lockout, so a stolen session could
-  guess the password. The web app has no change-password screen ([docs/security.md](docs/security.md)).
+  guess the password ([docs/security.md](docs/security.md)).
+- Account changes go through `/api/account/*` routes that check the password through the sign-in throttle (shared
+  counters, lockout and 429) before calling Better Auth server-side. Passkey enrollment uses a single-use step-up
+  token (five minutes, bound to the session) and keeps the registration challenge on the server, so a stolen session
+  cannot enroll a passkey without the password, and a challenge minted for sign-in cannot register one. Session age
+  alone authorizes nothing (`freshAge` 0).
 - A connection whose stored instance differs from the configured `ODW_<ID>_BASE_URL` is set to needs
   re-authentication: its refresh token, the client secret and a revoke request are never sent to the new instance.
   Disconnecting such a connection sends no revoke request and builds no auth strategy for it; the admin is told to

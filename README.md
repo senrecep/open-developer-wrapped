@@ -10,7 +10,7 @@ provider cannot supply a number, the app says so instead of estimating it.
 
 ## Status
 
-**v1.0.0 covers P1-P8: GitHub (github.com and GitHub Enterprise Server 3.9+), Bitbucket Cloud and GitLab (GitLab.com and self-managed 16.0+), the dashboard, Wrapped, share/export, self-hosting, co-authored commits, the commit walk cost cap and large-repository filtered mode. Release candidate: pending the maintainer tag.**
+**v1.0.0 covers P1-P8: GitHub (github.com and GitHub Enterprise Server 3.9+), Bitbucket Cloud and GitLab (GitLab.com and self-managed 16.0+), the dashboard, Wrapped, share/export, self-hosting, co-authored commits, the commit walk cost cap, large-repository filtered mode, and password-confirmed account security (passkeys, password change, sign out other sessions). Release candidate: pending the maintainer tag.**
 
 Changes per release are in [CHANGELOG.md](CHANGELOG.md). The approved design and every phase's amendments are in
 [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md).

@@ -61,6 +61,10 @@ printf '%s\n' "$PASSWORD" | docker compose -f docker/compose.yaml exec -T odw \
 
 Then open `http://localhost:3000`, sign in, and finish the setup wizard.
 
+Later, **Security** in the top navigation (`/settings/security`) changes the password, signs out every other
+session, and adds or removes passkeys; each change asks for the current password. Passkeys are bound to the host
+name of `ODW_PUBLIC_URL`, so add them at that address. The sign-in page offers passkey sign-in once one is enrolled.
+
 **Fallback: the setup token.** Before any admin exists, the wizard asks for a one-time setup token. It is written to
 `/data/setup-token` (mode 0600), works once, expires after 30 minutes and is never logged:
 

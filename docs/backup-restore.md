@@ -44,8 +44,9 @@ The daily maintenance job (`ODW_MAINTENANCE_CRON`, default `30 3 * * *` in the s
   date's file;
 - keeps the newest `ODW_BACKUP_RETENTION_DAYS` dates (default 7) and deletes older `odw-*.db` files in that
   directory. Other files there are never touched;
-- prunes finished sync history older than 14 days and logs `db.size_warning` when the database is larger than
-  `ODW_DB_SIZE_WARN_MB` (default 2048 MB).
+- prunes finished sync history older than 14 days;
+- deletes expired WebAuthn challenge rows (`verification` table), logging `maintenance.verifications_pruned` when it deletes any;
+- logs `db.size_warning` when the database is larger than `ODW_DB_SIZE_WARN_MB` (default 2048 MB).
 
 All four variables are described in [env-reference.md](env-reference.md), "Backups and maintenance".
 

@@ -22,7 +22,7 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_SYNC_CRON` | `0 3 * * *` | Schedule of the daily sync, in cron syntax and the server's timezone (default 03:00). Each run requests a scheduled sync for every active connection; "Sync now" works at any time. |
 | `ODW_BACKUP_DIR` | unset (scheduled backups off); `/backups` with the `docker/compose.backup.yaml` overlay | Directory for the daily `VACUUM INTO` backups `odw-YYYY-MM-DD.db`. Unset means no scheduled backups; `odw backup now` still works with `--dir`. See "Backups and maintenance" below. |
 | `ODW_BACKUP_RETENTION_DAYS` | `7` | Number of most recent backup dates to keep in `ODW_BACKUP_DIR` (integer, `1` to `365`). Older `odw-*.db` files there are deleted after each scheduled backup. |
-| `ODW_MAINTENANCE_CRON` | `30 3 * * *` | Schedule of the daily maintenance job, in cron syntax and the server's timezone (default 03:30). It writes the backup when `ODW_BACKUP_DIR` is set, prunes finished sync history older than 14 days and checks the database size. |
+| `ODW_MAINTENANCE_CRON` | `30 3 * * *` | Schedule of the daily maintenance job, in cron syntax and the server's timezone (default 03:30). It writes the backup when `ODW_BACKUP_DIR` is set, prunes finished sync history older than 14 days, deletes expired WebAuthn challenge rows (`verification` table) and checks the database size. |
 | `ODW_DB_SIZE_WARN_MB` | `2048` | Database size in MB above which the maintenance job logs a `db.size_warning` event. `0` disables the check. |
 | `ODW_FILTERED_MODE_THRESHOLD` | `20000` | Commits per year (integer, `1000` to `10000000`) above which an eligible GitHub repository is walked in **filtered mode**: only commits authored by the connected account are listed, and the repository is re-walked weekly instead of on every sync. Lower it to keep very busy repositories cheap, raise it to keep full coverage longer. See [api-limitations.md](api-limitations.md), "Filtered mode". A value outside the range stops startup with a `ConfigError` naming the variable. |
 | `ODW_COMMIT_WALK_MAX_PAGES` | unset (the provider's own cap: 300 pages for Bitbucket Cloud) | Overrides the commit-walk cost cap of providers that declare one (today Bitbucket Cloud, whose commit list has no date filter): the most commit-list pages one sync run requests per repository, counted across its branch walks (integer, `1` to `100000`). A repository that hits the cap gets a `heuristic_stop` sync issue, keeps partial coverage and resumes from its checkpoint on the next run. GitHub and GitLab walks have no page cap. See [api-limitations.md](api-limitations.md), "Commit walk cost cap". A value outside the range stops startup with a `ConfigError` naming the variable. |
@@ -121,6 +121,10 @@ Sign-in (`/api/auth/sign-in/email` and the passkey `/api/auth/passkey/verify-aut
 address: after **5 failed credential checks within 15 minutes** the address gets `429 {"error":"too_many_attempts"}`
 with a `Retry-After` header until the oldest of those failures is 15 minutes old. There is no escalation. A successful
 sign-in clears the count. Only real credential failures count (a wrong password or an unknown or failed passkey).
+Every password check behind a signed-in session uses the same counter and lockout: "Export my data", "Delete
+everything", and on `/settings/security` changing the password, signing out other sessions, and adding or removing
+a passkey. A wrong password there answers `401 {"error":"reauth_failed"}` and counts as a failure; once the address is
+locked out, those routes answer the same `429` with `Retry-After` as sign-in.
 Malformed requests (400), non-JSON requests (415) and other errors do not count toward the lockout. Note that
 clients sharing one address share one lockout: with the default (empty `ODW_TRUSTED_PROXIES`) behind a proxy, five
 wrong passwords from anyone lock out everyone, the admin included, for 15 minutes. The state is in memory, normally
