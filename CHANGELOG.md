@@ -14,7 +14,7 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 The first stable release, covering phases P1 to P8. Supported providers are GitHub (github.com and GitHub Enterprise
 Server 3.9 or later), Bitbucket Cloud and GitLab (GitLab.com and self-managed GitLab 16.0 or later). Decisions:
 P1 to P6, the P7 (P7-A1 to P7-A27) and P8 hardening amendments, and the 1.0 account settings amendments (ACC-A1 to
-ACC-A7) in the architecture report.
+ACC-A8) in the architecture report.
 
 ### Upgrade note
 
@@ -34,8 +34,7 @@ that an earlier build already promoted keep their NULL flag.
 
 - Sessions cannot be listed or ended one by one. "Sign out other sessions" (and a password change) ends every
   session but the current one; setting a new `SESSION_SECRET` and restarting ends every session, the current one
-  included. A passkey enrollment confirmation is kept in memory, so a restart between the password step and the
-  browser ceremony asks for the password again ([docs/security.md](docs/security.md#known-limitations)).
+  included ([docs/security.md](docs/security.md#known-limitations)).
 - On a database upgraded from a pre-1.0 build, an own commit stored before the upgrade (a pending graph row, see the
   Upgrade note) is counted only once an observation pass lists it in full. In a repository under the per-run page
   cap (`ODW_COMMIT_WALK_MAX_PAGES`), the pass lists from the branch tips with the pages a run has left, so an old
@@ -272,6 +271,10 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
   token (five minutes, bound to the session) and keeps the registration challenge on the server, so a stolen session
   cannot enroll a passkey without the password, and a challenge minted for sign-in cannot register one. Session age
   alone authorizes nothing (`freshAge` 0).
+- Step-up tokens are stored in the database (migration `0007_acc_step_up_token.sql`, table `step_up_token`) as
+  SHA-256 hashes only, so a pending passkey enrollment survives a server restart. A token is still single-use, valid
+  five minutes and bound to its session; deleting the session deletes it, and the daily maintenance job deletes
+  expired ones (ACC-A8).
 - A connection whose stored instance differs from the configured `ODW_<ID>_BASE_URL` is set to needs
   re-authentication: its refresh token, the client secret and a revoke request are never sent to the new instance.
   Disconnecting such a connection sends no revoke request and builds no auth strategy for it; the admin is told to

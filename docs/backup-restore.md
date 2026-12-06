@@ -46,6 +46,8 @@ The daily maintenance job (`ODW_MAINTENANCE_CRON`, default `30 3 * * *` in the s
   directory. Other files there are never touched;
 - prunes finished sync history older than 14 days;
 - deletes expired WebAuthn challenge rows (`verification` table), logging `maintenance.verifications_pruned` when it deletes any;
+- deletes expired passkey-enrollment step-up tokens (`step_up_token` table), logging
+  `maintenance.step_up_tokens_pruned` when it deletes any;
 - logs `db.size_warning` when the database is larger than `ODW_DB_SIZE_WARN_MB` (default 2048 MB).
 
 All four variables are described in [env-reference.md](env-reference.md), "Backups and maintenance".

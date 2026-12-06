@@ -83,7 +83,7 @@ scripts. A violation fails CI.
 - `read-model/`: turns database rows into `AnalyticsInput` and builds dashboard, monthly report, Wrapped and share
   views. It reads only the database.
 - `jobs/`: the sync scheduler (`ODW_SYNC_CRON`) and the daily maintenance job (`ODW_MAINTENANCE_CRON`: backup,
-  sync-history pruning, expired WebAuthn challenge pruning, size warning).
+  sync-history pruning, expired WebAuthn challenge and step-up token pruning, size warning).
 - `cli/`: the `odw` command (`admin create`, `backup now`, `backup verify`, `restore`, `keygen`, `credentials purge`).
 - `providers.ts`: the provider registry wiring, the only server file that lists adapters, and the default
   `ODW_PROVIDERS` list (`github,bitbucket,gitlab`). `config.ts` parses `ODW_<ID>_BASE_URL` for the providers with a
