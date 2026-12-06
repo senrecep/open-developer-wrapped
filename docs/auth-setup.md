@@ -44,7 +44,11 @@ repositories you want counted.
 The read-only default when no App is configured.
 
 - A fine-grained PAT belongs to **one resource owner**. Repositories of other owners are not visible through it; the
-  coverage report lists them as `outside_token_owner`. Connect one token per owner if you need several.
+  coverage report lists them as `outside_token_owner`. One account keeps **one** fine-grained token connection per
+  instance: connecting a second fine-grained token of the same account re-authorizes the existing connection with it
+  (see [Connection checks](#connection-checks)) instead of adding one, because GitHub does not tell which owner a
+  token was created for. To read several owners through one account, use the GitHub App installed on each of them, or
+  Full coverage.
 - Organizations may require an owner to approve fine-grained tokens. Until approval the connection check fails with
   `pending_approval`.
 - A classic token pasted into this method is rejected with `forbidden_scope_present`: classic tokens can write, so
@@ -82,6 +86,31 @@ connection: it re-authorizes the existing one with the new credential, keeps its
 how a connection that needs re-authentication or was disconnected with its data kept comes back, and also how you
 renew a token before it expires (a Bitbucket API token, a GitHub fine-grained token): create the new token and connect
 it. The old credential is deleted from this server but not revoked; delete it at the provider yourself.
+
+## Several connections of one provider
+
+Each connection is one account on one instance with one credential. To add another, use **Add connection** again on
+the Connections page: a second account of the same code host (a personal and a work account), or the same account on
+a second instance (github.com next to a GitHub Enterprise Server, or two GitLab instances). Each connection keeps its
+own encrypted credential, repositories, sync checkpoints, coverage report and sync issues.
+
+- **Instances.** The server connects to the instance in `ODW_GITHUB_BASE_URL` or `ODW_GITLAB_BASE_URL` (the
+  *primary* instance) and to every instance the operator lists in `ODW_GITHUB_EXTRA_BASE_URLS` or
+  `ODW_GITLAB_EXTRA_BASE_URLS` ([env-reference.md](env-reference.md)). With more than one, the add panel shows an
+  **Instance** choice. Extra instances take tokens only: the GitHub App or GitLab OAuth application belongs to the
+  primary instance. Only configured instances can be chosen; the server refuses any other URL (`unknown_instance`).
+- **Names.** Connections are shown as "Provider · login"; when one provider's connections span several instances the
+  instance is added, for example "GitHub · octocat (ghe.example.com)". **Add name** on a connection card gives it a
+  name of up to 64 characters that replaces the login there and on the Repositories, Sync, Identity and dashboard
+  pages; clear the field to remove it (API: `PATCH /api/connections/:id` with `{ "label": "Work" }` or
+  `{ "label": null }`). The name stays on this server and is never sent to the provider.
+- **Counting once.** Reports combine every connection. A commit is counted once by its SHA, and a pull request or
+  review once per canonical pull request, however many connections see it. Contribution calendars are taken once per
+  account: two connections of the same account on the same instance count each day once. The same SHA on two
+  instances (a mirror) is also counted once. The dashboard's "By connection" cards show what each connection sees, so
+  overlapping connections show the same activity there.
+- **Identity.** Each account is its own identity alias (provider, instance and account id): an account id on one
+  instance never matches the same number on another. Confirm each one on the Identity page.
 
 ## Coverage report
 

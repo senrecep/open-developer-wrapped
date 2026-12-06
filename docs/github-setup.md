@@ -115,9 +115,14 @@ ODW_GITHUB_BASE_URL=https://ghe.example.com
   metadata, multicast and reserved addresses are always refused, and a private-network address needs
   `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1` ([env-reference.md](env-reference.md)). A successful check is reused for at
   most 60 seconds, then repeated before the next request.
-- **The setting switches the whole GitHub provider to GHES.** github.com and a GHES instance cannot both be connected
-  on one server, and only one GHES instance is supported per server. To switch, **disconnect** every GitHub
-  connection first, change the variable, restart, and connect again. A connection left over from the previous
+- **The setting makes GHES the primary GitHub instance**, the one the GitHub App in `ODW_GITHUB_CLIENT_ID` belongs
+  to. To connect github.com or further GHES instances from the same server as well, list their roots in
+  `ODW_GITHUB_EXTRA_BASE_URLS`, comma separated (at most 16), e.g. `https://github.com,https://ghe2.example.com`.
+  The same works the other way round: leave `ODW_GITHUB_BASE_URL` unset (github.com is primary) and list GHES roots
+  there. Each extra root follows the rules of this section; extra instances take personal access tokens only, and the
+  connect screen shows an **Instance** choice. Each connection keeps to the instance it was created on. To move
+  connections to another primary instance, **disconnect** them first, change the variable, restart, and connect
+  again. A connection left over from the previous
   instance is set to needs re-authentication and sends nothing to the new one; disconnecting it deletes its stored
   token without a revoke request (the response says `skipped_instance_changed` and names the old instance), so revoke
   the token on the old instance yourself.

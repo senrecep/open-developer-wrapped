@@ -14,7 +14,7 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 The first stable release, covering phases P1 to P8. Supported providers are GitHub (github.com and GitHub Enterprise
 Server 3.9 or later), Bitbucket Cloud and GitLab (GitLab.com and self-managed GitLab 16.0 or later). Decisions:
 P1 to P6, the P7 (P7-A1 to P7-A27) and P8 hardening amendments, and the 1.0 account settings amendments (ACC-A1 to
-ACC-A8) in the architecture report.
+ACC-A8) in the architecture report; several connections of one provider are P8-A31 and P8-A32.
 
 ### Upgrade note
 
@@ -29,6 +29,12 @@ next `repo.commits` (queued by retroactive attribution) fetches it in full with 
 repository only commits inside the filtered walk's window are fetched (see Known limitations). Among the rows it
 reaches, a bot commit is never attributed and a human one is attributed, the same as on a fresh install. Observations
 that an earlier build already promoted keep their NULL flag.
+
+Migration `0008_multi_connection_label.sql` adds a nullable `label` (connection name) column to
+`provider_connection`; existing connections keep no name and are shown as before. Contribution calendars are now
+counted once per account (P8-A32): where two connections of the same account were both synced, the contributions
+figure drops to the account's real count, and a Wrapped snapshot of such a period reports as changed (`data_changed`)
+once. Create a fresh Wrapped for the period.
 
 ### Known limitations
 
@@ -45,6 +51,15 @@ that an earlier build already promoted keep their NULL flag.
   such commit (P8-A30).
   Observations an earlier build promoted from graph rows keep a NULL bot flag, so a bot commit among them stays
   attributed if its email is a confirmed alias.
+
+- Browser sign-in (GitHub App, GitLab OAuth) works on the primary instance only; instances listed in
+  `ODW_GITHUB_EXTRA_BASE_URLS` or `ODW_GITLAB_EXTRA_BASE_URLS` take personal access tokens (P8-A31).
+- One GitHub account keeps one fine-grained token connection per instance: GitHub does not say which owner a token
+  was made for, so a second fine-grained token of the same account re-authorizes the first connection instead of
+  adding one. Use the GitHub App on each owner, or Full coverage
+  ([docs/auth-setup.md](docs/auth-setup.md#fine-grained-personal-access-token-fine_grained_pat)).
+- A commit is counted once by its SHA across all connections and instances, so a repository mirrored between two
+  instances counts each commit once.
 
 ### Added
 
@@ -169,6 +184,19 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
   once a passkey is enrolled (`GET /api/setup/status` returns `passkeyAvailable`).
 - The daily maintenance job prunes expired WebAuthn challenge rows from the `verification` table.
 
+#### 1.0: several connections of one provider
+
+- Several instances of GitHub or GitLab on one server: `ODW_GITHUB_EXTRA_BASE_URLS` and `ODW_GITLAB_EXTRA_BASE_URLS`
+  list up to 16 instances besides the primary one, for example github.com next to a GitHub Enterprise Server, or two
+  GitLab instances ([docs/env-reference.md](docs/env-reference.md)). The add panel shows an **Instance** choice;
+  `GET /api/providers` lists `instances`, and the connect requests accept `instanceBaseUrl` (`400 unknown_instance`
+  for an instance the server does not list). Each connection is synced against its own instance with its own
+  credential, checkpoints, coverage report and sync issues.
+- Connection names: **Add name** on a connection card (`PATCH /api/connections/:id`, up to 64 characters). Connections
+  read "Provider · name or login", with the instance when one provider spans several, on the Connections,
+  Repositories, Sync, Identity and dashboard pages; the disconnect dialog and notices say which connection they mean.
+- The connection API (`GET /api/connections`) returns `instanceBaseUrl`, `instanceLabel` and `label`.
+
 ### Changed
 
 - P1: Docker Compose publishes the port on `127.0.0.1` only; remote access goes through a reverse proxy.
@@ -196,8 +224,15 @@ Added without changes to the core packages, the Bitbucket adapter or the web app
   (token renewal before expiry). The replaced credential is deleted on this server but not revoked at the provider
   ([docs/auth-setup.md](docs/auth-setup.md)).
 
+- `ODW_GITHUB_BASE_URL` and `ODW_GITLAB_BASE_URL` select the primary instance instead of the only one; a connection
+  of an instance that is no longer configured still needs re-authentication and sends nothing to another host.
+- The dashboard's "By connection" cards note that activity reached through two connections appears under both but
+  counts once in the totals.
+
 ### Fixed
 
+- Contribution calendars of two connections of the same account (for example the GitHub App and a token) were added
+  together, doubling the contributions figure; each day now counts once per account (P8-A32).
 - Bot commits whose author email matches a confirmed email alias are no longer attributed when the walk cost cap
   leaves them to be promoted from stored graph rows (or when retroactive attribution promotes them):
   `repo_seen_sha` now keeps the provider's bot flag (`author_is_bot`, migration `0006_p8_seen_author_is_bot.sql`)

@@ -352,8 +352,14 @@ Rules for the instance root:
   browser, for example `https://gitlab.example.com` or `https://gitlab.example.com/gitlab` under a relative URL root,
   or `https://ghe.example.com`. API prefixes such as `/api/v4`, `/api/v3` or `/api/graphql` belong in the route
   `pathPattern`s, so the guard's prefix matching handles relative roots.
-- Only one instance per provider per server. Changing the variable does not move existing connections; users
-  disconnect first and connect again.
+- `ODW_<ID>_BASE_URL` is the provider's **primary** instance; `ODW_<ID>_EXTRA_BASE_URLS` (GitHub and GitLab, at most
+  16) lists more. `apps/server/src/providers.ts` builds one factory per instance with the same factory function (the
+  extra ones without the OAuth client values, so they offer token methods only) and registers a routing factory whose
+  `create` hands each connection to the factory of the instance it was created against
+  (`apps/server/src/connections/instances.ts`). A provider package needs no change for this: it only has to accept a
+  `baseUrl` option. A connection whose instance is no longer configured gets a non-refreshable `AuthExpired`, so it
+  needs re-authentication and sends nothing to another host. Changing or removing a variable does not move existing
+  connections; users disconnect and connect again.
 - Path parameters stay single segments. GitLab projects are therefore addressed by numeric id, never by an
   `owner%2Frepo` path: the guard refuses encoded slashes.
 

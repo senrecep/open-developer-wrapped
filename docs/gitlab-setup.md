@@ -150,9 +150,12 @@ ODW_GITLAB_BASE_URL=https://gitlab.example.com/gitlab
 - Open Developer Wrapped has no setting for a custom certificate authority in P7: the instance needs a certificate
   that the server's Node.js runtime trusts.
 
-**One GitLab instance per server.** Every GitLab connection on this server uses `ODW_GITLAB_BASE_URL`; GitLab.com
-and a self-managed instance cannot both be connected. To switch instances, **disconnect** every GitLab connection
-first, change the variable, restart, and connect again. Existing connections stay tied to the URL they were created
+**Several GitLab instances.** `ODW_GITLAB_BASE_URL` is the primary instance, the one the OAuth application in
+`ODW_GITLAB_CLIENT_ID` is registered on. To connect more instances from the same server, list their roots in
+`ODW_GITLAB_EXTRA_BASE_URLS`, comma separated (at most 16), for example `https://gitlab.com` next to a self-managed
+primary. Each extra root follows the rules above and is checked the same way; the connect screen then shows an
+**Instance** choice, and extra instances take personal access tokens only. Each connection keeps to the instance it
+was created on. To move a connection to another instance, **disconnect** it and connect again on the new one. Existing connections stay tied to the URL they were created
 with: if the variable changes under them, they are set to **needs re-authentication** and send nothing, not even a
 token refresh, to the new instance, which never issued their tokens. Disconnecting such a connection deletes its
 stored tokens without a revoke request (revoke them on the old instance yourself), and reconnecting creates a new

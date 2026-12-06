@@ -2,7 +2,8 @@
 
 Open Developer Wrapped is self-hosted. Your data stays in your instance's SQLite database; there is no telemetry and
 no outbound traffic except to the providers you connect (for GitHub Enterprise Server and self-managed GitLab, the
-one instance set in `ODW_GITHUB_BASE_URL` or `ODW_GITLAB_BASE_URL`). This page lists what a sync collects and how to remove it.
+instances set in `ODW_GITHUB_BASE_URL` and `ODW_GITHUB_EXTRA_BASE_URLS`, or `ODW_GITLAB_BASE_URL` and
+`ODW_GITLAB_EXTRA_BASE_URLS`). This page lists what a sync collects and how to remove it.
 The full classification is in the architecture report §11.2 to §11.7.
 
 ## What is collected
@@ -104,8 +105,9 @@ detail route is called only for connections that enabled line stats, and keeps t
 must carry read-only scopes (`read_api` and `read_user`); a credential with `api` or any write scope is refused before
 anything is stored ([gitlab-setup.md](gitlab-setup.md)).
 
-For GitHub Enterprise Server and self-managed GitLab, every request, OAuth included, goes to the one instance you
-configured. Its host is checked before a connection is created: loopback, link-local, metadata and reserved
+For GitHub Enterprise Server and self-managed GitLab, every request of a connection, OAuth included, goes to the
+configured instance it was created against, never to another one.
+A connection name you set on the Connections page stays on this server and is never sent to a provider. Its host is checked before a connection is created: loopback, link-local, metadata and reserved
 addresses are refused, and private-network addresses need `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`
 ([security.md](security.md)).
 

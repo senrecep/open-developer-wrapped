@@ -71,7 +71,7 @@ Applies when `ODW_GITHUB_BASE_URL` points at a GHES instance ([github-setup.md](
 | Rate limits | Rate limiting is often disabled on GHES, and `/api/v3/rate_limit` then answers `404` | A `404` there means no limit; when limits are enabled, the response headers are followed as on github.com |
 | Pull request size | GHES GraphQL has no `changedFilesIfAvailable` | GHES uses its own persisted documents with `changedFiles` |
 | Noreply emails | The noreply domain belongs to the instance host | Noreply attribution uses the instance's own noreply domain |
-| One instance | One GitHub provider per server | Setting `ODW_GITHUB_BASE_URL` switches the whole `github` provider to GHES; github.com and GHES cannot both be connected on one server |
+| Several instances | github.com and GHES side by side | `ODW_GITHUB_BASE_URL` selects the primary instance (the one with the GitHub App); `ODW_GITHUB_EXTRA_BASE_URLS` adds up to 16 more, GHES roots or github.com next to a GHES primary. Extra instances take tokens only. A commit SHA seen on two instances is counted once |
 
 ## Bitbucket Cloud
 
