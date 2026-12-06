@@ -152,6 +152,8 @@ capability key is enabled**. The adapter never sees the toggle (rule R4): sync c
 with the connection's opt-in in one gate. Today sync honours it for `commitStats`:
 
 - while the opt-in is off, the observations stay `not_collected` (`expensive_opt_in`);
+- the gate is read again from `provider_connection.opt_ins_json` before every `getCommitStats` page or batch; when the
+  opt-in has been turned off, the loop stops and nothing further is persisted;
 - `requestsPerItem` and `requestsPerHour` feed the cost preview: `estimatedHours = ceil(pendingItems ×
   requestsPerItem / requestsPerHour × 10) / 10`, where `pendingItems` counts your attributed commits that still lack
   stats. Set `requestsPerHour` to the paced budget (Bitbucket: 800, 80 % of 1,000);

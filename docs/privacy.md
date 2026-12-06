@@ -18,6 +18,7 @@ The full classification is in the architecture report §11.2 to §11.7.
 | Pull request descriptions, review and comment bodies | **Never** | Not mapped by the provider adapter. Bitbucket activity-log entries are reduced to approval and changes-requested events (who and when) |
 | Source code, file contents, diffs, file paths | **Never** | See "No source-code endpoints" |
 | Raw API responses | **Never stored** | Parsed into typed rows, then discarded |
+| Wrapped snapshots | Only when you create a Wrapped | Derived aggregates built from the rows above; see "Wrapped and reports" |
 
 ### Commit messages: `not_collected` by default
 
@@ -99,6 +100,8 @@ Then:
   request through its own pull request listing keeps all of them; one that found it only through its review
   contributions keeps just its own account's reviews and comments, and the rest are deleted.
 
+Wrapped snapshots are not changed by either choice; see "Wrapped and reports" below.
+
 ### Secure delete
 
 SQLite normally leaves deleted data in free pages. Open Developer Wrapped opens the database with
@@ -106,6 +109,51 @@ SQLite normally leaves deleted data in free pages. Open Developer Wrapped opens 
 data delete so it does not linger in the write-ahead log.
 
 Backups and replicas you made earlier still contain the deleted data until you delete or rotate them.
+
+## Wrapped and reports
+
+### What a Wrapped snapshot stores
+
+Creating a Wrapped (`POST /api/wrapped`) stores a frozen copy in the `report_snapshot` table so the story still opens
+after a repository is deleted or access to it is lost. A snapshot holds:
+
+- the Wrapped view model: **derived aggregates only**, such as counts, shares, the dates of peaks and streaks,
+  heatmap levels, and insight and archetype sentences filled in from fixed templates;
+- the request it was built from (period, scope, connection ids, date basis, activity filter), a schema version and a
+  digest used to tell whether the data has changed since.
+
+A snapshot never contains source code, diffs, file paths, email addresses, tokens or raw API responses, and it adds
+no commit messages or other text beyond what your settings already keep (see "Pull request titles and repository
+descriptions" above). The labels it does contain come from data the instance already stores: repository names,
+including **private repository names**, the heading and initials on the welcome screen, and the label of your
+biggest pull request. Private names appear because a Wrapped is visible to the admin only and is not a share; share
+cards, which redact private names by default, come in a later release.
+
+The monthly report (`GET /api/reports/monthly/:yyyy-mm`) is computed live on each request and is **not stored**.
+
+### Access
+
+Every Wrapped and report route is **admin-only**, like the dashboard: without a session the API answers
+`401 {"error":"unauthorized"}`, and a signed-in user who is not the admin gets `403 {"error":"forbidden"}`. Snapshot
+ids are random UUIDs. There is no public or unauthenticated link to a Wrapped.
+
+### Deleting a snapshot
+
+- `DELETE /api/wrapped/:id` deletes one snapshot ([env-reference.md](env-reference.md), "Wrapped and report API").
+  The database runs with `PRAGMA secure_delete=ON`, and the delete is followed by `PRAGMA wal_checkpoint(TRUNCATE)`,
+  so the deleted report JSON and its digest are overwritten in the database file and leave the `-wal` file.
+- Snapshots are **frozen**: they are never rewritten when your data changes. Disconnecting a connection with
+  **Delete data** does not remove snapshots built from it. When you open such a snapshot it is flagged as stale
+  (`data_changed`) because today's numbers differ; delete it if it should not keep aggregates from that connection.
+- Backups made earlier still contain deleted snapshots until you delete or rotate them.
+
+### No external requests from Wrapped pages
+
+Wrapped pages load nothing from outside your instance: they use the operating system's font stack (no web fonts and
+no `@font-face`), show an initials avatar instead of a provider avatar image, draw provider badges as inline SVG or
+initials, and contain no analytics or third-party scripts. Animations are CSS only and respect
+`prefers-reduced-motion`; the Content Security Policy keeps `style-src 'self'`. On the server, building or opening a
+Wrapped reads the database only and makes no provider request.
 
 ## Logs
 

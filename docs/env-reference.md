@@ -112,3 +112,64 @@ write with neither a body nor a `Content-Type` header carries no data and is all
 Requests whose `Host` header is not in `ODW_ALLOWED_HOSTS` get `400 {"error":"invalid_host"}` (DNS rebinding
 defence). `/healthz` is exempt so container health checks against `127.0.0.1` work. It returns only `{status}`,
 needs no authentication and exposes nothing else.
+
+## Wrapped and report API (admin-only)
+
+The Wrapped and monthly report routes need no configuration. Like every data route they are **admin-only**: without
+a session they answer `401 {"error":"unauthorized"}`, and a signed-in user who is not the admin gets
+`403 {"error":"forbidden"}`. Requests and responses are JSON, and `POST` follows the 415 rule above. Every route
+reads the database only; none of them calls a provider. What a snapshot stores is described in
+[privacy.md](privacy.md), "Wrapped and reports".
+
+| Method and path | Request | Success response |
+|---|---|---|
+| `POST /api/wrapped` | Report request body (below) | `201 {"id": "<uuid>"}`: a new frozen snapshot |
+| `GET /api/wrapped` | — | `200 {"reports": [{"id", "kind": "wrapped", "periodLabel", "periodStart", "periodEnd", "createdAt"}], "availableYears": [number], "defaultYear": number \| null}` |
+| `GET /api/wrapped/:id` | — | `200 {"meta": {"id", "kind", "createdAt", "config"}, "view": WrappedViewModel, "stale": {"stale": boolean, "reason": "data_changed" \| "schema_changed" \| null}}`; an unknown id is `404 {"error":"not_found"}` |
+| `DELETE /api/wrapped/:id` | No body needed | `204` (no content) |
+| `GET /api/reports/monthly/:yyyy-mm` | Month in the path, for example `2026-03` | `200 {"view": WrappedViewModel}` with `kind: "monthly"`, computed live and not stored. A malformed month is `400`; a month after the current month is `400 {"error":"future_period"}` |
+
+`availableYears` lists the years the Wrapped picker offers and `defaultYear` the one it preselects (`null` when there
+is none). `WrappedViewModel` is defined in `packages/reports/src/wrapped-types.ts` and summarized in the architecture
+report, "P5 amendments" (P5-A1 to P5-A3).
+
+### Report request body
+
+`POST /api/wrapped` takes the same keys, with the same meaning, as the `GET /api/dashboard` query. Every key is
+optional; an invalid value makes the request a `400` instead of falling back to a default.
+
+| Key | Values | When absent |
+|---|---|---|
+| `year` | A calendar year as a number, for example `2026` | See below |
+| `from`, `to` | Civil dates `YYYY-MM-DD`, both together; `to` is inclusive; at most 3660 days. Not combined with `year` | The period is `year`, or, with neither, the current calendar year in your time zone |
+| `scope` | `all_branches`, `default_branch` or `per_repo` | Your stored default scope plus per-repository overrides (the same as `per_repo`) |
+| `connections` | An array of connection ids (at most 50; duplicates are ignored). In the `GET /api/dashboard` query the same list is comma-separated | Every connection |
+| `basis` | `author` or `committer` (which commit date places activity on days and hours) | `author` |
+| `activity` | `all` or `commits` | `all` |
+
+Example (synthetic):
+
+```http
+POST /api/wrapped
+Content-Type: application/json
+
+{"year": 2026, "scope": "default_branch", "basis": "author"}
+```
+
+```json
+{"id": "3f2b8c1e-5d4a-4f6b-9c7e-0a1b2c3d4e5f"}
+```
+
+### Snapshots and staleness
+
+A snapshot is frozen when it is created: the stored view model never changes. `GET /api/wrapped/:id` returns it as
+stored and, alongside, rebuilds the view model from today's data with the stored request (`meta.config`) and
+compares digests:
+
+- `stale.reason: "data_changed"`: the data behind the report has changed since it was created (a new sync, a
+  confirmed alias, a deleted connection);
+- `stale.reason: "schema_changed"`: the snapshot was made by an older view-model schema version;
+- `stale.stale: false`, `reason: null`: today's data gives the same report.
+
+The read never rewrites the snapshot. To get current numbers, create a new Wrapped with `POST /api/wrapped`, and
+delete the old one if you no longer want it.

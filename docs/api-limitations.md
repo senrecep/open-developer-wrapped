@@ -12,7 +12,7 @@ Every optional value carries an availability state (architecture report §8.1):
 |---|---|---|
 | `available` | The provider reported it; `0` is a real zero | The number |
 | `unavailable` | The provider cannot report it, with a reason such as `provider_does_not_support` or `auth_type_limitation` | A muted tile naming the reason |
-| `not_collected` | It could be fetched, but was not: disabled by you, not synced yet, or an expensive opt-in (`expensive_opt_in`) | A tile explaining how to turn it on |
+| `not_collected` | It was not fetched: disabled by you (`disabled_by_user`), not synced yet (`not_synced_yet`), an expensive opt-in (`expensive_opt_in`), outside the synced range (`out_of_range`), or outside what is collected for that item (`out_of_scope`, for example the commit count of a pull request you only reviewed) | A tile explaining why, with a way to turn it on where one exists |
 
 Totals built from partly available inputs show their coverage ("at least", or "N of M commits"). Each provider
 declares what it supports in its manifest (`staticCapabilities`, narrowed per connection by `resolveCapabilities`);
@@ -91,6 +91,28 @@ X". It walks history instead:
 The cost of the first sync therefore grows with the size of the history above the range, not only with your commits
 in it.
 
+### No cost cap on commit walks
+
+The architecture report plans a client-side cost cap for Bitbucket commit walks (`withCostCap`, report §9.5) that
+would stop a very long walk early, record a `heuristic_stop` sync issue and resume on the next run (§12.4). **It is
+not implemented**: the report gives no numeric value for the cap, and a guessed one would silently leave commits out
+of a first sync. The `withCostCap` helper exists in the provider SDK but is not applied to the Bitbucket walk, and no
+`heuristic_stop` issue is raised.
+
+What happens today:
+
+- every branch walk runs to its frontier boundary: it pages until each pending commit reaches stored history, a
+  boundary or a root. Commits dated more than **30 days before the start of the synced range** count as old, and a
+  path closes after a run of old commits (the frontier rules of report §12.4). On a fresh connection the range starts
+  on 1 January of the previous year, in your time zone;
+- the walk is paced by the 80 % rate budget above, so a long first sync takes longer but does not exceed the budget;
+  on a 429 or an interruption it resumes from its checkpoint;
+- the general convergence limits still apply: after 3 restarts without completing, or 5 consecutive runs that leave
+  a repository's walk incomplete, the repository gets a `walk_not_converging` sync issue (report §12.4).
+
+A repository with a very large history above the range therefore costs its full walk once; incremental runs stop at
+commits already stored.
+
 ### Pull requests: the OPEN-only default
 
 Bitbucket's pull request list returns **only `OPEN` pull requests unless states are named**. The sync always asks
@@ -168,3 +190,10 @@ Bitbucket's commit list carries no line counts. Lines added and deleted need one
 they are `not_collected` (`expensive_opt_in`) until you enable line stats for the connection. The toggle shows the
 estimated cost, merge commits are skipped, and the work is paced within the 80 % budget and resumes after
 interruptions ([bitbucket-setup.md](bitbucket-setup.md), section 3).
+
+- **Turning it off takes effect within one page.** The opt-in is read again from the connection's settings before
+  every diffstat page or batch. When it is off, the job stops and nothing further is stored.
+- **A commit the diffstat endpoint does not find (404).** Bitbucket can answer 404 for one commit's diffstat while
+  the repository is still readable. That commit's line stats are recorded as `unavailable` with the reason
+  `commit_not_found`, and the commit is not requested again. Earlier versions recorded this case as `access_lost`;
+  such rows are corrected on the next line-stats batch. The repository's other commits are unaffected.
