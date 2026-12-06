@@ -5,7 +5,7 @@
 // Token values are revealed in authorize() and in the two places that must send them to GitHub's OAuth endpoints
 // (refresh and revoke); they are never logged or put into errors.
 import { toInstantUtc, type InstantUtc } from '@odw/domain';
-import { AUTH_METHOD, AUTH_ORIGIN, API_VERSION, BUCKET } from './manifest.js';
+import { AUTH_METHOD, API_VERSION, BUCKET } from './manifest.js';
 import { deviceCode, oauthError, oauthToken, parseJson, parseOrThrow, restUser } from './schemas.js';
 import {
   ProviderFailure,
@@ -29,6 +29,11 @@ import { JSON_ACCEPT, REST_ACCEPT, throwIfAborted } from './transport.js';
 export interface GithubAppOptions {
   appClientId?: string;
   appClientSecret?: string;
+  /**
+   * GitHub Enterprise Server instance (e.g. `https://ghe.example.com`, with or without `/api/v3`); unset, or a
+   * github.com URL, targets github.com. See `normalizeGhesBaseUrl`.
+   */
+  baseUrl?: string;
 }
 
 /** ConnectionCheck codes carried as `Forbidden.detail` by validate(). */
@@ -87,6 +92,8 @@ export interface GithubAuthContext {
   apiUrl(path: string): URL;
   /** ConnectionConfig.instanceBaseUrl, reported back in ProviderAccount. */
   instanceBaseUrl: string;
+  /** Origin of the OAuth endpoints (`https://github.com`, or the GHES instance root). */
+  authOrigin: string;
 }
 
 export class GithubAuth implements AuthStrategy {
@@ -114,7 +121,7 @@ export class GithubAuth implements AuthStrategy {
   }
 
   private tokenBucket(clientId: string): BucketKey {
-    return { host: new URL(AUTH_ORIGIN).host, providerUserId: `app:${clientId}`, bucket: BUCKET.oauthToken };
+    return { host: new URL(this.ctx.authOrigin).host, providerUserId: `app:${clientId}`, bucket: BUCKET.oauthToken };
   }
 
   private async postToken(path: string, fields: Record<string, string | undefined>, signal: AbortSignal): Promise<unknown> {
@@ -127,7 +134,7 @@ export class GithubAuth implements AuthStrategy {
       res = await this.authHttp.send(
         {
           method: 'POST',
-          url: new URL(path, AUTH_ORIGIN),
+          url: new URL(path, this.ctx.authOrigin),
           headers: { accept: JSON_ACCEPT, 'content-type': 'application/x-www-form-urlencoded' },
           body: form(fields),
         },
@@ -172,7 +179,7 @@ export class GithubAuth implements AuthStrategy {
   beginAuthorization(p: { redirectUri: string; state: string; codeChallenge?: string }): URL {
     const clientId = this.requireClientId();
     this.requireClientSecret();
-    const u = new URL('/login/oauth/authorize', AUTH_ORIGIN);
+    const u = new URL('/login/oauth/authorize', this.ctx.authOrigin);
     u.searchParams.set('client_id', clientId);
     u.searchParams.set('redirect_uri', p.redirectUri);
     u.searchParams.set('state', p.state);

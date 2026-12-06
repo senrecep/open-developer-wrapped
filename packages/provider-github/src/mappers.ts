@@ -132,7 +132,7 @@ export function mapCommit(n: GqlCommitNode, ctx: MapContext, full: boolean): Com
     dto.stats = {
       additions: countOrUnavailable(n.additions),
       deletions: countOrUnavailable(n.deletions),
-      changedFiles: countOrUnavailable(n.changedFilesIfAvailable),
+      changedFiles: countOrUnavailable(n.changedFilesIfAvailable ?? n.changedFiles),
     };
     if (n.signature === undefined || n.signature === null) {
       dto.verification = available({ verified: false, reason: 'unsigned' });

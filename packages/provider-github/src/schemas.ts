@@ -105,6 +105,9 @@ export const restPullCommits = z.array(z.object({ sha: z.string() }));
 
 export const restLanguages = z.record(z.string(), z.number());
 
+/** GitHub Enterprise Server `GET /api/v3/meta` (only the release is read; other fields are ignored). */
+export const restGhesMeta = z.object({ installed_version: z.string().optional() });
+
 export const restSearchIssues = z.object({
   total_count: z.number().int(),
   incomplete_results: z.boolean(),
@@ -207,6 +210,8 @@ export const gqlCommitNode = z.object({
   additions: z.number().int().nullable().optional(),
   deletions: z.number().int().nullable().optional(),
   changedFilesIfAvailable: z.number().int().nullable().optional(),
+  /** GitHub Enterprise Server name of the same count (GRAPHQL_DOCUMENTS_GHES). */
+  changedFiles: z.number().int().nullable().optional(),
   signature: z.object({ isValid: z.boolean(), state: z.string() }).nullable().optional(),
 });
 export type GqlCommitNode = z.infer<typeof gqlCommitNode>;

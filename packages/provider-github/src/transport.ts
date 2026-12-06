@@ -3,7 +3,7 @@
 import { toInstantUtc, type InstantUtc } from '@odw/domain';
 import type { z } from 'zod';
 import { classify, type GithubApi } from './classify.js';
-import { GRAPHQL_DOCUMENTS, type GraphqlDocumentId } from './graphql.js';
+import { GRAPHQL_DOCUMENTS, type GraphqlDocumentId, type GraphqlDocumentSet } from './graphql.js';
 import { API_VERSION, BUCKET } from './manifest.js';
 import { parseJson, parseOrThrow } from './schemas.js';
 import {
@@ -39,7 +39,22 @@ export interface RestResult extends PageMeta {
   body: unknown;
   /** `Link: <...>; rel="next"`, when present. */
   next?: URL;
+  /** Response headers (lower-case names). */
+  headers: Readonly<Record<string, string>>;
 }
+
+/**
+ * Where the API lives under the instance root. github.com: REST at the root of api.github.com, GraphQL at `/graphql`.
+ * GitHub Enterprise Server: REST under `/api/v3`, GraphQL at `/api/graphql`, both on the instance host.
+ */
+export interface TransportLayout {
+  restPrefix: '' | '/api/v3';
+  graphqlPath: '/graphql' | '/api/graphql';
+  /** The persisted documents sent for each GraphqlDocumentId. */
+  documents: GraphqlDocumentSet;
+}
+
+export const CLOUD_LAYOUT: TransportLayout = Object.freeze({ restPrefix: '', graphqlPath: '/graphql', documents: GRAPHQL_DOCUMENTS });
 
 export interface GraphqlResult<T> extends PageMeta {
   data: T;
@@ -100,24 +115,40 @@ export class GithubTransport {
     private readonly deps: ProviderDeps,
     private readonly auth: AuthStrategy,
     private readonly providerUserId: () => string,
+    private readonly layout: TransportLayout = CLOUD_LAYOUT,
   ) {
     const base = new URL(deps.baseUrl);
     if (base.pathname.length > 1 && base.pathname.endsWith('/')) base.pathname = base.pathname.replace(/\/+$/, '');
     this.baseUrl = base;
   }
 
-  /** An API URL under the base URL (keeps a path prefix such as `/api/v3`). */
+  /** Path prefix of the base URL ('' at the root). */
+  private get basePrefix(): string {
+    return this.baseUrl.pathname === '/' ? '' : this.baseUrl.pathname;
+  }
+
+  /** Path prefix of every REST route: base URL prefix + layout REST prefix (`/api/v3` on GHES). */
+  private get restPrefix(): string {
+    return this.basePrefix + this.layout.restPrefix;
+  }
+
+  /** A REST API URL under the base URL (adds the layout's REST prefix, e.g. `/api/v3` on GHES). */
   url(path: string, query?: Record<string, string | undefined>): URL {
-    const prefix = this.baseUrl.pathname === '/' ? '' : this.baseUrl.pathname;
-    const u = new URL(this.baseUrl.origin + prefix + path);
+    const u = new URL(this.baseUrl.origin + this.restPrefix + path);
     for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined) u.searchParams.set(k, v);
     return u;
   }
 
-  /** Path relative to the base URL prefix (for classification). */
+  /** The GraphQL endpoint. */
+  graphqlUrl(): URL {
+    return new URL(this.baseUrl.origin + this.basePrefix + this.layout.graphqlPath);
+  }
+
+  /** Path relative to the REST prefix (for classification: `/repos/...` on github.com and GHES alike). */
   private relPath(url: URL): string {
-    const prefix = this.baseUrl.pathname === '/' ? '' : this.baseUrl.pathname;
-    return url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
+    const prefix = this.restPrefix;
+    if (prefix === '') return url.pathname;
+    return url.pathname === prefix || url.pathname.startsWith(prefix + '/') ? url.pathname.slice(prefix.length) : url.pathname;
   }
 
   /**
@@ -131,7 +162,7 @@ export class GithubTransport {
     } catch {
       throw new ProviderFailure({ kind: 'InvalidResponse', detail: 'next_link' });
     }
-    const prefix = this.baseUrl.pathname === '/' ? '' : this.baseUrl.pathname;
+    const prefix = this.restPrefix;
     if (u.origin !== this.baseUrl.origin || !u.pathname.startsWith(prefix + '/') || u.hash !== '' || u.username !== '') {
       throw new ProviderFailure({ kind: 'InvalidResponse', detail: 'next_link' });
     }
@@ -219,7 +250,11 @@ export class GithubTransport {
       buckets,
       signal,
     );
-    const out: RestResult = { ...pageMeta(res), body: res.bodyText.length === 0 ? null : parseJson(res.bodyText, 'rest') };
+    const out: RestResult = {
+      ...pageMeta(res),
+      body: res.bodyText.length === 0 ? null : parseJson(res.bodyText, 'rest'),
+      headers: res.headers,
+    };
     const next = parseNextLink(res.headers['link']);
     if (next !== undefined) out.next = this.sameOrigin(next);
     return out;
@@ -235,12 +270,12 @@ export class GithubTransport {
   ): Promise<GraphqlResult<z.infer<S>>> {
     const vars: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(variables)) if (v !== undefined) vars[k] = v;
-    const body = JSON.stringify({ query: GRAPHQL_DOCUMENTS[doc], variables: vars });
+    const body = JSON.stringify({ query: this.layout.documents[doc], variables: vars });
     const buckets = bucket === BUCKET.history ? [BUCKET.graphql, BUCKET.graphqlSecondary, BUCKET.history] : [BUCKET.graphql, BUCKET.graphqlSecondary];
     const { res, partial } = await this.send(
       () => ({
         method: 'POST',
-        url: this.url('/graphql'),
+        url: this.graphqlUrl(),
         headers: { accept: JSON_ACCEPT, 'content-type': 'application/json', 'x-github-api-version': API_VERSION },
         body,
       }),

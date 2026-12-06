@@ -21,8 +21,15 @@ import {
   CALENDAR_CAVEAT,
   CALENDAR_LABEL,
   STATIC_CAPABILITIES,
-  githubManifest,
 } from './manifest.js';
+import {
+  GHES_VERSION_HEADER,
+  GHES_VERSION_TOO_OLD_DETAIL,
+  meetsMinimumGhesVersion,
+  parseGhesVersion,
+  type GhesVersion,
+} from './ghes.js';
+import { CLOUD_INSTANCE, type GithubInstance } from './instance.js';
 import {
   instant,
   mapCommit,
@@ -48,6 +55,7 @@ import {
   restEmails,
   restInstallationRepositories,
   restInstallations,
+  restGhesMeta,
   restLanguages,
   restPullCommits,
   restRepository,
@@ -76,6 +84,7 @@ import {
   type ProviderAdapter,
   type ProviderDeps,
   type ProviderError,
+  type ProviderManifest,
   type PullRequestDTO,
   type PullRequestQuery,
   type PullRequestRef,
@@ -95,7 +104,6 @@ import {
   type RestResult,
 } from './transport.js';
 
-const NOREPLY_DOMAIN = 'users.noreply.github.com';
 /** contributionsCollection accepts at most one year between `from` and `to`. */
 const YEAR_MS = 365 * 86_400_000;
 const DAY_MS = 86_400_000;
@@ -184,12 +192,19 @@ export function authoredByViewer(authorId: string | undefined, viewerId: string)
 
 export interface GithubAdapterOptions {
   app: GithubAppOptions;
+  /** github.com (default) or one GitHub Enterprise Server instance. */
+  instance?: GithubInstance;
 }
 
 export class GithubAdapter implements ProviderAdapter {
-  readonly manifest = githubManifest;
+  readonly manifest: ProviderManifest;
   readonly auth: GithubAuth;
+  private readonly instance: GithubInstance;
   private readonly t: GithubTransport;
+  /** GHES only: the instance release from `/api/v3/meta` (null when unknown), fetched once per adapter. */
+  private versionPromise: Promise<GhesVersion | null> | undefined;
+  /** GHES only: the release once known (undefined before the probe answered). */
+  private knownVersion: GhesVersion | null | undefined;
   private readonly ctx: MapContext;
   private viewerPromise: Promise<Viewer> | undefined;
   private languageCache: Promise<Map<string, RepoLanguages>> | undefined;
@@ -200,14 +215,17 @@ export class GithubAdapter implements ProviderAdapter {
     o: GithubAdapterOptions,
   ) {
     const providerUserId = conn.externalAccountId ?? conn.credentialScopeKey ?? conn.connectionId;
+    this.instance = o.instance ?? CLOUD_INSTANCE;
+    this.manifest = this.instance.manifest;
     this.ctx = { instanceBaseUrl: conn.instanceBaseUrl };
     this.auth = new GithubAuth({
       deps,
       app: o.app,
       apiUrl: (path) => this.t.url(path),
       instanceBaseUrl: conn.instanceBaseUrl,
+      authOrigin: this.instance.authOrigin,
     });
-    this.t = new GithubTransport(deps, this.auth, () => providerUserId);
+    this.t = new GithubTransport(deps, this.auth, () => providerUserId, this.instance.layout);
   }
 
   private get isApp(): boolean {
@@ -227,6 +245,12 @@ export class GithubAdapter implements ProviderAdapter {
         if (err?.kind !== 'AuthExpired' || !err.refreshable) throw e;
         creds = await this.deps.credentials.refresh(signal);
         v = await this.auth.validate(creds, signal);
+      }
+      if (this.isGhes) {
+        const version = await this.instanceVersion(signal);
+        if (version !== null && !meetsMinimumGhesVersion(version)) {
+          return { ok: false, code: 'instance_version_too_old', detail: GHES_VERSION_TOO_OLD_DETAIL };
+        }
       }
       const ok: ConnectionCheck = { ok: true, account: v.account };
       if (v.scopes !== undefined) ok.scopes = v.scopes;
@@ -256,7 +280,12 @@ export class GithubAdapter implements ProviderAdapter {
   async resolveCapabilities(signal: AbortSignal): Promise<ResolvedCapabilities> {
     throwIfAborted(signal);
     const states = { ...STATIC_CAPABILITIES };
-    if (this.isApp) {
+    const tooOld = this.isGhes ? await this.probeGhes(signal) : false;
+    if (tooOld) {
+      // contributionsCollection on releases before the minimum lacks fields the calendar query selects.
+      const cal = STATIC_CAPABILITIES['contributionCalendar'];
+      if (cal !== undefined) states['contributionCalendar'] = { ...cal, support: 'unavailable', reason: 'instance_version_too_old' };
+    } else if (this.isApp) {
       // Spike OQ-GH1 fallback (report §9.6): an App user token does not see private or restricted contributions.
       const cal = STATIC_CAPABILITIES['contributionCalendar'];
       if (cal !== undefined) states['contributionCalendar'] = { ...cal, support: 'unavailable', reason: 'auth_type_limitation' };
@@ -274,6 +303,58 @@ export class GithubAdapter implements ProviderAdapter {
         calendarCaveat: CALENDAR_CAVEAT,
       },
     };
+  }
+
+  private get isGhes(): boolean {
+    return this.instance.kind === 'ghes';
+  }
+
+  /**
+   * GHES: the release from `GET /api/v3/meta` (`installed_version`, else the `x-github-enterprise-version` header).
+   * Null when the instance does not say (404, 403, or an unparsable value): the adapter then proceeds as supported.
+   */
+  private instanceVersion(signal: AbortSignal): Promise<GhesVersion | null> {
+    if (this.versionPromise === undefined) {
+      const p = (async (): Promise<GhesVersion | null> => {
+        let r: RestResult;
+        try {
+          r = await this.t.rest(this.t.url('/meta'), signal);
+        } catch (e) {
+          const kind = failureOf(e)?.kind;
+          if (kind === 'NotFound' || kind === 'Forbidden') return null;
+          throw e;
+        }
+        const meta = restGhesMeta.safeParse(r.body);
+        const fromBody = meta.success ? parseGhesVersion(meta.data.installed_version) : null;
+        return fromBody ?? parseGhesVersion(r.headers[GHES_VERSION_HEADER]);
+      })();
+      this.versionPromise = p;
+      p.then(
+        (v) => {
+          if (this.versionPromise === p) this.knownVersion = v;
+        },
+        () => {
+          if (this.versionPromise === p) this.versionPromise = undefined;
+        },
+      );
+    }
+    return this.versionPromise;
+  }
+
+  /**
+   * GHES discovery: the release (true when it is below the minimum) and the rate-limit status. `GET /api/v3/rate_limit`
+   * answers 404 when the instance has rate limiting disabled; that is "unlimited", not a failure (no budget is
+   * reported, and the governor keeps pacing with the static bucket seeds).
+   */
+  private async probeGhes(signal: AbortSignal): Promise<boolean> {
+    const version = await this.instanceVersion(signal);
+    try {
+      await this.t.rest(this.t.url('/rate_limit'), signal);
+    } catch (e) {
+      if (failureOf(e)?.kind !== 'NotFound') throw e;
+      this.deps.logger.info({ provider: 'github', stream: 'rate_limit' }, 'rate limiting is disabled on this instance');
+    }
+    return version !== null && !meetsMinimumGhesVersion(version);
   }
 
   private viewer(signal: AbortSignal): Promise<Viewer> {
@@ -305,8 +386,9 @@ export class GithubAdapter implements ProviderAdapter {
       this.deps.logger.warn({ provider: 'github', stream: 'viewer_emails', error: err.kind }, 'email list unavailable; using noreply aliases only');
     }
     // Commits made through the web UI or with "keep my email private" use these addresses.
-    if (v.databaseId !== null) list.push({ email: `${v.databaseId}+${v.login}@${NOREPLY_DOMAIN}`, verified: true });
-    list.push({ email: `${v.login}@${NOREPLY_DOMAIN}`, verified: true });
+    const noreply = this.instance.noreplyDomain;
+    if (v.databaseId !== null) list.push({ email: `${v.databaseId}+${v.login}@${noreply}`, verified: true });
+    list.push({ email: `${v.login}@${noreply}`, verified: true });
     const seen = new Map<string, { email: string; verified: boolean }>();
     for (const e of list) {
       const key = normalizeEmail(e.email);
@@ -770,6 +852,9 @@ export class GithubAdapter implements ProviderAdapter {
   // ---------- contributions ----------
 
   async getContributionCalendar(q: { from: InstantUtc; to: InstantUtc }, signal: AbortSignal): Promise<Availability<ContributionCalendarDTO>> {
+    if (this.isGhes && this.knownVersion != null && !meetsMinimumGhesVersion(this.knownVersion)) {
+      return unavailable('instance_version_too_old');
+    }
     if (this.isApp) return unavailable('auth_type_limitation');
     const fromDate = q.from.slice(0, 10);
     const toDate = q.to.slice(0, 10);
@@ -790,7 +875,10 @@ export class GithubAdapter implements ProviderAdapter {
         }
       }
     } catch (e) {
-      if (failureOf(e)?.kind === 'Forbidden') return unavailable('insufficient_permission');
+      const kind = failureOf(e)?.kind;
+      if (kind === 'Forbidden') return unavailable('insufficient_permission');
+      // GHES releases whose contributionsCollection rejects the query (GraphQL errors, or a shape the schema refuses).
+      if (this.isGhes && kind === 'InvalidResponse') return unavailable('instance_version_too_old');
       throw e;
     }
     const dto: ContributionCalendarDTO = {

@@ -1,0 +1,31 @@
+{
+  "description": "GitHub Enterprise Server at https://ghe.example.com (REST under /api/v3, GraphQL at /api/graphql). GET /user for a fine-grained PAT: no x-oauth-scopes header, expiration header present.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://ghe.example.com/api/v3/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "github-authentication-token-expiration": "2026-12-31 00:00:00 UTC",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "login": "octocat-1",
+          "id": 10001,
+          "node_id": "U_kgDOAAAnEQ",
+          "type": "User",
+          "name": "User One"
+        }
+      }
+    }
+  ]
+}

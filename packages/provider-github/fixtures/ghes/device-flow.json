@@ -1,0 +1,101 @@
+{
+  "description": "GitHub Enterprise Server at https://ghe.example.com (REST under /api/v3, GraphQL at /api/graphql). OAuth on the instance origin. Device flow: code, then authorization_pending, slow_down (interval 10), then a token.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://ghe.example.com/login/device/code"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "device_code": "synthetic-device-code",
+          "user_code": "WDJB-MJHT",
+          "verification_uri": "https://ghe.example.com/login/device",
+          "expires_in": 900,
+          "interval": 5
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://ghe.example.com/login/oauth/access_token"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "error": "authorization_pending",
+          "error_description": "The authorization request is still pending."
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://ghe.example.com/login/oauth/access_token"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "error": "slow_down",
+          "error_description": "Too many requests.",
+          "interval": 10
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://ghe.example.com/login/oauth/access_token"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "access_token": "synthetic-access-1",
+          "expires_in": 28800,
+          "refresh_token": "synthetic-refresh-1",
+          "refresh_token_expires_in": 15897600,
+          "token_type": "bearer",
+          "scope": ""
+        }
+      }
+    }
+  ]
+}

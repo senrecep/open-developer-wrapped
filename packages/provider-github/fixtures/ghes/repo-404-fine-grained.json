@@ -1,0 +1,124 @@
+{
+  "description": "GitHub Enterprise Server at https://ghe.example.com (REST under /api/v3, GraphQL at /api/graphql). A repository outside the fine-grained PAT selection: REST 404 and GraphQL repository null with NOT_FOUND.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://ghe.example.com/api/v3/repos/octo-org/private-tools/commits/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "message": "Not Found"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://ghe.example.com/api/v3/repos/octo-org/private-tools/languages"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4000",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "1000",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "message": "Not Found"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://ghe.example.com/api/graphql",
+        "graphql": {
+          "documentId": "repoRefs",
+          "variables": {
+            "owner": "octo-org",
+            "name": "private-tools",
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "data": {
+            "repository": null
+          },
+          "errors": [
+            {
+              "type": "NOT_FOUND",
+              "path": [
+                "repository"
+              ],
+              "message": "Could not resolve to a Repository with the name 'octo-org/private-tools'."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://ghe.example.com/api/graphql",
+        "graphql": {
+          "documentId": "viewerRepositories",
+          "variables": {
+            "first": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "date": "Mon, 01 Jun 2026 00:00:00 GMT",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-reset": "1780275600",
+          "x-ratelimit-used": "10",
+          "x-github-enterprise-version": "3.22.0"
+        },
+        "body": {
+          "data": {
+            "viewer": {
+              "repositories": {
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": null
+                },
+                "nodes": []
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -305,3 +305,16 @@ export const GRAPHQL_DOCUMENTS = Object.freeze({
 export type GraphqlDocumentId = keyof typeof GRAPHQL_DOCUMENTS;
 
 export const GRAPHQL_DOCUMENT_IDS = Object.keys(GRAPHQL_DOCUMENTS) as GraphqlDocumentId[];
+
+/**
+ * GitHub Enterprise Server documents: the github.com set with one field renamed. GHES has no
+ * `Commit.changedFilesIfAvailable` (github.com only); its `Commit.changedFiles` carries the same count.
+ */
+export const GRAPHQL_DOCUMENTS_GHES: Readonly<Record<GraphqlDocumentId, string>> = Object.freeze(
+  Object.fromEntries(
+    GRAPHQL_DOCUMENT_IDS.map((id) => [id, GRAPHQL_DOCUMENTS[id].replaceAll('changedFilesIfAvailable', 'changedFiles')]),
+  ) as Record<GraphqlDocumentId, string>,
+);
+
+/** The persisted documents of one deployment (github.com or GHES). */
+export type GraphqlDocumentSet = Readonly<Record<GraphqlDocumentId, string>>;
