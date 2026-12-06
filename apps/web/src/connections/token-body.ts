@@ -26,7 +26,7 @@ export function extraFieldValue(raw: string, inputType: "email" | "text"): strin
  * Returns null while a listed field is missing or invalid.
  */
 export function tokenConnectBody(
-  base: { provider: string; authMethodId: string; token: string; acknowledgeWriteScope?: boolean },
+  base: { provider: string; authMethodId: string; token: string; acknowledgeWriteScope?: boolean; instanceBaseUrl?: string },
   fields: readonly TokenExtraField[],
   values: Readonly<Partial<Record<TokenExtraField, string>>>,
   inputType: (field: TokenExtraField) => "email" | "text",

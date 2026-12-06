@@ -1,10 +1,12 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router";
-import type { AuthMethodView, ConnectionView } from "../api-client";
+import { api, errorMessage, type AuthMethodView, type ConnectionView } from "../api-client";
 import { authMethodLabel, writeScopeWarning } from "../capability-presentation";
 import { CONNECTION_STATUS_TONE, connectionStatusLabel, outcomeLabel, runProgress } from "../components/labels";
 import { formatDate, formatDateTime, formatTime, isFuture, relativeTime } from "../components/time";
 import { CapabilitiesSection } from "./CapabilitiesSection";
+import { ErrorText, onSubmit } from "../ui";
+import { MAX_CONNECTION_LABEL_LENGTH, ownLabel, renameBody } from "./connection-labels";
 import { CoverageSection } from "./CoverageSection";
 
 const EXPIRY_WARN_MS = 14 * 86_400_000;
@@ -18,8 +20,71 @@ function TokenExpiry({ iso }: { iso: string | null }) {
   return <span className={soon ? "warn-text" : undefined}>{formatDate(iso)} ({relativeTime(iso)})</span>;
 }
 
-export function ConnectionCard({ connection: c, method, providerName, busy, onSyncNow, onCancel, onDisconnect, onChanged }: {
+/** The connection's name with an inline form to change or clear it (PATCH /api/connections/:id). */
+function NameFact({ connection: c, onChanged }: { connection: ConnectionView; onChanged: () => void }) {
+  const inputId = useId();
+  const current = ownLabel(c);
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(current ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const body = renameBody(value);
+
+  async function save() {
+    if (body === null) {
+      setError(`Use at most ${MAX_CONNECTION_LABEL_LENGTH} characters, without line breaks or control characters.`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.renameConnection(c.id, body.label);
+      setEditing(false);
+      onChanged();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!editing) {
+    return (
+      <span className="row-start">
+        <span>{current ?? <span className="muted">None</span>}</span>
+        <button type="button" className="btn secondary" onClick={() => { setValue(current ?? ""); setError(null); setEditing(true); }}>
+          {current === null ? "Add name" : "Rename"}
+        </button>
+      </span>
+    );
+  }
+  return (
+    <form className="stack" onSubmit={onSubmit(save)}>
+      <label htmlFor={inputId}>Connection name</label>
+      <input
+        id={inputId}
+        value={value}
+        maxLength={MAX_CONNECTION_LABEL_LENGTH}
+        autoComplete="off"
+        aria-describedby={`${inputId}-hint`}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <p id={`${inputId}-hint`} className="muted">Shown instead of the login to tell connections apart. Leave empty to remove the name.</p>
+      <ErrorText message={error} />
+      <span className="row-start">
+        <button type="submit" className="btn" disabled={busy}>{busy ? "Saving..." : "Save name"}</button>
+        <button type="button" className="btn secondary" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+      </span>
+    </form>
+  );
+}
+
+export function ConnectionCard({ connection: c, title, detail, method, providerName, busy, onSyncNow, onCancel, onDisconnect, onChanged }: {
   connection: ConnectionView;
+  /** What tells it apart from the provider's other connections (connectionDetail), for sentences naming the login. */
+  detail?: string;
+  /** The connection's name on screen (connectionLabels): "<Provider> · <name or login>", with the instance if needed. */
+  title?: string | undefined;
   method: AuthMethodView | undefined;
   providerName: string;
   busy: boolean;
@@ -38,7 +103,7 @@ export function ConnectionCard({ connection: c, method, providerName, busy, onSy
   return (
     <article className="card stack connection" data-connection-id={c.id} aria-labelledby={titleId}>
       <div className="row">
-        <h3 id={titleId}>{providerName} · {c.login}</h3>
+        <h3 id={titleId}>{title ?? `${providerName} · ${c.login}`}</h3>
         <span className={`badge ${tone}`}>{connectionStatusLabel(c.status)}</span>
       </div>
 
@@ -50,6 +115,16 @@ export function ConnectionCard({ connection: c, method, providerName, busy, onSy
       )}
 
       <dl className="facts">
+        <dt>Account</dt>
+        <dd>{c.login}</dd>
+        {c.instanceLabel !== undefined && c.instanceLabel !== "" && (
+          <>
+            <dt>Instance</dt>
+            <dd>{c.instanceLabel}</dd>
+          </>
+        )}
+        <dt>Name</dt>
+        <dd><NameFact connection={c} onChanged={onChanged} /></dd>
         <dt>Method</dt>
         <dd>{authMethodLabel(c.provider, c.authMethodId)}</dd>
         <dt>Token expires</dt>
@@ -72,7 +147,7 @@ export function ConnectionCard({ connection: c, method, providerName, busy, onSy
       {run && progress && (
         <div className="stack">
           <div className="progress-row">
-            <progress max={Math.max(progress.total, 1)} value={progress.done} aria-label={`Sync progress for ${c.login}`} />
+            <progress max={Math.max(progress.total, 1)} value={progress.done} aria-label={`Sync progress for ${c.login}${detail ?? ""}`} />
             <span>{progress.done} of {progress.total} jobs done</span>
           </div>
           {isFuture(run.waitingUntil) && (

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { api, errorMessage, type AuthMethodView, type ConnectionView, type ProviderView, type TokenExtraField } from "../api-client";
+import { api, errorMessage, type AuthMethodView, type ConnectionView, type InstanceView, type ProviderView, type TokenExtraField } from "../api-client";
 import {
   authMethodPresentation,
   coverageScopeLabel,
@@ -28,6 +28,15 @@ export function orderMethods(methods: readonly AuthMethodView[]): { readOnly: Au
   };
 }
 
+/**
+ * The instances to offer for `provider`, primary first. An older server sends none: its single instance is the
+ * provider's own method list.
+ */
+export function instancesOf(provider: ProviderView): InstanceView[] {
+  const list = provider.instances ?? [];
+  return list.length > 0 ? list : [{ baseUrl: "", label: "", primary: true, authMethods: provider.authMethods }];
+}
+
 export function AddConnectionPanel({ providers, onConnected }: { providers: Async<{ providers: ProviderView[] }>; onConnected: Connected }) {
   const selectId = useId();
   const [providerId, setProviderId] = useState("");
@@ -50,19 +59,47 @@ export function AddConnectionPanel({ providers, onConnected }: { providers: Asyn
               ))}
             </select>
           </div>
-          <MethodList key={provider.id} provider={provider} onConnected={onConnected} />
+          <InstancePicker key={provider.id} provider={provider} onConnected={onConnected} />
         </>
       )}
     </section>
   );
 }
 
-function MethodList({ provider, onConnected }: { provider: ProviderView; onConnected: Connected }) {
-  const { readOnly, readWrite } = orderMethods(provider.authMethods);
+/** With several instances of the provider, which one to connect to; the methods below are that instance's. */
+function InstancePicker({ provider, onConnected }: { provider: ProviderView; onConnected: Connected }) {
+  const selectId = useId();
+  const instances = instancesOf(provider);
+  const [baseUrl, setBaseUrl] = useState("");
+  const instance = instances.find((i) => i.baseUrl === baseUrl) ?? instances[0];
+  if (instance === undefined) return null;
+  return (
+    <>
+      {instances.length > 1 && (
+        <div className="field">
+          <label htmlFor={selectId}>Instance</label>
+          <select id={selectId} value={instance.baseUrl} aria-describedby={`${selectId}-hint`} onChange={(e) => setBaseUrl(e.target.value)}>
+            {instances.map((i) => (
+              <option key={i.baseUrl} value={i.baseUrl}>{i.label}</option>
+            ))}
+          </select>
+          <p id={`${selectId}-hint`} className="muted">
+            This server connects to several {providerLabel(provider.id, provider.displayName)} instances. Browser sign-in, where this server offers it, works on {instances.find((i) => i.primary)?.label ?? instances[0]?.label}
+            only; the other instances take a token.
+          </p>
+        </div>
+      )}
+      <MethodList key={instance.baseUrl} provider={provider} instance={instance} onConnected={onConnected} />
+    </>
+  );
+}
+
+function MethodList({ provider, instance, onConnected }: { provider: ProviderView; instance: InstanceView; onConnected: Connected }) {
+  const { readOnly, readWrite } = orderMethods(instance.authMethods);
   return (
     <div className="stack">
       {readOnly.length === 0 && <p className="muted">No read-only sign-in method is available for this code host.</p>}
-      {readOnly.map((m) => <MethodCard key={m.id} provider={provider} method={m} onConnected={onConnected} />)}
+      {readOnly.map((m) => <MethodCard key={m.id} provider={provider} instance={instance} method={m} onConnected={onConnected} />)}
       {readWrite.length > 0 && (
         <details className="optin">
           <summary>Full coverage (opt-in, grants write access)</summary>
@@ -71,7 +108,7 @@ function MethodList({ provider, onConnected }: { provider: ProviderView; onConne
               Only choose this if the read-only methods above cannot reach repositories you need. The credential can write to your repositories,
               so the connection keeps a permanent warning until you disconnect it.
             </p>
-            {readWrite.map((m) => <MethodCard key={m.id} provider={provider} method={m} onConnected={onConnected} />)}
+            {readWrite.map((m) => <MethodCard key={m.id} provider={provider} instance={instance} method={m} onConnected={onConnected} />)}
           </div>
         </details>
       )}
@@ -79,7 +116,7 @@ function MethodList({ provider, onConnected }: { provider: ProviderView; onConne
   );
 }
 
-function MethodCard({ provider, method, onConnected }: { provider: ProviderView; method: AuthMethodView; onConnected: Connected }) {
+function MethodCard({ provider, instance, method, onConnected }: { provider: ProviderView; instance: InstanceView; method: AuthMethodView; onConnected: Connected }) {
   const titleId = useId();
   const p = authMethodPresentation(provider.id, method.id, method);
   const name = providerLabel(provider.id, provider.displayName);
@@ -104,7 +141,7 @@ function MethodCard({ provider, method, onConnected }: { provider: ProviderView;
       {!method.available ? (
         <p className="muted" role="note">Unavailable: {p.unavailableHint}</p>
       ) : method.kind === "token" ? (
-        <TokenForm provider={provider} providerName={name} method={method} presentation={p} onConnected={onConnected} />
+        <TokenForm provider={provider} providerName={name} instance={instance} method={method} presentation={p} onConnected={onConnected} />
       ) : (
         <OAuthMethod provider={provider} providerName={name} method={method} onConnected={onConnected} />
       )}
@@ -127,9 +164,10 @@ function WriteAck({ providerId, checked, onChange }: { providerId: string; check
  * Token entry. The input is uncontrolled and has no `name`: the token is never held in React state, never written to
  * the DOM `value` attribute, never put in a URL or web storage, and the field is emptied as soon as it is submitted.
  */
-function TokenForm({ provider, providerName, method, presentation, onConnected }: {
+function TokenForm({ provider, providerName, instance, method, presentation, onConnected }: {
   provider: ProviderView;
   providerName: string;
+  instance: InstanceView;
   method: AuthMethodView;
   presentation: MethodPresentation;
   onConnected: Connected;
@@ -164,7 +202,8 @@ function TokenForm({ provider, providerName, method, presentation, onConnected }
     input.value = "";
     setHasToken(false);
     if (token === "" || (needsAck && !ack)) return;
-    const base = { provider: provider.id, authMethodId: method.id, token };
+    // The primary instance is the default: only another instance is named in the body.
+    const base = { provider: provider.id, authMethodId: method.id, token, ...(instance.primary ? {} : { instanceBaseUrl: instance.baseUrl }) };
     const body = tokenConnectBody(needsAck ? { ...base, acknowledgeWriteScope: true } : base, fields, extra, (f) => fieldText(f).inputType);
     if (body === null) {
       setError("Fill in every field above before connecting.");

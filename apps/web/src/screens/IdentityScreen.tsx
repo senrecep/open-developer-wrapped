@@ -3,6 +3,7 @@ import { Link, Navigate } from "react-router";
 import { api, errorMessage, type AliasView, type IdentityMutationResponse, type Me } from "../api-client";
 import { aliasKindLabel, aliasSourceLabel, providerLabel } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { connectionLabels as namesOf } from "../connections/connection-labels";
 import { useAsync } from "../components/useAsync";
 import { IDLE_POLL_MS, usePolled } from "../components/usePolled";
 import { evidenceText, looksLikeEmail, reattributionMessage } from "../identity/messages";
@@ -37,7 +38,7 @@ function Identity({ me }: { me: Me }) {
   const connectionLabels = useMemo(() => {
     const names = new Map((providers.status === "ok" ? providers.value.providers : []).map((p) => [p.id, p.displayName] as const));
     const list = connections.status === "ok" ? connections.value.connections : [];
-    return new Map(list.map((c) => [c.id, `${providerLabel(c.provider, names.get(c.provider))} · ${c.login}`] as const));
+    return namesOf(list, (id) => providerLabel(id, names.get(id)));
   }, [connections, providers]);
   const connectionOf = (a: AliasView) => (a.connectionId ? (connectionLabels.get(a.connectionId) ?? "") : "");
 

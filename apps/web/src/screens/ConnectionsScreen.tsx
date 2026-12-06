@@ -8,6 +8,7 @@ import { useAsync } from "../components/useAsync";
 import { ACTIVE_POLL_MS, IDLE_POLL_MS, usePolled } from "../components/usePolled";
 import { AddConnectionPanel } from "../connections/AddConnectionPanel";
 import { ConnectionCard } from "../connections/ConnectionCard";
+import { connectionDetail, connectionLabels } from "../connections/connection-labels";
 import { disconnectNotice } from "../connections/disconnect-notice";
 import { DisconnectDialog } from "../connections/DisconnectDialog";
 import { ErrorText } from "../ui";
@@ -45,7 +46,15 @@ function Connections({ me }: { me: Me }) {
   const providerList = providers.status === "ok" ? providers.value.providers : [];
   const providerNames = useMemo(() => new Map(providerList.map((p) => [p.id, p.displayName])), [providerList]);
   const nameOf = (id: string) => providerLabel(id, providerNames.get(id));
-  const methodOf = (c: ConnectionView) => providerList.find((p) => p.id === c.provider)?.authMethods.find((m) => m.id === c.authMethodId);
+  // A connection of an extra instance uses that instance's methods (P8-A31); older servers list none.
+  const methodOf = (c: ConnectionView) => {
+    const p = providerList.find((x) => x.id === c.provider);
+    const instance = p?.instances?.find((i) => i.baseUrl === c.instanceBaseUrl);
+    return (instance?.authMethods ?? p?.authMethods)?.find((m) => m.id === c.authMethodId);
+  };
+  const list = conns.status === "ok" ? conns.value.connections : [];
+  const titles = connectionLabels(list, nameOf);
+  const detailOf = (c: ConnectionView) => connectionDetail(c, list);
 
   if (conns.status === "error" && isUnauthorized(conns.error)) return <Navigate to="/login" replace />;
   if (conns.status === "ok" && isUnauthorized(conns.refreshError)) return <Navigate to="/login" replace />;
@@ -65,22 +74,21 @@ function Connections({ me }: { me: Me }) {
   const syncNow = (c: ConnectionView) =>
     withBusy(c.id, async () => {
       const res = await api.syncNow(c.id);
-      push(res.deduped ? { tone: "info", text: `A sync is already running for ${c.login}.` } : { tone: "ok", text: `Sync started for ${c.login}.` });
+      push(res.deduped ? { tone: "info", text: `A sync is already running for ${c.login}${detailOf(c)}.` } : { tone: "ok", text: `Sync started for ${c.login}${detailOf(c)}.` });
     });
 
   const cancel = (c: ConnectionView) =>
     withBusy(c.id, async () => {
       if (!c.activeRun) return;
       const res = await api.cancelRun(c.activeRun.runId);
-      push(res.cancelled ? { tone: "ok", text: `Sync cancelled for ${c.login}.` } : { tone: "info", text: `The sync for ${c.login} had already finished.` });
+      push(res.cancelled ? { tone: "ok", text: `Sync cancelled for ${c.login}${detailOf(c)}.` } : { tone: "info", text: `The sync for ${c.login}${detailOf(c)} had already finished.` });
     });
 
   function connected(c: ConnectionView) {
-    push({ tone: "ok", text: `Connected ${nameOf(c.provider)} account ${c.login}. The first sync has started.` });
+    const where = c.instanceLabel !== undefined && list.some((x) => x.provider === c.provider && x.instanceLabel !== c.instanceLabel) ? ` on ${c.instanceLabel}` : "";
+    push({ tone: "ok", text: `Connected ${nameOf(c.provider)} account ${c.login}${where}. The first sync has started.` });
     reload();
   }
-
-  const list = conns.status === "ok" ? conns.value.connections : [];
 
   return (
     <div className="stack">
@@ -98,6 +106,8 @@ function Connections({ me }: { me: Me }) {
           <ConnectionCard
             key={c.id}
             connection={c}
+            title={titles.get(c.id)}
+            detail={detailOf(c)}
             method={methodOf(c)}
             providerName={nameOf(c.provider)}
             busy={busyId === c.id}
@@ -122,6 +132,7 @@ function Connections({ me }: { me: Me }) {
         <DisconnectDialog
           connection={disconnecting}
           providerName={nameOf(disconnecting.provider)}
+          detail={detailOf(disconnecting)}
           onClose={() => setDisconnecting(null)}
           onDone={(result) => {
             push(disconnectNotice(result, disconnecting.provider, nameOf(disconnecting.provider), disconnecting.login));

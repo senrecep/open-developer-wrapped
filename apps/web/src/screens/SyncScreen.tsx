@@ -3,6 +3,7 @@ import { Navigate, useSearchParams } from "react-router";
 import { api, errorMessage, type ConnectionView, type Me, type RunView, type SyncOverview } from "../api-client";
 import { issueHint, issueLabel, jobTypeLabel, providerLabel, rateLimitBucketLabel } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { connectionLabels } from "../connections/connection-labels";
 import { isRunActive, jobStateLabel, runProgress, runStatusLabel, triggerLabel } from "../components/labels";
 import { NoticeList, useNotices } from "../components/Notices";
 import { formatDateTime, formatTime, isFuture, relativeTime } from "../components/time";
@@ -34,10 +35,8 @@ function Sync({ me }: { me: Me }) {
     [providers],
   );
   const connList: ConnectionView[] = connections.status === "ok" ? connections.value.connections : [];
-  const connLabel = (id: string) => {
-    const c = connList.find((x) => x.id === id);
-    return c ? `${providerLabel(c.provider, providerNames.get(c.provider))} · ${c.login}` : id;
-  };
+  const connNames = connectionLabels(connList, (p) => providerLabel(p, providerNames.get(p)));
+  const connLabel = (id: string) => connNames.get(id) ?? id;
 
   if (overview.status === "error" && isUnauthorized(overview.error)) return <Navigate to="/login" replace />;
   if (overview.status === "ok" && isUnauthorized(overview.refreshError)) return <Navigate to="/login" replace />;

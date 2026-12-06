@@ -11,6 +11,7 @@ import {
   unavailableReasonLabel,
 } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { connectionLabels } from "../connections/connection-labels";
 import { BarChart } from "../components/charts/BarChart";
 import { Donut } from "../components/charts/Donut";
 import { Funnel } from "../components/charts/Funnel";
@@ -75,8 +76,9 @@ function Dashboard({ me }: { me: Me }) {
   const [nonce, setNonce] = useState(0);
   const state = useDashboard(search, nonce);
   const connections = useAsync(() => api.connections().catch(() => ({ connections: [] })), []);
-  const logins = useMemo(
-    () => new Map((connections.status === "ok" ? connections.value.connections : []).map((c) => [c.id, c.login] as const)),
+  // "<Provider> · <name or login>", with the instance when one provider spans several (P8-A31).
+  const names = useMemo(
+    () => connectionLabels(connections.status === "ok" ? connections.value.connections : [], (id) => providerLabel(id)),
     [connections],
   );
 
@@ -100,7 +102,7 @@ function Dashboard({ me }: { me: Me }) {
       )}
       {state.status === "ok" &&
         (isReady(state.value) ? (
-          <ReadyDashboard model={state.value} search={search} update={update} logins={logins} busy={state.refreshing} />
+          <ReadyDashboard model={state.value} search={search} update={update} names={names} busy={state.refreshing} />
         ) : (
           <EmptyDashboard count={connectionCount(state.value)} year={search.year} />
         ))}
@@ -144,13 +146,13 @@ function ReadyDashboard({
   model,
   search,
   update,
-  logins,
+  names,
   busy,
 }: {
   model: DashboardViewModel;
   search: DashboardSearch;
   update: (next: Partial<DashboardSearch>) => void;
-  logins: ReadonlyMap<string, string>;
+  names: ReadonlyMap<string, string>;
   busy: boolean;
 }) {
   const yearId = useId();
@@ -164,9 +166,9 @@ function ReadyDashboard({
   const selectedIds = header.providers.filter((p) => p.selected).map((p) => p.connectionId as string);
   const sameProvider = (id: string) => header.providers.filter((p) => p.providerId === id).length > 1;
   const chipLabel = (connectionId: string, providerId: string) => {
-    const login = logins.get(connectionId);
+    const known = names.get(connectionId);
     const name = providerLabel(providerId);
-    return login ? `${name} · ${login}` : sameProvider(providerId) ? `${name} (${allIds.indexOf(connectionId) + 1})` : name;
+    return known ?? (sameProvider(providerId) ? `${name} (${allIds.indexOf(connectionId) + 1})` : name);
   };
 
   return (
@@ -547,6 +549,12 @@ function ProviderSplit({ rows, chipLabel }: { rows: DashboardViewModel["provider
   return (
     <section className="stack" aria-labelledby={id}>
       <h2 id={id}>By connection</h2>
+      {rows.length > 1 && (
+        <p className="muted">
+          Each connection shows what it sees. A commit, pull request or review reached through two connections (two accounts
+          or two instances with the same repository) appears under both but counts once in the totals above.
+        </p>
+      )}
       <ul className="split-cards">
         {rows.map((r) => (
           <li key={r.connectionId} className="card stack">

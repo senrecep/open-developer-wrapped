@@ -116,7 +116,27 @@ export interface AuthMethodView {
 export type TokenExtraField = "email" | "username";
 export type TokenExpiryRule = "mandatory" | "optional" | "none";
 
-export interface ProviderView { id: string; displayName: string; authMethods: AuthMethodView[] }
+/**
+ * One instance of a provider this server serves (P8-A31): github.com and a GitHub Enterprise Server, or several GitLab
+ * instances. An extra (non-primary) instance offers token methods only.
+ */
+export interface InstanceView {
+  /** Send it as `instanceBaseUrl` to connect to this instance. */
+  baseUrl: string;
+  /** Host (and path) to show, e.g. `github.com`. */
+  label: string;
+  primary: boolean;
+  authMethods: AuthMethodView[];
+}
+
+export interface ProviderView {
+  id: string;
+  displayName: string;
+  /** The primary instance's methods. */
+  authMethods: AuthMethodView[];
+  /** Every instance, primary first; absent on older servers (one instance). */
+  instances?: InstanceView[];
+}
 export interface ProvidersResponse { providers: ProviderView[] }
 
 export type ConnectionStatus = "active" | "needs_reauth" | "pending_approval" | "rate_limited" | "error" | "disabled";
@@ -142,6 +162,12 @@ export interface ConnectionView {
   id: string;
   provider: string;
   login: string;
+  /** The instance root the connection belongs to; absent on older servers. */
+  instanceBaseUrl?: string;
+  /** Host (and path) of that instance, e.g. `github.com`; absent on older servers. */
+  instanceLabel?: string;
+  /** The user's name for the connection (PATCH /api/connections/:id); null or absent when it has none. */
+  label?: string | null;
   authMethodId: string;
   status: ConnectionStatus;
   writeCapable: boolean;
@@ -193,6 +219,8 @@ export interface TokenConnectRequest {
   authMethodId: string;
   token: string;
   acknowledgeWriteScope?: boolean;
+  /** The instance to connect to (an `InstanceView.baseUrl`); omitted for the primary instance. */
+  instanceBaseUrl?: string;
   /** Sent exactly when the method's `extraFields` lists the field (the server rejects the others). */
   username?: string;
   email?: string;
@@ -392,12 +420,14 @@ export const api = {
   connections: () => request<ConnectionsResponse>("GET", "/api/connections"),
   /** The token travels only in this request body; callers must not keep it after the promise settles. */
   connectToken: (b: TokenConnectRequest) => request<{ connection: ConnectionView }>("POST", "/api/connections/token", b),
-  deviceStart: (b: { provider: string; authMethodId: string }) => request<DeviceStartResponse>("POST", "/api/connections/device/start", b),
+  deviceStart: (b: { provider: string; authMethodId: string; instanceBaseUrl?: string }) => request<DeviceStartResponse>("POST", "/api/connections/device/start", b),
   devicePoll: (flowId: string) => request<DevicePollResponse>("POST", "/api/connections/device/poll", { flowId }),
   /** Full-page navigation target for the OAuth web flow (the server redirects to the provider). */
   /** Web-flow start: a browser navigation (the server redirects to the provider), not a fetch. */
   oauthStartUrl: (provider: string, authMethodId: string) =>
     `/api/connections/oauth/${enc(provider)}/start?authMethodId=${enc(authMethodId)}`,
+  /** `{ label: "Work" }` names the connection, `{ label: null }` clears its name. */
+  renameConnection: (id: string, label: string | null) => request<{ connection: ConnectionView }>("PATCH", `/api/connections/${enc(id)}`, { label }),
   disconnect: (id: string, data: "keep" | "delete") => request<DisconnectResponse>("DELETE", `/api/connections/${enc(id)}?data=${data}`),
   syncNow: (id: string) => request<SyncRequestResponse>("POST", `/api/connections/${enc(id)}/sync`),
   cancelRun: (runId: string) => request<CancelRunResponse>("POST", `/api/sync/runs/${enc(runId)}/cancel`),
@@ -440,6 +470,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   provider_not_configured: "This sign-in method is not configured on this server.",
   method_unavailable: "This sign-in method is not configured on this server.",
   instance_version_too_old: "This server's provider instance is older than the minimum version ODW supports.",
+  unknown_instance: "This server is not configured for that code host instance. Reload the page and pick one from the list.",
   // Device and web flows (also the ?error= code on the OAuth return URL).
   flow_not_found: "The sign-in flow expired. Start again.",
   flow_expired: "The sign-in flow expired. Start again.",

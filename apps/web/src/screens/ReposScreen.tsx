@@ -16,6 +16,7 @@ import {
 } from "../api-client";
 import { issueBadgeLabel, issueHint, issueLabel, providerLabel } from "../capability-presentation";
 import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { connectionLabels as namesOf } from "../connections/connection-labels";
 import { NoticeList, useNotices } from "../components/Notices";
 import { relativeTime } from "../components/time";
 import { useAsync } from "../components/useAsync";
@@ -99,7 +100,7 @@ function Repos({ me }: { me: Me }) {
   const connectionLabels = useMemo(() => {
     const names = new Map((providers.status === "ok" ? providers.value.providers : []).map((p) => [p.id, p.displayName] as const));
     const list = connections.status === "ok" ? connections.value.connections : [];
-    return new Map(list.map((c) => [c.id, `${providerLabel(c.provider, names.get(c.provider))} · ${c.login}`] as const));
+    return namesOf(list, (id) => providerLabel(id, names.get(id)));
   }, [connections, providers]);
   const connectionOf = (r: RepoListItem) => connectionLabels.get(r.connectionId) ?? providerLabel(r.providerId);
 

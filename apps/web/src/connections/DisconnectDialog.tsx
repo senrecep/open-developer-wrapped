@@ -6,9 +6,11 @@ import { ErrorText, onSubmit } from "../ui";
  * Disconnect confirmation. Keeping synced data is the default; deleting it requires typing the account login.
  * The credential is always deleted; the server asks the provider to revoke it where the provider allows this.
  */
-export function DisconnectDialog({ connection, providerName, onClose, onDone }: {
+export function DisconnectDialog({ connection, providerName, detail = "", onClose, onDone }: {
   connection: ConnectionView;
   providerName: string;
+  /** What tells it apart from the provider's other connections (connectionDetail), e.g. ` on ghe.example.com`. */
+  detail?: string;
   onClose: () => void;
   onDone: (result: DisconnectResponse) => void;
 }) {
@@ -51,7 +53,7 @@ export function DisconnectDialog({ connection, providerName, onClose, onDone }: 
       }}
     >
       <form className="stack" onSubmit={onSubmit(submit)}>
-        <h2 id={titleId}>Disconnect {providerName} account {connection.login}?</h2>
+        <h2 id={titleId}>Disconnect {providerName} account {connection.login}{detail}?</h2>
         <p>
           The stored credential is deleted from this server and ODW asks {providerName} to revoke it where the provider allows this. To
           sync this account again you will have to connect it again.
