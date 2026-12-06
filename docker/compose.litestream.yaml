@@ -1,0 +1,45 @@
+# Continuous replication of the database with Litestream (opt-in). Run from the repository root:
+#   LITESTREAM_REPLICA_URL=s3://bucket/odw docker compose -f docker/compose.yaml -f docker/compose.litestream.yaml up -d
+#
+# !!! WARNING: replicas hold your private metadata (repository names, activity, aliases) in PLAINTEXT, and they keep
+# !!! deleted data until their retention expires: "Delete everything" in the app does not reach them. Encrypt the
+# !!! target storage (server-side encryption on the bucket, an encrypted disk for file:// targets) and restrict who
+# !!! can read it. Litestream's own encryption is not used (open question OQ-SEC3).
+# The master key file is never replicated: this service does not mount odw-secrets. Back the key up separately; a
+# replica restored without it keeps the metadata but cannot decrypt the stored provider credentials.
+#
+# Image: litestream/litestream:0.5.19, the newest tag on Docker Hub when this overlay was written. Verified on
+# 2026-12-06 with `docker manifest inspect litestream/litestream:0.5.19` (multi-arch index: linux/amd64,
+# linux/arm64); 0.5.20 and 0.6.0 did not exist. Litestream 0.5 takes a single `replica` per database
+# (docker/litestream.yml). Its entrypoint is the litestream binary, so `command` holds only the arguments.
+# Smoke-tested the same day: `replicate` ran and wrote snapshots with the user, read-only root, tmpfs and dropped
+# capabilities below. CI validates this overlay with `docker compose config` only; it is not started there.
+#
+# Credentials for S3-compatible targets come from LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY in the
+# environment (or an .env file next to the compose files that is never committed). A file:// target needs its own
+# volume mounted at that path, because this container's root filesystem is read-only.
+services:
+  litestream:
+    image: litestream/litestream:0.5.19
+    restart: unless-stopped
+    depends_on:
+      - odw
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    # Same uid as the node user that owns /data in the odw image, so Litestream can read the database and write its
+    # WAL bookkeeping next to it.
+    user: "1000:1000"
+    environment:
+      LITESTREAM_REPLICA_URL: ${LITESTREAM_REPLICA_URL:?set LITESTREAM_REPLICA_URL, e.g. s3://bucket/odw}
+      # Passed through from the shell (or .env) only when set there; never written into this file.
+      LITESTREAM_ACCESS_KEY_ID:
+      LITESTREAM_SECRET_ACCESS_KEY:
+    volumes:
+      - odw-data:/data
+      - ./litestream.yml:/etc/litestream.yml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

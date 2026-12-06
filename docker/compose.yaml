@@ -32,6 +32,12 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Log rotation: at most 5 files of 10 MB each, so process logs cannot fill the disk. Logs never contain tokens or keys.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
 volumes:
   odw-data:

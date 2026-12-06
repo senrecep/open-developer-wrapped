@@ -5,8 +5,8 @@
 #   scripts/check-image.sh [image]        (default image: odw:ci; run from anywhere)
 #
 # Env: ODW_HOST_PORT (default 3999), ODW_CHECK_PROJECT (default odw-imagecheck-$$), ODW_HEALTH_TIMEOUT (s, default 180).
-# Asserts: non-root user, read-only root FS, healthy healthcheck, /secrets 0700 and key file 0600, port published on
-# 127.0.0.1 only, no sources/tests/maps/tsconfig/tsbuildinfo or dev-only packages in the image, and `odw admin create`
+# Asserts: non-root user, OCI version label, read-only root FS, healthy healthcheck, /secrets 0700 and key file 0600,
+# /backups owned by node with mode 0700, port published on 127.0.0.1 only, no sources/tests/maps/tsconfig/tsbuildinfo or dev-only packages in the image, and `odw admin create`
 # via `docker compose exec` followed by a working sign-in. Always removes its containers and volumes.
 set -euo pipefail
 
@@ -34,6 +34,12 @@ case "$user" in ""|root|0|0:*) fail "image user is '${user}'";; esac
 [ "$(dc exec -T odw id -u)" != "0" ] || fail "process runs as uid 0"
 ok "non-root user ($user)"
 
+# 1b. Release version label (Dockerfile ARG ODW_VERSION).
+version="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")"
+case "$version" in ""|"<no value>") fail "image has no org.opencontainers.image.version label";; esac
+echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || fail "image version label '$version' is not a semantic version"
+ok "image version label $version"
+
 # 2. Read-only root filesystem; /data stays writable.
 [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")" = "true" ] || fail "ReadonlyRootfs is not true"
 # /home/node is owned by the runtime user, so only a read-only root FS makes this write fail.
@@ -56,6 +62,10 @@ ok "healthcheck healthy"
 [ "$(dc exec -T odw stat -c %a /secrets)" = "700" ] || fail "/secrets is not 0700"
 [ "$(dc exec -T odw stat -c %a /secrets/odw.key)" = "600" ] || fail "/secrets/odw.key is not 0600"
 ok "/secrets 0700, odw.key 0600"
+
+# 4b. Backup mount point (docker/compose.backup.yaml mounts a volume here, which copies this owner and mode).
+[ "$(dc exec -T odw stat -c '%U %a' /backups)" = "node 700" ] || fail "/backups is not owned by node with mode 0700"
+ok "/backups node 0700"
 
 # 5. Published on loopback only by default.
 bindings="$(docker port "$cid" 3000/tcp)"

@@ -1,0 +1,17 @@
+# Litestream configuration for docker/compose.litestream.yaml (Litestream 0.5 format: one `replica` per database).
+# ${LITESTREAM_REPLICA_URL} is expanded by Litestream from the container environment, e.g. s3://bucket/odw or
+# file:///replica. S3 credentials are read from LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY.
+#
+# WARNING: the replica holds PLAINTEXT private metadata and keeps deleted data until the snapshot retention below
+# expires (and longer if the target storage keeps object versions). Encrypt the target storage. Only the database is
+# replicated; the master key file (/secrets) is never part of a replica.
+
+# How long snapshots (and the WAL needed to restore from them) are kept. Retention is a global setting in 0.5; a
+# `retention` key under `replica` is ignored.
+snapshot:
+  retention: 24h
+
+dbs:
+  - path: /data/odw.db
+    replica:
+      url: ${LITESTREAM_REPLICA_URL}

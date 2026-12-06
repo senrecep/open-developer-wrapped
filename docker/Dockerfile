@@ -48,6 +48,12 @@ RUN cd /out/server \
  && find . -xtype l -delete
 
 FROM node:26-trixie-slim AS runtime
+# Release version for the image label; the release checklist sets it (docker build --build-arg ODW_VERSION=x.y.z).
+ARG ODW_VERSION=1.0.0
+LABEL org.opencontainers.image.title="Open Developer Wrapped" \
+      org.opencontainers.image.description="Self-hosted, privacy-first, read-only developer year in review" \
+      org.opencontainers.image.version=$ODW_VERSION \
+      org.opencontainers.image.licenses=Apache-2.0
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini \
  && rm -rf /var/lib/apt/lists/*
@@ -60,8 +66,9 @@ ENV NODE_ENV=production \
 WORKDIR /app/server
 COPY --from=build --chown=root:root /out/server /app/server
 COPY --from=build --chown=root:root /src/apps/web/dist /app/web
-# Writable state lives only on these two volumes.
-RUN mkdir -p /data /secrets && chown node:node /data /secrets && chmod 700 /secrets
+# Writable state lives only on these volumes. /backups is the mount point of the opt-in backup volume
+# (docker/compose.backup.yaml): a new named volume copies this owner and mode, so backups are private to node.
+RUN mkdir -p /data /secrets /backups && chown node:node /data /secrets /backups && chmod 700 /secrets /backups
 # `odw` CLI on PATH, so the primary first-admin path works: docker compose exec odw odw admin create
 RUN printf '#!/bin/sh\nexec node /app/server/dist/cli/index.js "$@"\n' > /usr/local/bin/odw \
  && chmod 755 /usr/local/bin/odw

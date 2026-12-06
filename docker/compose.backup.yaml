@@ -1,0 +1,24 @@
+# Scheduled local backups (opt-in). Run from the repository root:
+#   docker compose -f docker/compose.yaml -f docker/compose.backup.yaml up -d
+# Adds the odw-backups volume at /backups and sets ODW_BACKUP_DIR, so the daily maintenance job (ODW_MAINTENANCE_CRON,
+# default 03:30) writes a consistent copy of the database there (VACUUM INTO) and deletes copies older than
+# ODW_BACKUP_RETENTION_DAYS (default 7). `docker compose exec odw odw backup now` takes one immediately; restore with
+# `odw restore <file> --yes` while the server is stopped (docs/backup-restore.md).
+#
+# WARNING: backups hold your private metadata (repository names, activity, aliases) in PLAINTEXT, plus the stored
+# provider credentials in encrypted form. Protect the volume and any copy of it like the database itself.
+# The master key is NOT in the backups: it lives on the odw-secrets volume and must be backed up separately. A backup
+# restored without its key keeps the metadata but cannot decrypt the credentials.
+# "Delete everything" in the app does not delete backups; remove them from this volume yourself.
+# Can be combined with docker/compose.caddy.yaml (add another -f).
+services:
+  odw:
+    environment:
+      ODW_BACKUP_DIR: /backups
+      ODW_BACKUP_RETENTION_DAYS: ${ODW_BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      # A new volume takes the owner and mode of /backups in the image (node, 0700).
+      - odw-backups:/backups
+
+volumes:
+  odw-backups:

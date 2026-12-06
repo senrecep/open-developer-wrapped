@@ -63,6 +63,14 @@ module.exports = {
       to: { path: "^packages/", pathNot: [PKG("reports"), PKG("domain")] },
     },
     {
+      name: "R5-web-reports-runtime-share-only",
+      comment:
+        "apps/web may import values only from @odw/reports/share; every other import of packages/reports stays type-only, so analytics never reaches the bundle (P6-A12)",
+      severity: "error",
+      from: { path: "^apps/web/" },
+      to: { path: PKG("reports"), pathNot: "^packages/reports/src/share/", dependencyTypesNot: ["type-only"] },
+    },
+    {
       name: "R6-reports-pure",
       comment: "packages/reports imports analytics and domain only",
       severity: "error",

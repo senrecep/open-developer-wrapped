@@ -29,6 +29,12 @@ jobs:
         run: npx -y pnpm@12.26.0 install --frozen-lockfile
       - name: Dependency audit (production deps, fails on high/critical)
         run: npx -y pnpm@12.26.0 audit --prod --audit-level high
+      # Production deps must use a permissive licence (MIT, ISC, Apache-2.0, BSD, 0BSD, ...); dev deps may also use
+      # MPL-2.0 or CC-BY-4.0. GPL/AGPL/LGPL/SSPL/BUSL, UNKNOWN and WITH exceptions fail.
+      - name: Licence audit
+        run: node scripts/check-licenses.mjs
+      - name: Third-party notices up to date
+        run: node scripts/generate-notices.mjs --check
       - name: Credential guard
         run: node scripts/ci-credential-guard.mjs
       - name: Typecheck (tsc -b)
@@ -69,13 +75,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install
+        run: npx -y pnpm@12.26.0 install --frozen-lockfile
       - name: Build image (no push)
         run: docker build -f docker/Dockerfile -t odw:ci .
+      # `docker compose config` for compose.yaml alone and with the caddy, backup and litestream overlays: hardening,
+      # log rotation, /backups wiring, litestream pinned and kept away from the key volume. Nothing is started.
+      - name: Compose config (all overlays)
+        env:
+          ODW_DOMAIN: odw.example.com
+          LITESTREAM_REPLICA_URL: file:///replica
+        run: npx vitest run scripts/compose-config.test.ts
       # Runs the image through docker/compose.yaml and asserts: non-root user, read-only root FS, healthcheck
       # healthy, /secrets 0700 and key file 0600, loopback-only port, no sources/tests/maps/dev packages,
       # `odw admin create` via compose exec and a working sign-in.
       - name: Image runtime checks
         run: bash scripts/check-image.sh odw:ci
+      # compose.yaml + compose.backup.yaml: admin, `odw backup now` + verify, delete the data volume, `odw restore`,
+      # healthy again and the same admin signs in.
+      - name: Restore drill
+        run: bash scripts/restore-drill.sh odw:ci
 
   e2e:
     name: playwright e2e

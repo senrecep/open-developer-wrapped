@@ -1,0 +1,153 @@
+// The shipped compose files, resolved by `docker compose config` for every supported overlay combination. Only the
+// docker binary and its compose plugin are needed (no daemon, nothing is started). Without them the suite is not run:
+// describe.runIf.
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const probe = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 30_000 });
+const hasDocker = probe.error === undefined && probe.status === 0;
+
+type Volume = { type: string; source?: string; target: string; read_only?: boolean };
+type Service = {
+  image?: string;
+  read_only?: boolean;
+  cap_drop?: string[];
+  cap_add?: string[];
+  security_opt?: string[];
+  user?: string;
+  command?: string[];
+  ports?: unknown[];
+  tmpfs?: string[];
+  environment?: Record<string, string | null>;
+  volumes?: Volume[];
+  logging?: { driver?: string; options?: Record<string, string> };
+};
+type Config = { services: Record<string, Service>; volumes?: Record<string, unknown> };
+
+const OVERLAYS = {
+  base: [],
+  caddy: ['docker/compose.caddy.yaml'],
+  backup: ['docker/compose.backup.yaml'],
+  litestream: ['docker/compose.litestream.yaml'],
+  all: ['docker/compose.caddy.yaml', 'docker/compose.backup.yaml', 'docker/compose.litestream.yaml'],
+} as const;
+
+/** Only the variables the overlays need, plus what docker itself needs; host ODW_* values never leak in. */
+function controlledEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const keep = ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY', 'XDG_RUNTIME_DIR', 'TMPDIR', 'SystemRoot'];
+  const env: NodeJS.ProcessEnv = {};
+  for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
+  return { ...env, ODW_DOMAIN: 'odw.example.com', LITESTREAM_REPLICA_URL: 'file:///replica', ...extra };
+}
+
+function composeArgs(files: readonly string[]): string[] {
+  return ['compose', '-p', 'odw-config-test', '-f', 'docker/compose.yaml', ...files.flatMap((f) => ['-f', f])];
+}
+
+function config(files: readonly string[], env = controlledEnv()): Config {
+  const r = spawnSync('docker', [...composeArgs(files), 'config', '--format', 'json'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+  if (r.status !== 0) throw new Error(`docker compose config failed for [${files.join(', ')}]: ${r.stderr}`);
+  return JSON.parse(r.stdout) as Config;
+}
+
+function expectHardened(svc: Service | undefined, name: string) {
+  expect(svc, name).toBeDefined();
+  expect(svc?.read_only, `${name} read_only`).toBe(true);
+  expect(svc?.cap_drop, `${name} cap_drop`).toEqual(['ALL']);
+  expect(svc?.security_opt, `${name} security_opt`).toContain('no-new-privileges:true');
+  expect(svc?.tmpfs, `${name} tmpfs`).toContain('/tmp');
+}
+
+const targets = (svc: Service | undefined) => (svc?.volumes ?? []).map((v) => v.target);
+
+describe.runIf(hasDocker)('docker compose config', () => {
+  // Resolved in beforeAll, not at collection time: a skipped suite still runs its factory.
+  let resolved: Record<keyof typeof OVERLAYS, Config>;
+  beforeAll(() => {
+    resolved = Object.fromEntries(Object.entries(OVERLAYS).map(([name, files]) => [name, config(files)])) as Record<keyof typeof OVERLAYS, Config>;
+  }, 120_000);
+
+  it.each(Object.keys(OVERLAYS))('%s: odw is read-only, drops all capabilities and keeps its data and key volumes', (name) => {
+    const odw = resolved[name as keyof typeof OVERLAYS].services.odw;
+    expectHardened(odw, 'odw');
+    expect(targets(odw)).toEqual(expect.arrayContaining(['/data', '/secrets']));
+    expect(odw?.cap_add ?? []).toEqual([]);
+  });
+
+  it.each(Object.keys(OVERLAYS))('%s: odw logs rotate (json-file, 10m x 5)', (name) => {
+    const logging = resolved[name as keyof typeof OVERLAYS].services.odw?.logging;
+    expect(logging?.driver).toBe('json-file');
+    expect(logging?.options).toEqual({ 'max-size': '10m', 'max-file': '5' });
+  });
+
+  it('base: publishes on 127.0.0.1 only and has no backup or litestream wiring', () => {
+    const { services } = resolved.base;
+    expect(Object.keys(services)).toEqual(['odw']);
+    expect(JSON.stringify(services.odw?.ports)).toContain('"host_ip":"127.0.0.1"');
+    expect(targets(services.odw)).not.toContain('/backups');
+    expect(services.odw?.environment?.['ODW_BACKUP_DIR']).toBeUndefined();
+  });
+
+  it('caddy: odw has no host port and the public URL uses ODW_DOMAIN over https', () => {
+    const { services } = resolved.caddy;
+    expect(services.odw?.ports ?? []).toEqual([]);
+    expect(services.odw?.environment?.['ODW_PUBLIC_URL']).toBe('https://odw.example.com');
+    expect(services.caddy?.read_only).toBe(true);
+    expect(services.caddy?.cap_drop).toEqual(['ALL']);
+  });
+
+  it.each(['backup', 'all'] as const)('%s: the backup overlay mounts /backups and sets ODW_BACKUP_DIR=/backups', (name) => {
+    const { services, volumes } = resolved[name];
+    const mount = services.odw?.volumes?.find((v) => v.target === '/backups');
+    expect(mount).toMatchObject({ type: 'volume', source: 'odw-backups' });
+    expect(mount?.read_only ?? false).toBe(false);
+    expect(services.odw?.environment?.['ODW_BACKUP_DIR']).toBe('/backups');
+    expect(services.odw?.environment?.['ODW_BACKUP_RETENTION_DAYS']).toBe('7');
+    expect(Object.keys(volumes ?? {})).toContain('odw-backups');
+  });
+
+  it('backup: ODW_BACKUP_RETENTION_DAYS passes through from the environment', () => {
+    const { services } = config(OVERLAYS.backup, controlledEnv({ ODW_BACKUP_RETENTION_DAYS: '14' }));
+    expect(services.odw?.environment?.['ODW_BACKUP_RETENTION_DAYS']).toBe('14');
+  });
+
+  it.each(['litestream', 'all'] as const)('%s: litestream is read-only, unprivileged and never mounts odw-secrets', (name) => {
+    const ls = resolved[name].services.litestream;
+    expectHardened(ls, 'litestream');
+    expect(ls?.image).toMatch(/^litestream\/litestream:\d+\.\d+\.\d+$/);
+    expect(ls?.user).toBe('1000:1000');
+    expect(ls?.command).toEqual(['replicate', '-config', '/etc/litestream.yml']);
+    expect(ls?.ports ?? []).toEqual([]);
+    expect(ls?.environment?.['LITESTREAM_REPLICA_URL']).toBe('file:///replica');
+    const vols = ls?.volumes ?? [];
+    expect(vols.some((v) => v.source === 'odw-secrets' || v.target.startsWith('/secrets'))).toBe(false);
+    expect(vols.find((v) => v.target === '/data')).toMatchObject({ type: 'volume', source: 'odw-data' });
+    expect(vols.find((v) => v.target === '/etc/litestream.yml')).toMatchObject({ type: 'bind', read_only: true });
+  });
+
+  it('litestream: credentials are passed through only when set, never given a value in the file', () => {
+    const env = resolved.litestream.services.litestream?.environment ?? {};
+    expect(env['LITESTREAM_ACCESS_KEY_ID'] ?? null).toBeNull();
+    expect(env['LITESTREAM_SECRET_ACCESS_KEY'] ?? null).toBeNull();
+    const set = config(OVERLAYS.litestream, controlledEnv({ LITESTREAM_ACCESS_KEY_ID: 'synthetic-access-key-id' })).services.litestream?.environment ?? {};
+    expect(set['LITESTREAM_ACCESS_KEY_ID']).toBe('synthetic-access-key-id');
+  });
+
+  it('litestream: config fails without LITESTREAM_REPLICA_URL', () => {
+    const env = controlledEnv();
+    delete env['LITESTREAM_REPLICA_URL'];
+    const r = spawnSync('docker', [...composeArgs(OVERLAYS.litestream), 'config', '-q'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('LITESTREAM_REPLICA_URL');
+  });
+
+  it('caddy: config fails without ODW_DOMAIN', () => {
+    const env = controlledEnv();
+    delete env['ODW_DOMAIN'];
+    const r = spawnSync('docker', [...composeArgs(OVERLAYS.caddy), 'config', '-q'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('ODW_DOMAIN');
+  });
+});

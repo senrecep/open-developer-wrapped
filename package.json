@@ -1,5 +1,6 @@
 {
   "name": "open-developer-wrapped",
+  "version": "1.0.0",
   "private": true,
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.26.0",
@@ -20,7 +21,9 @@
     "typecheck:web": "pnpm --filter @odw/web run typecheck",
     "e2e": "pnpm --filter @odw/web run test:e2e",
     "check:image": "bash scripts/check-image.sh",
-    "audit:prod": "pnpm audit --prod --audit-level high"
+    "audit:prod": "pnpm audit --prod --audit-level high",
+    "audit:licenses": "node scripts/check-licenses.mjs",
+    "notices": "node scripts/generate-notices.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
