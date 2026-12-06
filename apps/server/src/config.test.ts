@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from './config.js';
 import { DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
-import { DEFAULT_PROVIDER_IDS, providerEnvName } from './providers.js';
+import { DEFAULT_PROVIDER_IDS, providerEnvName, SELF_MANAGED_CAPABLE } from './providers.js';
 
 const [DEFAULT_PROVIDER = ''] = DEFAULT_PROVIDER_IDS;
+// Ids come from the exported lists, never written out (R12).
+const [SELF_MANAGED = '', SELF_MANAGED_2 = ''] = [...SELF_MANAGED_CAPABLE];
+const [CLOUD_ONLY = ''] = DEFAULT_PROVIDER_IDS.filter((id) => !SELF_MANAGED_CAPABLE.has(id));
 
 describe('loadConfig', () => {
   it('uses safe defaults relative to cwd; the public origin follows PORT', () => {
@@ -21,7 +24,7 @@ describe('loadConfig', () => {
       logLevel: 'info',
     });
     expect(secrets).toEqual({ appEncryptionKey: undefined, sessionSecret: undefined, providerClientSecrets: {} });
-    expect(config).toMatchObject({ providers: [...DEFAULT_PROVIDER_IDS], syncCron: DEFAULT_SYNC_CRON, allowPrivateProviderHosts: false, providerClientIds: {} });
+    expect(config).toMatchObject({ providers: [...DEFAULT_PROVIDER_IDS], syncCron: DEFAULT_SYNC_CRON, allowPrivateProviderHosts: false, providerClientIds: {}, providerBaseUrls: {} });
   });
 
   it('derives secure mode and allowed hosts from ODW_PUBLIC_URL and treats empty strings as unset', () => {
@@ -110,6 +113,69 @@ describe('loadConfig', () => {
       expect(blank.config.providerClientIds).toEqual({});
       expect(blank.secrets.providerClientSecrets).toEqual({});
       expect(blank.warnings).toEqual([]);
+    });
+  });
+
+  describe('provider base URLs (self-managed instances)', () => {
+    const name = providerEnvName(SELF_MANAGED, 'BASE_URL');
+
+    it('reads ODW_<ID>_BASE_URL for each enabled self-managed-capable provider, trimmed and kept as written', () => {
+      const env = { [name]: ' https://forge.example.com ', [providerEnvName(SELF_MANAGED_2, 'BASE_URL')]: 'https://code.example.com/gitlab' };
+      const { config, warnings } = loadConfig(env, '/');
+      expect(config.providerBaseUrls).toEqual({ [SELF_MANAGED]: 'https://forge.example.com', [SELF_MANAGED_2]: 'https://code.example.com/gitlab' });
+      expect(warnings).toEqual([]);
+    });
+
+    it('accepts a port, a path prefix and a trailing slash', () => {
+      for (const ok of ['https://forge.example.com:8443', 'https://forge.example.com/', 'https://forge.example.com/tools/forge/', 'https://203.0.113.7']) {
+        expect(loadConfig({ [name]: ok }, '/').config.providerBaseUrls).toEqual({ [SELF_MANAGED]: ok });
+      }
+    });
+
+    it('treats an empty value as unset', () => {
+      expect(loadConfig({ [name]: '' }, '/').config.providerBaseUrls).toEqual({});
+      expect(loadConfig({ [name]: '   ' }, '/').config.providerBaseUrls).toEqual({});
+    });
+
+    it('ignores the base URL of a provider that is not enabled', () => {
+      const env = { ODW_PROVIDERS: CLOUD_ONLY, [name]: 'http://not-even-https.example.com' };
+      expect(loadConfig(env, '/').config.providerBaseUrls).toEqual({});
+    });
+
+    it('never reads a base URL for a cloud-only provider, even a malformed one', () => {
+      const env = { [providerEnvName(CLOUD_ONLY, 'BASE_URL')]: 'http://user:pw@bad host/?q#f' };
+      const { config } = loadConfig(env, '/');
+      expect(config.providers).toContain(CLOUD_ONLY);
+      expect(config.providerBaseUrls).toEqual({});
+    });
+
+    it.each([
+      ['not a url', 'is not a valid URL'],
+      ['forge.example.com', 'is not a valid URL'],
+      ['http://forge.example.com', 'must use https'],
+      ['ftp://forge.example.com', 'must use https'],
+      ['https://user:pw@forge.example.com', 'must not contain credentials'],
+      ['https://token@forge.example.com', 'must not contain credentials'],
+      ['https://forge.example.com/?private_token=x', 'must not contain a query'],
+      ['https://forge.example.com/?', 'must not contain a query'],
+      ['https://forge.example.com/#top', 'must not contain a fragment'],
+      ['https://forge.example.com/#', 'must not contain a fragment'],
+    ])('rejects %j with a ConfigError naming the variable', (raw, fragment) => {
+      expect(() => loadConfig({ [name]: raw }, '/')).toThrow(ConfigError);
+      expect(() => loadConfig({ [name]: raw }, '/')).toThrow(`${name} ${fragment}`);
+    });
+
+    it('never echoes the URL in its error (it could carry a credential)', () => {
+      const secret = ['hunter2', 'base', 'url'].join('-');
+      let caught: unknown;
+      try {
+        loadConfig({ [name]: `https://admin:${secret}@forge.example.com` }, '/');
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ConfigError);
+      expect((caught as ConfigError).message).not.toContain(secret);
+      expect((caught as ConfigError).message).not.toContain('forge.example.com');
     });
   });
 

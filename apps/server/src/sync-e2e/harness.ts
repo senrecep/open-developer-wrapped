@@ -4,8 +4,9 @@
 // provider's fixtures plus the test's programmatic handlers; a request nothing answers is recorded and refused with a
 // network error, and nothing ever reaches a real host.
 //
-// Credentials live in memory (no keyring): this folder may not import the secrets module (rule R11), and the test is
-// about the sync path, not about encryption at rest.
+// Credentials live in memory (no keyring) by default: this folder may not import the secrets module (rule R11), and the
+// test is about the sync path, not about encryption at rest. A test under connections/ may pass `credentials` to wire
+// the real keyring-backed credential source instead (OAuth refresh and needs_reauth end to end).
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,11 +23,11 @@ import { createApp } from '../app.js';
 import { createAuth } from '../auth.js';
 import type { ConnectionCredentials } from '../connections/credential-source.js';
 import { dbConnectionStore, dbIdentityStore, dbOptInStore } from '../connections/db-stores.js';
-import { createProviderDepsFactory } from '../connections/deps-factory.js';
+import { createProviderDepsFactory, type DepsFactorySdk, type ProviderDepsFactory } from '../connections/deps-factory.js';
 import type { ConnectionStore } from '../connections/ports.js';
 import { createConnectionsService } from '../connections/service.js';
 import { createLogger, createRedactingLogger } from '../logger.js';
-import { loadProviderRegistry } from '../providers.js';
+import { loadProviderRegistry, type ProviderClientConfig } from '../providers.js';
 import { SetupToken } from '../setup-token.js';
 import { createTestClock, type TestClock } from '../test-support/clock.js';
 import { ADMIN, TEST_DEPS_SDK } from '../test-support/p2-harness.js';
@@ -69,6 +70,31 @@ interface E2eCommonOptions {
   limits?: { maxParallel?: number; maxPerConnection?: number };
   /** Pending items behind an opt-in. Default: sync's `optInPendingCount`, as in production. */
   optInPending?: (db: DatabaseHandle['db'], connectionId: ConnectionId, capability: string) => number;
+  /**
+   * Provider client configuration by provider id, as bootstrap hands it to the registry (OAuth client id/secret, a
+   * self-managed base URL). The connections service sees `clientId`/`clientSecret` as configured when present.
+   * Default: none.
+   */
+  clients?: Readonly<Record<string, ProviderClientConfig>>;
+  /** ODW_ALLOW_PRIVATE_PROVIDER_HOSTS (default false). */
+  allowPrivateProviderHosts?: boolean;
+  /** The deps factory's SDK building blocks (default: TEST_DEPS_SDK, every host resolving to a public test address). */
+  depsSdk?: DepsFactorySdk;
+  /**
+   * Builds the credential source instead of the in-memory one (for example the real keyring-backed source, from a
+   * test folder that may import the secrets module). `credentialMap` is ignored when given.
+   */
+  credentials?: (w: CredentialsWiring) => ConnectionCredentials;
+}
+
+/** What a `credentials` builder gets: the stores and the auth strategy lookup the real credential source needs. */
+export interface CredentialsWiring {
+  db: DatabaseHandle['db'];
+  connections: ConnectionStore;
+  /** The auth strategy of a stored connection (refresh), resolved through the deps factory once it exists. */
+  authFor: ProviderDepsFactory['authFor'];
+  clock: TestClock;
+  logger: ReturnType<typeof createRedactingLogger>;
 }
 
 /** Either the original single-provider shape or a list of providers (served by one MSW server). */
@@ -105,6 +131,8 @@ export interface E2eHarness {
   handle: DatabaseHandle;
   clock: TestClock;
   engine: TestableSyncEngine;
+  /** The connection store (status, records) the service and the engine share. */
+  connections: ConnectionStore;
   /** Raw log lines (pino JSON) of the server, the connections service, the SDK and the engine. */
   logs: string[];
   /** Every request that reached the provider side, in arrival order. */
@@ -223,9 +251,24 @@ export async function createE2eHarness(o: E2eHarnessOptions): Promise<E2eHarness
   const origin = 'http://localhost:3000';
   const clock = o.clock ?? createTestClock();
 
-  const registry = await loadProviderRegistry({ ids: providerIds, clients: {} });
+  const clients = o.clients ?? {};
+  const registry = await loadProviderRegistry({ ids: providerIds, clients });
   const connections = dbConnectionStore(handle.db);
-  const credentials = memoryCredentials(connections, o.credentialMap ?? new Map());
+  // The factory needs the credential source and a builder may need the factory (refresh): resolve it lazily.
+  let factoryRef: ProviderDepsFactory | undefined;
+  const credentials =
+    o.credentials === undefined
+      ? memoryCredentials(connections, o.credentialMap ?? new Map())
+      : o.credentials({
+          db: handle.db,
+          connections,
+          authFor: (target, signal) => {
+            if (factoryRef === undefined) throw new Error('deps factory not ready');
+            return factoryRef.authFor(target, signal);
+          },
+          clock,
+          logger: sdkLogger,
+        });
   const factory = createProviderDepsFactory(
     {
       registry,
@@ -234,11 +277,12 @@ export async function createE2eHarness(o: E2eHarnessOptions): Promise<E2eHarness
       governorStore: createGovernorStore(handle.db),
       clock,
       logger: sdkLogger,
-      allowPrivateNetwork: false,
+      allowPrivateNetwork: o.allowPrivateProviderHosts ?? false,
       userAgent: 'odw-test',
     },
-    TEST_DEPS_SDK,
+    o.depsSdk ?? TEST_DEPS_SDK,
   );
+  factoryRef = factory;
   const engine = createSyncEngine({
     db: handle.db,
     registry,
@@ -256,7 +300,9 @@ export async function createE2eHarness(o: E2eHarnessOptions): Promise<E2eHarness
     connections,
     optIns: dbOptInStore(handle.db, (id, capability) => optInPending(handle.db, id, capability)),
     engine,
-    clients: Object.fromEntries(providerIds.map((id) => [id, { clientId: false, clientSecret: false }])),
+    clients: Object.fromEntries(
+      providerIds.map((id) => [id, { clientId: clients[id]?.clientId !== undefined, clientSecret: clients[id]?.clientSecret !== undefined }]),
+    ),
     publicOrigin: origin,
     clock,
     logger: sdkLogger.child({ component: 'connections' }),
@@ -317,6 +363,7 @@ export async function createE2eHarness(o: E2eHarnessOptions): Promise<E2eHarness
     handle,
     clock,
     engine,
+    connections,
     logs,
     requests: () => Promise.all(captured),
     unmatched,

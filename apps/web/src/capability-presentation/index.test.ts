@@ -16,8 +16,10 @@ import {
   optInPresentation,
   optInStatusText,
   providerLabel,
+  rateLimitBucketLabel,
   supportLabel,
   tokenExpiryNote,
+  writeScopeWarning,
 } from "./index";
 
 const TOKEN_SHAPE = { kind: "token", access: "read_only", coverage: "all_accessible" } as const;
@@ -171,5 +173,126 @@ describe("Wrapped provider helpers (P5)", () => {
     expect(resolveProviderToken("On {provider}.", "prov-alpha", "Alpha Forge")).toBe("On Alpha Forge.");
     expect(resolveProviderToken("On {provider}.", undefined)).toBe("On one code host.");
     expect(resolveProviderToken("No token here.", "github")).toBe("No token here.");
+  });
+});
+
+// A bare "api" scope (full read-write access) must never be what GitLab copy asks for; "read_api" and "API" are fine.
+const BARE_API_SCOPE = /\bapi\b/;
+
+function allText(p: { title: string; summary: string; steps: string[]; raiseCoverage: string; unavailableHint: string }): string {
+  return [p.title, p.summary, ...p.steps, p.raiseCoverage, p.unavailableHint].join(" ");
+}
+
+describe("GitLab (P7)", () => {
+  it("names the provider", () => {
+    expect(providerLabel("gitlab")).toBe("GitLab");
+    expect(providerLabel("gitlab", "GitLab (self-managed)")).toBe("GitLab (self-managed)");
+  });
+
+  it("has the personal access token entry with the two read scopes and the fine-grained note", () => {
+    const p = authMethodPresentation("gitlab", "gitlab_pat", TOKEN_SHAPE);
+    expect(p.title).toBe("Personal access token");
+    expect(authMethodLabel("gitlab", "gitlab_pat")).toBe("Personal access token");
+    const steps = p.steps.join(" ");
+    expect(p.steps.length).toBeGreaterThanOrEqual(3);
+    expect(steps).toContain("Preferences → Access tokens");
+    expect(steps).toContain("read_api");
+    expect(steps).toContain("read_user");
+    expect(steps).toContain("expiry");
+    expect(steps).toMatch(/fine-grained token, which is not supported yet/);
+    expect(p.summary).toContain("Fine-grained personal access tokens are not supported yet");
+    expect(p.summary).toContain("16.0");
+    expect(p.raiseCoverage).toContain("member of the projects");
+    expect(p.raiseCoverage).toMatch(/projects you left.*cannot be read/);
+    expect(allText(p)).not.toMatch(BARE_API_SCOPE);
+  });
+
+  it("has the OAuth entry whose unavailable hint names the server variables, scopes and setup guide", () => {
+    const p = authMethodPresentation("gitlab", "gitlab_oauth", OAUTH_SHAPE);
+    expect(p.title).toBe("Sign in with GitLab");
+    expect(p.steps).toEqual([]);
+    expect(p.unavailableHint).toContain("ODW_GITLAB_CLIENT_ID");
+    expect(p.unavailableHint).toContain("ODW_GITLAB_CLIENT_SECRET");
+    expect(p.unavailableHint).toContain("docs/gitlab-setup.md");
+    expect(p.unavailableHint).toContain("read_api and read_user");
+    expect(p.unavailableHint).toContain("PKCE");
+    // Not the generic fallback, which shares the title.
+    expect(p.unavailableHint).not.toBe(authMethodPresentation("prov-alpha", "gitlab_oauth", OAUTH_SHAPE).unavailableHint);
+    expect(p.summary).toContain("read_api and read_user");
+    expect(allText(p)).not.toMatch(BARE_API_SCOPE);
+  });
+
+  it("falls back to neutral text for a GitLab method this table does not know", () => {
+    expect(authMethodPresentation("gitlab", "gitlab_fine_grained", TOKEN_SHAPE).title).toBe("GitLab access token");
+    expect(authMethodLabel("gitlab", "gitlab_fine_grained")).toBe("Gitlab fine grained");
+  });
+
+  it("has its own write-scope warning that asks for a read-only token", () => {
+    const own = writeScopeWarning("gitlab");
+    const generic = writeScopeWarning("prov-alpha").replace("Prov alpha", "GitLab");
+    expect(own).not.toBe(generic);
+    expect(own).toContain("read_api and read_user");
+    expect(own).toMatch(/for example api or write_repository/);
+    expect(own).toContain("Create a read-only token");
+    expect(own).toContain("never writes");
+  });
+
+  it("points manual revoke at the token and application pages and covers self-managed hosts", () => {
+    const help = manualRevokeHelp("gitlab");
+    expect(help.url).not.toBeNull();
+    expect(help.url).toBe("https://gitlab.com/-/user_settings/personal_access_tokens");
+    expect(help.text).toBe("Revoke the token or application under Preferences → Access tokens / Applications on your GitLab instance.");
+  });
+
+  it("gives provider-specific issue hints with neutral fallbacks", () => {
+    expect(issueHint("gitlab", "instance_version_too_old")).toBe("This GitLab instance is older than 16.0. Ask your administrator to upgrade.");
+    expect(issueHint("gitlab", "missing_scope")).toContain("read_api and read_user");
+    expect(issueHint("gitlab", "missing_scope")).not.toMatch(BARE_API_SCOPE);
+    expect(issueHint("gitlab", "workspace_scope")).toContain("Connect a credential that covers it");
+    expect(issueHint("gitlab", "rate_limited")).toBeNull();
+    const generic = issueHint("prov-alpha", "instance_version_too_old");
+    expect(generic).toContain("older than the oldest version");
+    expect(generic).not.toMatch(/GitLab|GitHub|16\.0|3\.9/);
+    expect(issueHint(undefined, "instance_version_too_old")).toBe(generic);
+    expect(issueHint("prov-alpha", "missing_scope")).toBeNull();
+    expect(issueLabel("instance_version_too_old")).toBe("The self-managed instance is older than the oldest supported version");
+  });
+
+  it("labels the GitLab rate-limit buckets and keeps the existing ones", () => {
+    expect(rateLimitBucketLabel("api")).toBe("API");
+    expect(rateLimitBucketLabel("projects_list")).toBe("Project listing");
+    expect(rateLimitBucketLabel("project_get")).toBe("Project lookups");
+    expect(rateLimitBucketLabel("rest")).toBe("REST API");
+    expect(rateLimitBucketLabel("graphql")).toBe("GraphQL API");
+    expect(rateLimitBucketLabel("unknown_bucket")).toBe("Unknown bucket");
+  });
+
+  it("explains the line-stats opt-in cost", () => {
+    const d = optInPresentation("gitlab", "commitStats", view()).description;
+    expect(d).toMatch(/^GitLab's commit listing/);
+    expect(d).toContain("one request per commit");
+    expect(d).toContain("merge commits are skipped");
+    expect(d).toContain("1,200 commits waiting");
+  });
+
+  it("uses no extra token-form fields", () => {
+    expect(extraFieldPresentation("gitlab", "gitlab_pat", "username")).toMatchObject({ label: "Username", inputType: "text" });
+  });
+});
+
+describe("GitHub Enterprise Server wording (P7)", () => {
+  it("does not tie GitHub copy to github.com only", () => {
+    expect(authMethodPresentation("github", "github_app_user", OAUTH_SHAPE).unavailableHint).toContain("GitHub (or your GitHub Enterprise Server)");
+    expect(authMethodPresentation("github", "fine_grained_pat", TOKEN_SHAPE).steps[0]).toContain("GitHub or your GitHub Enterprise Server");
+    expect(authMethodPresentation("github", "classic_pat_full", { ...TOKEN_SHAPE, access: "read_write" }).steps[0]).toContain(
+      "GitHub or your GitHub Enterprise Server",
+    );
+    expect(writeScopeWarning("github")).toContain("GitHub (or your GitHub Enterprise Server)");
+    expect(manualRevokeHelp("github").text).toContain("GitHub Enterprise Server");
+    expect(manualRevokeHelp("github").url).toBe("https://github.com/settings/applications");
+  });
+
+  it("hints at the minimum GHES version", () => {
+    expect(issueHint("github", "instance_version_too_old")).toContain("3.9");
   });
 });

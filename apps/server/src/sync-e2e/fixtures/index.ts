@@ -28,11 +28,17 @@ export function loadExchanges(): FixtureExchange[] {
   return file.exchanges;
 }
 
-// ---------- provider ids and the synthetic Bitbucket account ----------
+// ---------- provider ids, the synthetic Bitbucket account, the GitLab world and the GHES variant ----------
 // Tests outside fixtures/ name providers only through these constants (rule R12: provider literals stay in fixtures).
 
-export const PROVIDER_IDS = { github: 'github', bitbucket: 'bitbucket' } as const;
-export const METHOD_IDS = { githubFineGrained: 'fine_grained_pat', bitbucketApiToken: 'bitbucket_api_token', bitbucketOauth: 'bitbucket_oauth' } as const;
+export const PROVIDER_IDS = { github: 'github', bitbucket: 'bitbucket', gitlab: 'gitlab' } as const;
+export const METHOD_IDS = {
+  githubFineGrained: 'fine_grained_pat',
+  bitbucketApiToken: 'bitbucket_api_token',
+  bitbucketOauth: 'bitbucket_oauth',
+  gitlabPat: 'gitlab_pat',
+  gitlabOauth: 'gitlab_oauth',
+} as const;
 
 export {
   BB_API,
@@ -50,3 +56,5 @@ export {
   type BbWorldWorkspace,
 } from './bitbucket-world.js';
 export * from './bitbucket-accounts.js';
+export * from './gitlab-world.js';
+export { GHES_INSTALLED_VERSION, GHES_ROOT, ghesDiscoveryHandlers, loadGhesExchanges, type GhesProbeLog } from './ghes.js';

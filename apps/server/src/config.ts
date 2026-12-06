@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { CidrError, parseCidrList } from './client-ip.js';
 import { DEFAULT_BACKUP_RETENTION_DAYS, DEFAULT_DB_SIZE_WARN_MB, DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { assertValidCron, DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
-import { parseProviderIds, providerClientsFromEnv, UnknownProviderError } from './providers.js';
+import { parseProviderIds, providerClientsFromEnv, providerEnvName, UnknownProviderError } from './providers.js';
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -36,6 +36,12 @@ export interface ServerConfig {
   allowPrivateProviderHosts: boolean;
   /** ODW_<ID>_CLIENT_ID per enabled provider (public OAuth app ids; absent when unset). */
   providerClientIds: Record<string, string>;
+  /**
+   * ODW_<ID>_BASE_URL per enabled self-managed-capable provider (GitHub Enterprise Server, GitLab self-managed):
+   * the instance root URL, syntactically checked (https, no credentials, query or fragment). Absent: the provider's
+   * cloud default. Whether the host resolves to a public address is checked per connection (deps-factory).
+   */
+  providerBaseUrls: Record<string, string>;
   /** ODW_BACKUP_DIR (absolute): where the maintenance job writes `odw-YYYY-MM-DD.db`; null turns scheduled backups off. */
   backupDir: string | null;
   /** ODW_BACKUP_RETENTION_DAYS: dated backups kept (1-365). */
@@ -97,6 +103,25 @@ function parsePublicUrl(raw: string): URL {
     throw new ConfigError('ODW_PUBLIC_URL must be an origin without path, query or fragment (ODW is served at the root)');
   }
   return url;
+}
+
+/**
+ * Syntactic check of a provider instance URL (no DNS: deps-factory's validateBaseUrl resolves the host when a
+ * connection is used). Returns the URL as written; the message names the variable and never echoes the value, which
+ * could carry credentials.
+ */
+function parseProviderBaseUrl(name: string, raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(`${name} is not a valid URL`);
+  }
+  if (url.protocol !== 'https:') throw new ConfigError(`${name} must use https`);
+  if (url.username !== '' || url.password !== '') throw new ConfigError(`${name} must not contain credentials`);
+  if (url.search !== '' || raw.includes('?')) throw new ConfigError(`${name} must not contain a query`);
+  if (url.hash !== '' || raw.includes('#')) throw new ConfigError(`${name} must not contain a fragment`);
+  return raw;
 }
 
 const HOST_RE = /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d{1,5})?$/;
@@ -189,7 +214,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   const clients = providerClientsFromEnv(providers, env);
   const providerClientIds: Record<string, string> = {};
   const providerClientSecrets: Record<string, string> = {};
+  const providerBaseUrls: Record<string, string> = {};
   for (const [id, c] of Object.entries(clients)) {
+    if (c.baseUrl !== undefined) providerBaseUrls[id] = parseProviderBaseUrl(providerEnvName(id, 'BASE_URL'), c.baseUrl);
     if (c.clientId !== undefined) providerClientIds[id] = c.clientId;
     if (c.clientSecret !== undefined) providerClientSecrets[id] = c.clientSecret;
     if (c.clientSecret !== undefined && c.clientId === undefined) {
@@ -213,6 +240,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     syncCron,
     allowPrivateProviderHosts: allowPrivate === '1',
     providerClientIds,
+    providerBaseUrls,
     backupDir: e.ODW_BACKUP_DIR !== undefined ? abs(e.ODW_BACKUP_DIR.trim()) : null,
     backupRetentionDays,
     maintenanceCron,

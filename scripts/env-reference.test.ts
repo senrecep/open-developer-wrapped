@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { PROVIDER_LOADERS, providerEnvName } from '../apps/server/src/providers.js';
+import { PROVIDER_LOADERS, providerEnvName, SELF_MANAGED_CAPABLE } from '../apps/server/src/providers.js';
 
 const root = new URL('../', import.meta.url);
 const read = (rel: string) => readFileSync(new URL(rel, root), 'utf8');
@@ -65,8 +65,13 @@ function exampleNames(text: string): Set<string> {
 }
 
 const configNames = envNamesReadIn(read('apps/server/src/config.ts'));
-// config.ts reads ODW_<ID>_CLIENT_ID / _SECRET for every known provider through providerClientsFromEnv (providers.ts).
-const providerNames = Object.keys(PROVIDER_LOADERS).flatMap((id) => [providerEnvName(id, 'CLIENT_ID'), providerEnvName(id, 'CLIENT_SECRET')]);
+// config.ts reads ODW_<ID>_CLIENT_ID / _SECRET for every known provider, and ODW_<ID>_BASE_URL for the
+// self-managed-capable ones, through providerClientsFromEnv (providers.ts).
+const providerNames = Object.keys(PROVIDER_LOADERS).flatMap((id) => [
+  providerEnvName(id, 'CLIENT_ID'),
+  providerEnvName(id, 'CLIENT_SECRET'),
+  ...(SELF_MANAGED_CAPABLE.has(id) ? [providerEnvName(id, 'BASE_URL')] : []),
+]);
 const readNames = new Set([...configNames, ...providerNames]);
 const docs = documentedNames(read('docs/env-reference.md'));
 const example = exampleNames(read('.env.example'));
@@ -84,6 +89,7 @@ describe('environment contract (config.ts, docs/env-reference.md, .env.example)'
   it('extracts a plausible set from config.ts', () => {
     for (const name of ['ODW_PUBLIC_URL', 'PORT', 'ODW_DATA_DIR', 'APP_ENCRYPTION_KEY', 'SESSION_SECRET']) expect(configNames, name).toContain(name);
     expect(providerNames.length).toBeGreaterThan(0);
+    expect(providerNames.filter((n) => n.endsWith('_BASE_URL'))).toHaveLength(SELF_MANAGED_CAPABLE.size);
   });
 
   it.each([...readNames].sort())('%s is documented in the env-reference table', (name) => {

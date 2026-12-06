@@ -44,8 +44,8 @@ export interface TestWiring extends ServerWiring {
   engine(): FakeEngine | undefined;
   /** The deps createEngine received. */
   engineDeps(): EngineDeps | undefined;
-  /** The provider ids and client presence loadRegistry was asked for. */
-  registryRequests: Array<{ ids: readonly string[]; clients: Record<string, { clientId: boolean; clientSecret: boolean }> }>;
+  /** The provider ids, client presence and (non-secret) base URLs loadRegistry was asked for. */
+  registryRequests: Array<{ ids: readonly string[]; clients: Record<string, { clientId: boolean; clientSecret: boolean; baseUrl?: string }> }>;
 }
 
 /** Startup wiring over the fake provider and the fake engine, with documentation-address host resolution. */
@@ -55,8 +55,10 @@ export function createTestWiring(o: { failEngine?: Error } = {}): TestWiring {
   const registryRequests: TestWiring['registryRequests'] = [];
   return {
     async loadRegistry({ ids, clients }) {
-      const presence: Record<string, { clientId: boolean; clientSecret: boolean }> = {};
-      for (const [id, c] of Object.entries(clients)) presence[id] = { clientId: c.clientId !== undefined, clientSecret: c.clientSecret !== undefined };
+      const presence: TestWiring['registryRequests'][number]['clients'] = {};
+      for (const [id, c] of Object.entries(clients)) {
+        presence[id] = { clientId: c.clientId !== undefined, clientSecret: c.clientSecret !== undefined, ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}) };
+      }
       registryRequests.push({ ids: [...ids], clients: presence });
       const registry = createProviderRegistry();
       registry.register(createFakeProvider({}));

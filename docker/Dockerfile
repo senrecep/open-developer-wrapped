@@ -21,6 +21,7 @@ COPY packages/db/package.json packages/db/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/provider-bitbucket/package.json packages/provider-bitbucket/package.json
 COPY packages/provider-github/package.json packages/provider-github/package.json
+COPY packages/provider-gitlab/package.json packages/provider-gitlab/package.json
 COPY packages/provider-sdk/package.json packages/provider-sdk/package.json
 COPY packages/reports/package.json packages/reports/package.json
 COPY packages/sync/package.json packages/sync/package.json

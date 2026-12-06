@@ -88,13 +88,13 @@ const METHODS: Record<string, Record<string, MethodPresentation>> = {
       raiseCoverage:
         "Install the GitHub App on every organization whose repositories you want included (an organization owner may have to approve it). For organizations that use SAML single sign-on, start an SSO session before signing in. Repositories outside the app's installations stay unreachable.",
       unavailableHint:
-        "This server has no GitHub App configured. Register your own GitHub App and set ODW_GITHUB_CLIENT_ID and ODW_GITHUB_CLIENT_SECRET (see docs/github-setup.md).",
+        "This server has no GitHub App configured. Register your own GitHub App on GitHub (or your GitHub Enterprise Server) and set ODW_GITHUB_CLIENT_ID and ODW_GITHUB_CLIENT_SECRET (see docs/github-setup.md).",
     },
     fine_grained_pat: {
       title: "Fine-grained personal access token (read-only)",
       summary: "Read-only token for one account or organization. No app registration needed.",
       steps: [
-        "Open the token page on GitHub (link below) and choose the resource owner: your account or one organization.",
+        "Open the token page on GitHub or your GitHub Enterprise Server (link below) and choose the resource owner: your account or one organization.",
         "Under Repository access, choose All repositories (or the repositories you want included).",
         "Grant only read permissions: Metadata, Contents and Pull requests (Contents is needed for commit history; file contents are never downloaded). Under Account permissions, grant Email addresses (read).",
         "Generate the token, paste it below and connect. Add one connection per organization.",
@@ -108,7 +108,7 @@ const METHODS: Record<string, Record<string, MethodPresentation>> = {
       summary:
         "Opt-in. Covers every repository you can access, including outside-collaborator repositories, but GitHub only offers this scope with write access.",
       steps: [
-        "Open the classic token page on GitHub (link below).",
+        "Open the classic token page on GitHub or your GitHub Enterprise Server (link below).",
         "Select the scopes listed below, set an expiry and generate the token.",
         "For organizations that use SAML single sign-on, use Configure SSO on the token and authorize each organization.",
         "Paste the token below, confirm the write-access warning and connect.",
@@ -141,6 +141,32 @@ const METHODS: Record<string, Record<string, MethodPresentation>> = {
         "Sign-in reaches the workspaces your account belongs to. A workspace that limits third-party access stays unreachable and is listed as a coverage issue. Ask a workspace admin for access, then sync again.",
       unavailableHint:
         "This server has no Bitbucket OAuth consumer configured. Create a read-only OAuth consumer in a Bitbucket workspace and set ODW_BITBUCKET_CLIENT_ID and ODW_BITBUCKET_CLIENT_SECRET (see docs/bitbucket-setup.md).",
+    },
+  },
+  gitlab: {
+    gitlab_pat: {
+      title: "Personal access token",
+      summary:
+        "Read-only personal access token for GitLab.com or a self-managed GitLab instance (version 16.0 or later), limited to the read_api and read_user scopes. Covers every project your account can read. Fine-grained personal access tokens are not supported yet.",
+      steps: [
+        "Open your GitLab instance and go to Preferences → Access tokens, then choose Add new token (a personal access token, not a fine-grained token, which is not supported yet).",
+        "Name the token and set an expiry date.",
+        "Select only the read_api and read_user scopes, nothing else.",
+        "Create the token, copy it, paste it below and connect.",
+      ],
+      raiseCoverage:
+        "The token reaches the projects your account can read. Be a member of the projects you want included: contributions in projects you left, or in projects that were deleted, cannot be read and are listed as coverage issues. Ask a project or group owner for access, then sync again.",
+      unavailableHint: "This method is disabled on this server.",
+    },
+    gitlab_oauth: {
+      title: "Sign in with GitLab",
+      summary:
+        "Read-only sign-in through an OAuth application registered on your GitLab instance, limited to the read_api and read_user scopes. Covers every project your account can read.",
+      steps: [],
+      raiseCoverage:
+        "Sign-in reaches the projects your account can read. Be a member of the projects you want included: contributions in projects you left, or in projects that were deleted, cannot be read and are listed as coverage issues. Ask a project or group owner for access, then sync again.",
+      unavailableHint:
+        "This server has no GitLab application configured. Create an application on your GitLab instance with scopes read_api and read_user (confidential, PKCE) and set ODW_GITLAB_CLIENT_ID and ODW_GITLAB_CLIENT_SECRET (see docs/gitlab-setup.md).",
     },
   },
 };
@@ -245,7 +271,9 @@ export function webFlowLabel(providerId: string): string {
 
 const WRITE_SCOPE_WARNING: Record<string, string> = {
   github:
-    "This connection uses a classic GitHub token that can write to every repository you can access. Open Developer Wrapped only sends read requests, but anyone who obtains this token could change your code. Prefer a fine-grained token or the GitHub App, and revoke this token on GitHub when you no longer need it.",
+    "This connection uses a classic GitHub token that can write to every repository you can access. Open Developer Wrapped only sends read requests, but anyone who obtains this token could change your code. Prefer a fine-grained token or the GitHub App, and revoke this token on GitHub (or your GitHub Enterprise Server) when you no longer need it.",
+  gitlab:
+    "This GitLab token has a scope beyond read_api and read_user (for example api or write_repository), so it can change your projects. Open Developer Wrapped never writes, but anyone who obtains the token could. Create a read-only token with only read_api and read_user, reconnect with it and revoke this one.",
 };
 
 export function writeScopeWarning(providerId: string): string {
@@ -266,7 +294,7 @@ export function writeScopeAcknowledgement(providerId: string): string {
 
 const MANUAL_REVOKE: Record<string, { text: string; url: string }> = {
   github: {
-    text: "Revoke it on GitHub: delete personal access tokens under Settings → Developer settings, or revoke the app under Settings → Applications.",
+    text: "Revoke it on GitHub (or your GitHub Enterprise Server): delete personal access tokens under Settings → Developer settings, or revoke the app under Settings → Applications. On GitHub Enterprise Server, open the same pages on your instance.",
     url: "https://github.com/settings/applications",
   },
   bitbucket: {
@@ -274,7 +302,7 @@ const MANUAL_REVOKE: Record<string, { text: string; url: string }> = {
     url: "https://bitbucket.org/account/settings/",
   },
   gitlab: {
-    text: "Revoke it on GitLab under User settings → Access tokens.",
+    text: "Revoke the token or application under Preferences → Access tokens / Applications on your GitLab instance.",
     url: "https://gitlab.com/-/user_settings/personal_access_tokens",
   },
 };
@@ -377,6 +405,7 @@ const ISSUE_LABELS: Record<string, string> = {
   not_found: "Not found at the code host",
   repo_too_large: "Repository switched to filtered mode (very large history)",
   filtered_mode: "Repository switched to filtered mode (very large history)",
+  instance_version_too_old: "The self-managed instance is older than the oldest supported version",
 };
 
 export function issueLabel(code: string): string {
@@ -388,10 +417,20 @@ const ISSUE_HINTS: Record<string, Record<string, string>> = {
     workspace_scope:
       "Bitbucket did not list this workspace's repositories for this credential. The workspace may limit API access or your account may have lost access. Ask a workspace admin, or connect a credential that can read the workspace, then sync again.",
   },
+  github: {
+    instance_version_too_old: "This GitHub Enterprise Server is older than 3.9. Ask your administrator to upgrade.",
+  },
+  gitlab: {
+    instance_version_too_old: "This GitLab instance is older than 16.0. Ask your administrator to upgrade.",
+    missing_scope:
+      "Open Developer Wrapped needs both the read_api and read_user scopes. Create a new token with exactly those two scopes (or sign in with GitLab again), reconnect, then sync again.",
+  },
 };
 
 const GENERIC_ISSUE_HINTS: Record<string, string> = {
   workspace_scope: "The credential cannot list this owner's repositories. Connect a credential that covers it, then sync again.",
+  instance_version_too_old:
+    "This self-managed instance is older than the oldest version Open Developer Wrapped supports. Ask your administrator to upgrade, then sync again.",
 };
 
 /** Longer how-to-fix text for an issue code, provider-specific when known; null when there is none. */
@@ -428,6 +467,9 @@ const BUCKETS: Record<string, string> = {
   graphql: "GraphQL API",
   search: "Search API",
   secondary: "Secondary limit",
+  api: "API",
+  projects_list: "Project listing",
+  project_get: "Project lookups",
 };
 
 export function rateLimitBucketLabel(bucket: string): string {
@@ -606,6 +648,10 @@ const OPT_IN_DESCRIPTIONS: Record<string, Record<string, string>> = {
   bitbucket: {
     commitStats:
       "Bitbucket's commit listing has no line counts, so each of your commits needs its own diffstat request. Merge commits are skipped. The sync stays within 80% of Bitbucket's hourly API limit, so other data keeps syncing.",
+  },
+  gitlab: {
+    commitStats:
+      "GitLab's commit listing is read without line counts, so line stats take one request per commit; merge commits are skipped.",
   },
 };
 

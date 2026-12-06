@@ -1,8 +1,9 @@
-import type { AddressInfo } from 'node:net';
+import { lookup } from 'node:dns/promises';
+import { isIP, type AddressInfo } from 'node:net';
 import { serve, type ServerType } from '@hono/node-server';
 import { createGovernorStore, credentials, openDatabase, runMigrations, users, type DatabaseHandle, type OdwDatabase } from '@odw/db';
 import type { ConnectionId } from '@odw/domain';
-import type { Clock, ProviderDeps, ProviderRegistry, RedactingLogger } from '@odw/provider-sdk';
+import { classifyAddress, RouteDeniedError, validateBaseUrl, type Clock, type ProviderDeps, type ProviderRegistry, type RedactingLogger } from '@odw/provider-sdk';
 import { createApp } from './app.js';
 import { createAuth } from './auth.js';
 import type { SecretEnv, ServerConfig } from './config.js';
@@ -45,6 +46,86 @@ export interface ServerWiring {
   clock: Clock;
 }
 
+type AddressScreen = 'public' | 'private' | 'forbidden';
+
+/** Host -> addresses (the system resolver by default). */
+export type HostResolver = (host: string) => Promise<string[]>;
+
+async function systemResolve(host: string): Promise<string[]> {
+  const records = await lookup(host, { all: true, verbatim: true });
+  return records.map((r) => r.address);
+}
+
+const worse = (a: AddressScreen, b: AddressScreen): AddressScreen => (a === 'forbidden' || b === 'forbidden' ? 'forbidden' : a === 'private' || b === 'private' ? 'private' : 'public');
+
+function ipv4Octets(address: string): number[] {
+  return address.split('.').map(Number);
+}
+
+/** Eight 16-bit groups of an IPv6 literal (zone removed, an embedded dotted tail folded by URL), or null. */
+function ipv6Groups(address: string): number[] | null {
+  const bare = address.split('%')[0] ?? '';
+  const host = URL.parse(`https://[${bare}]/`)?.hostname;
+  if (host === undefined) return null;
+  const [head = '', tail] = host.slice(1, -1).split('::');
+  const part = (s: string) => (s === '' ? [] : s.split(':').map((g) => parseInt(g, 16)));
+  const h = part(head);
+  const t = tail === undefined ? [] : part(tail);
+  return tail === undefined ? h : [...h, ...new Array<number>(8 - h.length - t.length).fill(0), ...t];
+}
+
+/** The IPv4 address in two 16-bit groups, dotted. */
+const embeddedIPv4 = (hi: number, lo: number) => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+
+/**
+ * Special-purpose ranges the SDK screen (classifyAddress) treats as public: 192.0.0.0/24 (IETF protocol
+ * assignments) and 100::/64 (discard-only) are forbidden; 198.18.0.0/15 (benchmarking, also used by fake-IP
+ * proxies) is private. NAT64 (64:ff9b::/96), 6to4 (2002::/16) and IPv4-mapped addresses are judged by the IPv4
+ * address they carry, with both screens.
+ */
+export function specialPurposeScreen(address: string): AddressScreen {
+  const family = isIP(address.split('%')[0] ?? '');
+  if (family === 4) {
+    const [a = 0, b = 0, c = 0] = ipv4Octets(address);
+    if (a === 192 && b === 0 && c === 0) return 'forbidden';
+    if (a === 198 && (b === 18 || b === 19)) return 'private';
+    return 'public';
+  }
+  if (family !== 6) return 'public';
+  const g = ipv6Groups(address);
+  if (g === null) return 'forbidden';
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = g;
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return 'forbidden';
+  let carried: string | undefined;
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) carried = embeddedIPv4(g6, g7);
+  if (g0 === 0x2002) carried = embeddedIPv4(g1, g2);
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) carried = embeddedIPv4(g6, g7);
+  return carried === undefined ? 'public' : worse(classifyAddress(carried), specialPurposeScreen(carried));
+}
+
+/**
+ * The SDK base-URL validation plus {@link specialPurposeScreen} on the same addresses (the host is resolved once):
+ * a refused address throws RouteDeniedError 'forbidden_address', exactly like the SDK screen.
+ */
+export function screenedValidateBaseUrl(resolve: HostResolver = systemResolve): DepsFactorySdk['validateBaseUrl'] {
+  return async (raw, o) => {
+    let resolved: string[] = [];
+    const url = await validateBaseUrl(raw, {
+      ...o,
+      resolve: async (host) => {
+        resolved = await resolve(host);
+        return resolved;
+      },
+    });
+    const host = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+    for (const address of isIP(host) !== 0 ? [host] : resolved) {
+      const screen = specialPurposeScreen(address);
+      if (screen === 'forbidden' || (screen === 'private' && !o.allowPrivateNetwork)) throw new RouteDeniedError('forbidden_address');
+    }
+    return url;
+  };
+}
+
 export const defaultWiring: ServerWiring = {
   loadRegistry: (o) => loadProviderRegistry(o),
   // Loaded on demand, like the provider packages: the HTTP layer only depends on the engine's interface.
@@ -56,7 +137,7 @@ export const defaultWiring: ServerWiring = {
     const { optInPendingCount } = await import('@odw/sync');
     return optInPendingCount;
   },
-  depsSdk: DEFAULT_DEPS_SDK,
+  depsSdk: { ...DEFAULT_DEPS_SDK, validateBaseUrl: screenedValidateBaseUrl() },
   clock: systemClock,
 };
 
@@ -115,7 +196,9 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     for (const id of config.providers) {
       const clientId = config.providerClientIds[id];
       const clientSecret = secrets.providerClientSecrets[id];
-      clients[id] = { clientId, clientSecret };
+      const baseUrl = config.providerBaseUrls[id];
+      // ODW_<ID>_BASE_URL (self-managed instance) becomes the provider's default base URL for new connections.
+      clients[id] = { clientId, clientSecret, ...(baseUrl !== undefined ? { baseUrl } : {}) };
       configured[id] = { clientId: clientId !== undefined, clientSecret: clientSecret !== undefined };
     }
     const registry = await wiring.loadRegistry({ ids: config.providers, clients });

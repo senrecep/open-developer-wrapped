@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { credentials, developer, openDatabase, providerAccount, providerConnection, runMigrations } from '@odw/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { startServer, type RunningServer } from './bootstrap.js';
+import { isRouteDeniedError } from '@odw/provider-sdk';
+import { defaultWiring, screenedValidateBaseUrl, specialPurposeScreen, startServer, type RunningServer } from './bootstrap.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createLogger } from './logger.js';
-import { DEFAULT_PROVIDER_IDS, providerEnvName } from './providers.js';
+import { DEFAULT_PROVIDER_IDS, providerEnvName, SELF_MANAGED_CAPABLE } from './providers.js';
 import { createTestWiring } from './test-support/wiring.js';
 
 let dir: string;
@@ -243,6 +244,27 @@ describe('startServer', () => {
       server = undefined;
     });
 
+    it('hands each self-managed base URL to the registry, and none to the other providers', async () => {
+      const selfManaged = [...SELF_MANAGED_CAPABLE];
+      const env = Object.fromEntries(selfManaged.map((id, i) => [providerEnvName(id, 'BASE_URL'), `https://forge-${i}.example.com`]));
+      const { config, secrets, logger } = setup(env);
+      const wiring = createTestWiring();
+      server = await startServer(config, secrets, logger, wiring);
+      const expected = Object.fromEntries(
+        DEFAULT_PROVIDER_IDS.map((id) => {
+          const i = selfManaged.indexOf(id);
+          return [id, { clientId: false, clientSecret: false, ...(i >= 0 ? { baseUrl: `https://forge-${i}.example.com` } : {}) }];
+        }),
+      );
+      expect(wiring.registryRequests).toEqual([{ ids: [...DEFAULT_PROVIDER_IDS], clients: expected }]);
+    });
+
+    it('refuses a plain-http self-managed base URL at startup with a ConfigError naming the variable', () => {
+      const [id = ''] = [...SELF_MANAGED_CAPABLE];
+      expect(() => setup({ [providerEnvName(id, 'BASE_URL')]: 'http://forge.example.com' })).toThrow(ConfigError);
+      expect(() => setup({ [providerEnvName(id, 'BASE_URL')]: 'http://forge.example.com' })).toThrow(`${providerEnvName(id, 'BASE_URL')} must use https`);
+    });
+
     it('arms the maintenance job with the configured cron and backup directory, and mounts the account routes', async () => {
       const { config, secrets, logger, logs } = setup({ ODW_BACKUP_DIR: join(dir, 'backups'), ODW_MAINTENANCE_CRON: '45 2 * * *', ODW_BACKUP_RETENTION_DAYS: '3' });
       server = await startServer(config, secrets, logger, createTestWiring());
@@ -269,5 +291,92 @@ describe('startServer', () => {
       server = await startServer(config, secrets, logger, createTestWiring());
       expect((await get(server.port, '/healthz')).status).toBe(200);
     });
+  });
+});
+
+describe('special-purpose provider addresses', () => {
+  /** A validator whose resolver maps every host to `addresses`, recording the hosts asked for. */
+  function resolvingTo(...addresses: string[]) {
+    const asked: string[] = [];
+    const validate = screenedValidateBaseUrl(async (host) => {
+      asked.push(host);
+      return addresses;
+    });
+    return { validate, asked };
+  }
+
+  async function code(p: Promise<URL>): Promise<string> {
+    try {
+      await p;
+      return 'ok';
+    } catch (e) {
+      return isRouteDeniedError(e) ? e.code : 'other';
+    }
+  }
+
+  const strict = { allowPrivateNetwork: false };
+  const optIn = { allowPrivateNetwork: true };
+
+  it('classifies the ranges the SDK screen lets through', () => {
+    expect(specialPurposeScreen('192.0.0.170')).toBe('forbidden');
+    expect(specialPurposeScreen('192.0.0.8')).toBe('forbidden');
+    expect(specialPurposeScreen('198.18.0.1')).toBe('private');
+    expect(specialPurposeScreen('198.19.255.254')).toBe('private');
+    expect(specialPurposeScreen('100::1')).toBe('forbidden');
+    expect(specialPurposeScreen('64:ff9b::7f00:1')).toBe('forbidden');
+    expect(specialPurposeScreen('64:ff9b::127.0.0.1')).toBe('forbidden');
+    expect(specialPurposeScreen('64:ff9b::a9fe:a9fe')).toBe('forbidden');
+    expect(specialPurposeScreen('64:ff9b::a14:1e28')).toBe('private');
+    expect(specialPurposeScreen('64:ff9b::c000:aa')).toBe('forbidden');
+    expect(specialPurposeScreen('2002:7f00:1::')).toBe('forbidden');
+    expect(specialPurposeScreen('2002:c0a8:101::1')).toBe('private');
+    expect(specialPurposeScreen('::ffff:192.0.0.170')).toBe('forbidden');
+    // Documentation and public addresses stay public.
+    expect(specialPurposeScreen('203.0.113.20')).toBe('public');
+    expect(specialPurposeScreen('198.51.100.7')).toBe('public');
+    expect(specialPurposeScreen('198.20.0.1')).toBe('public');
+    expect(specialPurposeScreen('192.0.2.1')).toBe('public');
+    expect(specialPurposeScreen('64:ff9b::cb00:7114')).toBe('public');
+    expect(specialPurposeScreen('2002:cb00:7114::')).toBe('public');
+    expect(specialPurposeScreen('2001:db8::1')).toBe('public');
+    expect(specialPurposeScreen('101::1')).toBe('public');
+  });
+
+  it('refuses a host that resolves into a forbidden special-purpose range, with or without the private opt-in', async () => {
+    for (const address of ['64:ff9b::7f00:1', '64:ff9b::a9fe:a9fe', '2002:7f00:1::', '2002:a9fe:a9fe::', '192.0.0.170', '100::1']) {
+      expect(await code(resolvingTo(address).validate('https://forge.example.com', strict)), address).toBe('forbidden_address');
+      expect(await code(resolvingTo(address).validate('https://forge.example.com', optIn)), address).toBe('forbidden_address');
+    }
+    // One bad address among good ones is enough.
+    expect(await code(resolvingTo('203.0.113.20', '64:ff9b::7f00:1').validate('https://forge.example.com', strict))).toBe('forbidden_address');
+  });
+
+  it('treats a private special-purpose range like any private address: allowed only with the opt-in', async () => {
+    for (const address of ['198.18.0.1', '64:ff9b::a14:1e28', '2002:c0a8:101::1']) {
+      expect(await code(resolvingTo(address).validate('https://forge.example.com', strict)), address).toBe('forbidden_address');
+      expect(await code(resolvingTo(address).validate('https://forge.example.com', optIn)), address).toBe('ok');
+    }
+  });
+
+  it('screens a literal address host and keeps every SDK check', async () => {
+    const r = resolvingTo('203.0.113.20');
+    expect(await code(r.validate('https://[64:ff9b::7f00:1]', strict))).toBe('forbidden_address');
+    expect(await code(r.validate('https://[2002:7f00:1::]/gitlab', optIn))).toBe('forbidden_address');
+    expect(await code(r.validate('https://192.0.0.170', optIn))).toBe('forbidden_address');
+    expect(await code(r.validate('https://127.0.0.1', optIn))).toBe('forbidden_address');
+    expect(await code(r.validate('http://forge.example.com', strict))).toBe('insecure_base_url');
+    expect(r.asked).toEqual([]);
+    const url = await r.validate('https://forge.example.com/gitlab/', strict);
+    expect(url.href).toBe('https://forge.example.com/gitlab');
+    expect(r.asked).toEqual(['forge.example.com']);
+  });
+
+  it('is what the production wiring validates base URLs with (a literal host needs no DNS)', async () => {
+    expect(await code(defaultWiring.depsSdk.validateBaseUrl('https://[64:ff9b::7f00:1]', strict))).toBe('forbidden_address');
+    expect(await code(defaultWiring.depsSdk.validateBaseUrl('https://[2002:a9fe:a9fe::]', optIn))).toBe('forbidden_address');
+    expect(await code(defaultWiring.depsSdk.validateBaseUrl('https://[100::1]', optIn))).toBe('forbidden_address');
+    expect(await code(defaultWiring.depsSdk.validateBaseUrl('https://198.18.0.1', strict))).toBe('forbidden_address');
+    expect(await code(defaultWiring.depsSdk.validateBaseUrl('https://198.18.0.1', optIn))).toBe('ok');
+    expect(await code(defaultWiring.depsSdk.validateBaseUrl('https://203.0.113.20', strict))).toBe('ok');
   });
 });

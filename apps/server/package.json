@@ -23,6 +23,7 @@
     "@odw/domain": "workspace:*",
     "@odw/provider-bitbucket": "workspace:*",
     "@odw/provider-github": "workspace:*",
+    "@odw/provider-gitlab": "workspace:*",
     "@odw/provider-sdk": "workspace:*",
     "@odw/reports": "workspace:*",
     "@odw/sync": "workspace:*",
