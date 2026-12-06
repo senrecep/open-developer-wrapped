@@ -42,7 +42,8 @@ describe('readShare', () => {
     const r = h.db.transaction((tx) => reportInputs(tx, stored.query, 'wrapped', NOW));
     const expected = buildShareViewModel(r.input, r.params, { displayName: r.ctx.displayName, kind: 'wrapped' }, DEFAULT_SHARE_OPTIONS);
     expect(got.body).toEqual({ share: expected.share, composer: { reportId: id, ...expected.composer } });
-    expect(got.body.share.period).toEqual({ kind: 'year', start: { year: 2026, month: 1, day: 1 }, end: { year: 2026, month: 12, day: 31 } });
+    // A running year ends at the Wrapped through date (today at createdAt, 2026-12-05), not at 31 December (AT-3).
+    expect(got.body.share.period).toEqual({ kind: 'year', start: { year: 2026, month: 1, day: 1 }, end: { year: 2026, month: 12, day: 5 } });
   });
 
   it('applies the options it is given', () => {

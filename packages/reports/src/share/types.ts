@@ -60,6 +60,7 @@ export type ShareActivityHiddenReason = 'private_repos' | 'option' | 'unavailabl
 export interface ShareViewModel {
   schemaVersion: 1;
   reportKind: 'wrapped';
+  /** `end`: the last day the data covers, inclusive: min(last day of the period, today in the developer's timezone). */
   period: { kind: 'year' | 'month' | 'custom'; start: ShareDate; end: ShareDate };
   identity: { kind: 'name' | 'initials'; text: RevealedName };
   quiet: boolean;

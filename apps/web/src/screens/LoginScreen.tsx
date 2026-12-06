@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Navigate, useNavigate } from "react-router";
-import { api, authClient, signInErrorMessage } from "../api-client";
+import { api, authClient, SIGN_IN_UNREACHABLE, signInErrorMessage } from "../api-client";
 import { useAsync } from "../components/useAsync";
 import { Card, ErrorText, Field, onSubmit } from "../ui";
 
@@ -17,10 +17,16 @@ export function LoginScreen() {
   async function signIn() {
     setBusy(true);
     setError(null);
-    const res = await authClient.signIn.email({ email, password });
-    setBusy(false);
-    if (res.error) setError(signInErrorMessage(res.error, "Invalid email or password."));
-    else navigate("/", { replace: true });
+    try {
+      const res = await authClient.signIn.email({ email, password });
+      if (res.error) setError(signInErrorMessage(res.error, "Invalid email or password."));
+      else navigate("/", { replace: true });
+    } catch {
+      // A network failure rejects instead of answering: never leave the buttons disabled without a message.
+      setError(SIGN_IN_UNREACHABLE);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function passkey() {

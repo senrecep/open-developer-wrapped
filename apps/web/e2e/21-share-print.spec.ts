@@ -60,3 +60,31 @@ test("the Print button opens the browser's print dialog", async ({ page }) => {
   await page.getByRole("button", { name: "Print / Save as PDF" }).click();
   expect(await page.evaluate(() => (window as unknown as { __printed: number }).__printed)).toBe(1);
 });
+
+test("printing while the card is being rebuilt never prints the stale card (WP-1)", async ({ page }) => {
+  await openComposer(page);
+  // Hold the next share request so the preview stays busy with the previous card.
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/share/**", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.getByRole("radio", { name: "Square 1080×1080" }).check();
+  const options = page.getByRole("form", { name: "Share options" });
+  await options.getByRole("checkbox").first().click();
+  const preview = page.locator("[data-share-preview]");
+  await expect(preview).toHaveAttribute("aria-busy", "true");
+  const staleCard = preview.locator("svg[data-share-card]");
+  await expect(staleCard).toBeVisible();
+
+  await page.emulateMedia({ media: "print" });
+  await expect(staleCard).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+  release();
+  await expect(preview).toHaveAttribute("aria-busy", "false");
+  await page.emulateMedia({ media: "print" });
+  await expect(preview.locator("svg[data-share-card]")).toBeVisible();
+});

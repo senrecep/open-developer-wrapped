@@ -43,6 +43,23 @@ describe("cardToSvg", () => {
     expect(escapeXml("plain")).toBe("plain");
   });
 
+  it("escapeXml drops characters XML 1.0 cannot carry, so a name can never break the SVG (WP-3)", () => {
+    expect(escapeXml("a\u0000b\u0001c\u0008d\u000Be\u000Cf\u001Fg\uFFFEh\uFFFFi")).toBe("abcdefghi");
+    expect(escapeXml("tab\tlf\ncr\r")).toBe("tab\tlf\ncr\r");
+    expect(escapeXml("lone \uD83D high, lone \uDE00 low")).toBe("lone  high, lone  low");
+    expect(escapeXml("pair \uD83D\uDE00 ok")).toBe("pair \uD83D\uDE00 ok");
+    const svg = cardToSvg([{ type: "text", x: 1, y: 20, size: 12, weight: 400, anchor: "start", fill: "#ffffff", text: "repo\u0007name\uD800" }], "square");
+    expect(svg).toContain(">reponame</text>");
+    expect(svg).toContain('aria-label="reponame"');
+    expect(svg).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
+  });
+
+  it("uses the whole string of a clipped text in the accessible label (WP-4)", () => {
+    const svg = cardToSvg([{ type: "text", x: 1, y: 20, size: 12, weight: 400, anchor: "start", fill: "#ffffff", text: "very-long\u2026", label: "very-long-name" }], "square");
+    expect(svg).toContain(">very-long\u2026</text>");
+    expect(svg).toContain('aria-label="very-long-name"');
+  });
+
   it("replaces a fill that is not a hex colour", () => {
     const svg = cardToSvg([{ type: "rect", x: 0, y: 0, w: 1, h: 1, fill: 'red" onload="x' }], "square");
     expect(svg).toContain('fill="#000000"');

@@ -64,11 +64,12 @@ function rounded(f: ShareFigure, round: boolean): ShareFigure {
 }
 
 /**
- * A count as a share figure, by the same rule as the Wrapped figures: an available partial count is a lower bound while
- * coverage has gaps; "nothing to divide by" is a real 0; any other failure leaves the figure out (null).
+ * A count as a share figure, by the same rule as the Wrapped figures: an available count marked as a lower bound (a
+ * partial count while coverage has gaps, or a streak that may be longer) keeps that mark; "nothing to divide by" is a real
+ * 0; any other failure leaves the figure out (null).
  */
-function figureOf(a: Availability<number>, partial: boolean, gap: boolean): ShareFigure | null {
-  if (a.status === 'available') return { kind: 'exact', value: a.value, lowerBound: partial && gap && a.value > 0 };
+function figureOf(a: Availability<number>, lowerBound: boolean): ShareFigure | null {
+  if (a.status === 'available') return { kind: 'exact', value: a.value, lowerBound: lowerBound && a.value > 0 };
   if (a.status === 'unavailable' && a.reason === 'zero_denominator') return { kind: 'exact', value: 0, lowerBound: false };
   return null;
 }
@@ -213,7 +214,9 @@ export function buildShareViewModel(input: AnalyticsInput, params: AnalyticsPara
   const values = kpiValues(r);
   const kpis: ShareViewModel['kpis'] = [];
   for (const id of SHARE_KPI_ORDER) {
-    const f = figureOf(values[id], isPartial(id), gap);
+    // The longest streak is a lower bound whenever the Wrapped says it "may be longer" (an uncollected month touches the
+    // run, or it starts at the period start with the earlier days unknown), exactly as the Wrapped streak screen does.
+    const f = figureOf(values[id], id === 'longest_streak' ? s.streakMayBeLonger : isPartial(id) && gap);
     if (f !== null) kpis.push({ id, figure: rounded(f, options.roundCounts) });
   }
 
@@ -263,10 +266,15 @@ export function buildShareViewModel(input: AnalyticsInput, params: AnalyticsPara
   const useInitials = options.initials || ctx.displayName.includes('@');
   const provs = providers(s, options.hideProviders);
   const ready = input.connections.length > 0 && hasData(input);
+  // The card never names a day the data cannot cover yet: an in-progress period ends at today in the developer's
+  // timezone (the Wrapped throughDate), never before its own first day.
+  const periodEnd = addDays(params.period.endExclusive, -1);
+  const through = r.period.todayTz < periodEnd ? r.period.todayTz : periodEnd;
+  const shownEnd = through < params.period.start ? params.period.start : through;
   const share: ShareViewModel = {
     schemaVersion: 1,
     reportKind: ctx.kind,
-    period: { kind: params.period.kind, start: shareDate(params.period.start), end: shareDate(addDays(params.period.endExclusive, -1)) },
+    period: { kind: params.period.kind, start: shareDate(params.period.start), end: shareDate(shownEnd) },
     identity: useInitials ? { kind: 'initials', text: initialsOf(ctx.displayName) } : { kind: 'name', text: revealName(ctx.displayName) },
     quiet,
     kpis,

@@ -10,9 +10,16 @@ export const CARD_FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', Roboto, s
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
-/** Escapes text for XML content and double-quoted attribute values. */
+/**
+ * Characters XML 1.0 forbids even as character references: C0 controls other than tab, LF and CR, lone UTF-16
+ * surrogates, and U+FFFE/U+FFFF. One of them in a repository or account name would make the exported SVG
+ * unparseable (WP-3), so they are dropped.
+ */
+const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** Escapes text for XML content and double-quoted attribute values, dropping characters XML 1.0 cannot carry. */
 export function escapeXml(value: string): string {
-  return value.replace(/[&<>"']/g, (c) => ESCAPES[c] ?? c);
+  return value.replace(XML_INVALID, "").replace(/[&<>"']/g, (c) => ESCAPES[c] ?? c);
 }
 
 /** Colours are fixed palette hex values; anything else is replaced so no attribute can carry other content. */
@@ -37,9 +44,9 @@ function nodeToSvg(node: CardNode): string {
   }
 }
 
-/** The accessible label of a card: its texts in drawing order. */
+/** The accessible label of a card: its texts in drawing order, uncut (a clipped node's whole string). */
 export function cardLabel(nodes: readonly CardNode[]): string {
-  return nodes.flatMap((n) => (n.type === "text" ? [n.text] : [])).join(", ");
+  return nodes.flatMap((n) => (n.type === "text" ? [n.label ?? n.text] : [])).join(", ");
 }
 
 export function cardToSvg(nodes: readonly CardNode[], size: ShareSize): string {

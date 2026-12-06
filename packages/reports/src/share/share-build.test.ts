@@ -1,11 +1,12 @@
 // The share allow-list (report §11.5): a share built from the marker persona carries no private name, owner, email,
 // commit message, pull request title or description unless the owner revealed that one name.
 import { describe, expect, it } from 'vitest';
+import type { CivilDate, InstantUtc } from '@odw/domain';
 import { FixtureBuilder, PROV_ALPHA, monthRange, yearParams } from '@odw/analytics/test-support';
 import { buildWrapped } from '../wrapped.js';
 import type { WrappedFigure } from '../wrapped-types.js';
 import { buildShareViewModel, bucketFloor } from './build.js';
-import { shareChecklist } from './text.js';
+import { shareChecklist, sharePeriodText } from './text.js';
 import { DEFAULT_SHARE_OPTIONS, type ShareFigure, type ShareKpiId, type ShareOptions } from './types.js';
 import {
   BETA_PUBLIC_NAME,
@@ -249,6 +250,17 @@ describe('buildShareViewModel allow-list', () => {
     expect(share.languages[0]?.sharePermille).toBeGreaterThan(share.languages[1]?.sharePermille ?? 0);
   });
 
+  it('an in-progress period ends at the creation day, never at a future period end (AT-3)', () => {
+    const persona = markerPersona();
+    const params = { ...persona.params, period: { kind: 'custom' as const, start: '2026-01-01' as CivilDate, endExclusive: '2027-01-01' as CivilDate }, now: '2026-06-10T12:00:00.000Z' as InstantUtc };
+    const { share } = buildShareViewModel(persona.input, params, persona.ctx, DEFAULT_SHARE_OPTIONS);
+    expect(share.period).toEqual({ kind: 'custom', start: { year: 2026, month: 1, day: 1 }, end: { year: 2026, month: 6, day: 10 } });
+    expect(sharePeriodText(share.period)).toBe('1 Jan 2026 – 10 Jun 2026');
+    // A period entirely in the future still names its own first day, never a day before it.
+    const future = { ...params, period: { kind: 'custom' as const, start: '2026-08-01' as CivilDate, endExclusive: '2026-09-01' as CivilDate } };
+    expect(buildShareViewModel(persona.input, future, persona.ctx, DEFAULT_SHARE_OPTIONS).share.period.end).toEqual({ year: 2026, month: 8, day: 1 });
+  });
+
   it('period, archetype and quiet come from the story', () => {
     const { share } = build();
     expect(share.period).toEqual({ kind: 'year', start: { year: 2025, month: 1, day: 1 }, end: { year: 2025, month: 12, day: 31 } });
@@ -314,5 +326,41 @@ describe('unavailable figures', () => {
     expect(ids).not.toContain('reviews_given');
     expect(ids).not.toContain('prs_opened');
     expect(ids).not.toContain('prs_merged');
+  });
+});
+
+describe('longest streak lower bound', () => {
+  function streakPersona(mayMonth: 'synced' | 'failed') {
+    const b = new FixtureBuilder().connection('c1', PROV_ALPHA).account(PROV_ALPHA).repo('r1', 'c1');
+    b.cells('r1', monthRange('2024-12', '2025-12').filter((m) => m !== '2025-05'));
+    b.cells('r1', ['2025-05'], mayMonth, mayMonth === 'failed' ? { reason: 'access_lost', pushedInMonth: true } : {});
+    // A 10-day run ending on the last day of April: the uncollected May touches it, so it may be longer.
+    for (let d = 21; d <= 30; d++) for (const h of [10, 15]) b.commit('r1', `2025-04-${d}T${h}:00:00Z`);
+    return b.build();
+  }
+  const params = yearParams(2025, '2026-12-05T12:00:00Z');
+  const ctx = { displayName: 'Octo Cat', kind: 'wrapped' as const };
+
+  function streakScreen(input: ReturnType<typeof streakPersona>) {
+    const vm = buildWrapped(input, params, { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' });
+    const slot = vm.screens.find((x) => x.id === 'longest_streak');
+    if (slot?.state !== 'shown' || slot.screen.id !== 'longest_streak') throw new Error('longest_streak not shown');
+    return slot.screen;
+  }
+
+  it('the card marks the streak as a lower bound when the Wrapped says it may be longer', () => {
+    const input = streakPersona('failed');
+    expect(streakScreen(input).mayBeLonger).toBe(true);
+    const kpi = buildShareViewModel(input, params, ctx, DEFAULT_SHARE_OPTIONS).share.kpis.find((k) => k.id === 'longest_streak');
+    expect(kpi?.figure).toEqual({ kind: 'exact', value: 10, lowerBound: true });
+    const rounded = buildShareViewModel(input, params, ctx, { ...DEFAULT_SHARE_OPTIONS, roundCounts: true }).share.kpis.find((k) => k.id === 'longest_streak');
+    expect(rounded?.figure).toMatchObject({ kind: 'bucket', lowerBound: true });
+  });
+
+  it('a fully collected streak stays exact', () => {
+    const input = streakPersona('synced');
+    expect(streakScreen(input).mayBeLonger).toBe(false);
+    const kpi = buildShareViewModel(input, params, ctx, DEFAULT_SHARE_OPTIONS).share.kpis.find((k) => k.id === 'longest_streak');
+    expect(kpi?.figure).toEqual({ kind: 'exact', value: 10, lowerBound: false });
   });
 });

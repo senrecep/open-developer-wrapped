@@ -52,3 +52,14 @@ test("login shows the lockout message with the Retry-After wait on 429", async (
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Too many sign-in attempts. Try again in 2 minutes.");
 });
+
+test("login reports an unreachable server and lets the user retry (WP-2)", async ({ page }) => {
+  await page.route("**/api/auth/sign-in/email", (route) => route.abort("failed"));
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(admin.email);
+  await page.getByLabel("Password").fill(admin.password);
+  const button = page.getByRole("button", { name: "Sign in", exact: true });
+  await button.click();
+  await expect(page.getByRole("alert")).toContainText("Could not reach the server");
+  await expect(button).toBeEnabled();
+});

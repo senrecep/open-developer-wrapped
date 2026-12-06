@@ -4,12 +4,15 @@ import { cardTexts, type CardTexts } from "./texts";
 // Pure layout of the share card (report §11.5, §13.4). One list of CardNodes feeds both the React preview
 // (ShareCard.tsx) and the SVG string serializer (svg.ts), so the screen, the PNG and the static page show the same
 // card. Every text node's text is a string from the share text table (texts.ts) or a provider label from
-// capability-presentation; nothing is formatted, concatenated or truncated here. Long strings shrink instead.
+// capability-presentation; nothing is formatted or concatenated here. Long strings shrink first. A user-controlled
+// string (display name, repository name, language or provider label in a legend) that still does not fit at MIN_FONT
+// is cut with an ellipsis, so it can never overlap a neighbour or run off the card (WP-4). A cut node keeps the whole
+// string in `label`, which the accessible label uses. Fixed strings from the text table are never cut.
 
 export type CardNode =
   | { type: "rect"; x: number; y: number; w: number; h: number; rx?: number; fill: string }
   | { type: "circle"; cx: number; cy: number; r: number; fill: string }
-  | { type: "text"; x: number; y: number; size: number; weight: 400 | 600 | 700; anchor: "start" | "middle" | "end"; fill: string; text: string };
+  | { type: "text"; x: number; y: number; size: number; weight: 400 | 600 | 700; anchor: "start" | "middle" | "end"; fill: string; text: string; label?: string };
 
 type TextNode = Extract<CardNode, { type: "text" }>;
 
@@ -51,6 +54,25 @@ export function fitSize(text: string, size: number, maxWidth: number, weight: 40
   return r1(Math.max(MIN_FONT, Math.floor((size * maxWidth) / w)));
 }
 
+export const ELLIPSIS = "\u2026";
+
+/**
+ * `text` as drawn within `maxWidth`: unchanged when it fits at `size` (MIN_FONT at least), otherwise the longest
+ * code-point prefix that fits with a trailing ellipsis (WP-4). Never splits a surrogate pair.
+ */
+export function clipText(text: string, size: number, maxWidth: number, weight: 400 | 600 | 700 = 400): string {
+  if (textWidth(text, size, weight) <= maxWidth) return text;
+  const chars = Array.from(text);
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (textWidth(chars.slice(0, mid).join("").trimEnd() + ELLIPSIS, size, weight) <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo === 0 ? "" : chars.slice(0, lo).join("").trimEnd() + ELLIPSIS;
+}
+
 /** Drawing context of one layout pass: `s` scales every vertical measure and font size. */
 interface Ctx {
   out: CardNode[];
@@ -60,11 +82,14 @@ interface Ctx {
   providerLabel: (k: ShareProviderKey) => string;
 }
 
-function text(ctx: Ctx, x: number, y: number, value: string, size: number, opts: { weight?: 400 | 600 | 700; anchor?: TextNode["anchor"]; fill?: string; maxWidth?: number } = {}): void {
+function text(ctx: Ctx, x: number, y: number, value: string, size: number, opts: { weight?: 400 | 600 | 700; anchor?: TextNode["anchor"]; fill?: string; maxWidth?: number; clip?: boolean } = {}): void {
   const weight = opts.weight ?? 400;
   const scaled = Math.max(MIN_FONT, size * ctx.s);
   const fitted = opts.maxWidth === undefined ? r1(scaled) : fitSize(value, scaled, opts.maxWidth, weight);
-  ctx.out.push({ type: "text", x: r1(x), y: r1(y), size: fitted, weight, anchor: opts.anchor ?? "start", fill: opts.fill ?? CARD_PALETTE.text, text: value });
+  const shown = opts.maxWidth === undefined || opts.clip !== true ? value : clipText(value, fitted, opts.maxWidth, weight);
+  const node: TextNode = { type: "text", x: r1(x), y: r1(y), size: fitted, weight, anchor: opts.anchor ?? "start", fill: opts.fill ?? CARD_PALETTE.text, text: shown };
+  if (shown !== value) node.label = value;
+  ctx.out.push(node);
 }
 
 function rect(ctx: Ctx, x: number, y: number, w: number, h: number, fill: string, rx?: number): void {
@@ -98,7 +123,7 @@ const header: Section = (ctx, x, y, w) => {
   circle(ctx, x + r, cy, r, CARD_PALETTE.accent);
   if (t.monogram !== null) text(ctx, x + r, cy + 10 * s, t.monogram, 28, { weight: 700, anchor: "middle", fill: CARD_PALETTE.bg, maxWidth: 1.6 * r });
   const ix = x + 2 * r + 20 * s;
-  text(ctx, ix, cy + 13 * s, t.identity, 38, { weight: 600, maxWidth: x + w - ix });
+  text(ctx, ix, cy + 13 * s, t.identity, 38, { weight: 600, maxWidth: x + w - ix, clip: true });
   return 168 * s + 2 * r + 4 * s;
 };
 
@@ -133,7 +158,7 @@ function repos(maxRows: number): Section {
       const commitsSize = Math.max(MIN_FONT, 28 * s);
       const commitsW = textWidth(repo.commits, commitsSize, 600);
       text(ctx, x + w, ry + 30 * s, repo.commits, 28, { weight: 600, anchor: "end" });
-      text(ctx, x, ry + 30 * s, repo.name, 30, { maxWidth: Math.max(40, w - commitsW - 24 * s) });
+      text(ctx, x, ry + 30 * s, repo.name, 30, { maxWidth: Math.max(40, w - commitsW - 24 * s), clip: true });
       const shareSize = Math.max(MIN_FONT, 22 * s);
       const trackW = Math.max(20, w - textWidth(repo.share, shareSize) - 16 * s);
       rect(ctx, x, ry + 42 * s, trackW, 12 * s, CARD_PALETTE.track, 6 * s);
@@ -170,7 +195,7 @@ function shareBlock(ctx: Ctx, x: number, y: number, w: number, title: string, it
     const pctSize = Math.max(MIN_FONT, 24 * s);
     const pctW = textWidth(item.share, pctSize);
     text(ctx, cx + colW, cy + 28 * s, item.share, 24, { fill: CARD_PALETTE.muted, anchor: "end" });
-    text(ctx, cx + 2 * dot + 12 * s, cy + 28 * s, item.label, 26, { maxWidth: Math.max(30, colW - 2 * dot - 12 * s - pctW - 12 * s) });
+    text(ctx, cx + 2 * dot + 12 * s, cy + 28 * s, item.label, 26, { maxWidth: Math.max(30, colW - 2 * dot - 12 * s - pctW - 12 * s), clip: true });
   });
   h += Math.ceil(items.length / 2) * rowH;
   return h;

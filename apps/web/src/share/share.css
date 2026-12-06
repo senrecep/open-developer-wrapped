@@ -20,7 +20,9 @@
   .share-root { border: none; padding: 0; box-shadow: none; background: none; }
   .share-layout { display: block; }
   .share-preview { display: block; min-height: 0; }
-  .share-preview[aria-busy="true"] .share-card { opacity: 1; }
+  /* A card still being rebuilt is stale (it may carry a private name the owner just hid): never print it. */
+  .share-preview[aria-busy="true"] .share-card { display: none !important; }
+  .share-preview[aria-busy="true"]::after { content: "The card is being updated. Print again once it is ready."; display: block; text-align: center; }
   .share-card { width: 100%; height: auto; margin: 0 auto; border-radius: 0; break-inside: avoid; }
   .share-card-story { width: auto; height: 260mm; max-width: 100%; }
 }

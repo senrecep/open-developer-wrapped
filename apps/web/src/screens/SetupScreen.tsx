@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, useLocation } from "react-router";
-import { api, authClient, errorMessage, signInErrorMessage, type KeyInfo } from "../api-client";
+import { api, authClient, errorMessage, SIGN_IN_UNREACHABLE, signInErrorMessage, type KeyInfo } from "../api-client";
 import { Card, ErrorText, Field, onSubmit } from "../ui";
 
 type Step = "loading" | "admin" | "signin" | "key" | "timezone" | "done" | "finished";
@@ -67,9 +67,14 @@ function AdminStep({ onDone, onSignInFailed }: { onDone: () => Promise<void>; on
     setError(null);
     try {
       await api.createAdmin({ setupToken, name, email, password });
-      const res = await authClient.signIn.email({ email, password });
-      // The admin exists now either way; on a failed sign-in the wizard moves on to its sign-in step.
-      if (res.error) onSignInFailed(signInErrorMessage(res.error, "The admin account was created, but signing in failed. Sign in below."));
+      // The admin exists now either way; on a failed or unreachable sign-in the wizard moves on to its sign-in step
+      // instead of offering to create the admin again (WP-2).
+      try {
+        const res = await authClient.signIn.email({ email, password });
+        if (res.error) onSignInFailed(signInErrorMessage(res.error, "The admin account was created, but signing in failed. Sign in below."));
+      } catch {
+        onSignInFailed(`The admin account was created, but signing in failed. ${SIGN_IN_UNREACHABLE} Sign in below.`);
+      }
       await onDone();
     } catch (e) {
       setError(errorMessage(e));
@@ -98,12 +103,22 @@ function SignInStep({ onDone }: { onDone: () => Promise<void> }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   async function submit() {
+    setBusy(true);
     setError(null);
-    const res = await authClient.signIn.email({ email, password });
-    if (res.error) setError(signInErrorMessage(res.error, "Invalid email or password."));
-    else await onDone();
+    let signedIn = false;
+    try {
+      const res = await authClient.signIn.email({ email, password });
+      if (res.error) setError(signInErrorMessage(res.error, "Invalid email or password."));
+      else signedIn = true;
+    } catch {
+      setError(SIGN_IN_UNREACHABLE);
+    } finally {
+      setBusy(false);
+    }
+    if (signedIn) await onDone();
   }
 
   return (
@@ -113,7 +128,7 @@ function SignInStep({ onDone }: { onDone: () => Promise<void> }) {
         <Field label="Email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
         <Field label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         <ErrorText message={error} />
-        <button type="submit" className="btn">Sign in</button>
+        <button type="submit" className="btn" disabled={busy}>Sign in</button>
       </form>
     </Card>
   );
