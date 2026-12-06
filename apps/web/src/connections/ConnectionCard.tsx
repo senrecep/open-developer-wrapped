@@ -166,7 +166,7 @@ export function ConnectionCard({ connection: c, title, detail, method, providerN
 
       <CapabilitiesSection connection={c} onChanged={onChanged} />
 
-      <CoverageSection key={coverageKey} connection={c} method={method} />
+      <CoverageSection key={c.id} connection={c} method={method} reloadKey={coverageKey} />
     </article>
   );
 }
