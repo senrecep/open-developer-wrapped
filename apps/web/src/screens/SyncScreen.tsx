@@ -6,7 +6,7 @@ import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
 import { connectionLabels } from "../connections/connection-labels";
 import { isRunActive, jobStateLabel, runProgress, runStatusLabel, triggerLabel } from "../components/labels";
 import { NoticeList, useNotices } from "../components/Notices";
-import { formatDateTime, formatTime, isFuture, relativeTime } from "../components/time";
+import { formatDateTime, formatTime, isFuture, isPast, relativeTime } from "../components/time";
 import { useAsync } from "../components/useAsync";
 import { ACTIVE_POLL_MS, IDLE_POLL_MS, usePolled } from "../components/usePolled";
 import { ErrorText } from "../ui";
@@ -166,7 +166,7 @@ function Sync({ me }: { me: Me }) {
                         <tr key={j.id}>
                           <td>{jobTypeLabel(j.type)}</td>
                           <td>{j.repoFullName ? <code>{j.repoFullName}</code> : <span className="muted">all</span>}</td>
-                          <td>{jobStateLabel(j.state)}</td>
+                          <td>{jobStateLabel(j.state, j.lastErrorCode)}</td>
                           <td>{j.attempt}</td>
                           <td>{isFuture(j.runAfter, now) ? relativeTime(j.runAfter, now) : ""}</td>
                           <td>{j.lastErrorCode ? issueLabel(j.lastErrorCode) : ""}</td>
@@ -224,8 +224,8 @@ function Sync({ me }: { me: Me }) {
                       <tr key={`${l.connectionId}:${l.bucket}`}>
                         <td>{connLabel(l.connectionId)}</td>
                         <td>{rateLimitBucketLabel(l.bucket)}</td>
-                        <td>{l.remaining.toLocaleString()}</td>
-                        <td>{l.resetAt ? `${formatTime(l.resetAt)} (${relativeTime(l.resetAt, now)})` : ""}</td>
+                        <td>{isPast(l.resetAt, now) ? "Full after reset" : l.remaining.toLocaleString()}</td>
+                        <td>{isPast(l.resetAt, now) ? "Reset; refreshes on next request." : l.resetAt ? `${formatTime(l.resetAt)} (${relativeTime(l.resetAt, now)})` : ""}</td>
                       </tr>
                     ))}
                   </tbody>

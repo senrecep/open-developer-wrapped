@@ -226,8 +226,8 @@ describe('sections', () => {
   it('not_collected: a never-synced connection asks for a sync', () => {
     const f = new FixtureBuilder().connection('c1', PROV_ALPHA, { lastSync: null }).repo('r1', 'c1');
     const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
-    expect(vm.monthly).toEqual({ state: 'not_collected', cta: { label: 'Run a sync', href: '/sync' } });
-    expect(vm.prFunnel).toEqual({ state: 'not_collected', cta: { label: 'Run a sync', href: '/sync' } });
+    expect(vm.monthly).toEqual({ state: 'not_collected', reason: 'not_synced_yet', cta: { label: 'Run a sync', href: '/sync' } });
+    expect(vm.prFunnel).toEqual({ state: 'not_collected', reason: 'not_synced_yet', cta: { label: 'Run a sync', href: '/sync' } });
   });
 
   it('ready: pull request funnel, lifetime, review donut and languages', () => {

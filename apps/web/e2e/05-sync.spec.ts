@@ -74,6 +74,25 @@ test("rate limits show remaining calls and the reset as relative time", async ({
   await expect(graphql).toContainText(/\(in 40 minutes\)/);
 });
 
+test("a job stopped by a server restart is labelled as such, and a stale rate limit reads as reset", async ({ page, mock }) => {
+  const iso = (ms: number) => new Date(Date.now() + ms).toISOString();
+  mock.sync = {
+    ...mock.sync,
+    jobs: mock.sync.jobs.map((j) => (j.state === "waiting" ? { ...j, lastErrorCode: "stopped", runAfter: iso(-1000) } : j)),
+    rateLimits: mock.sync.rateLimits.map((l) => ({ ...l, resetAt: iso(-20 * 60_000) })),
+  };
+  await openSync(page);
+  const jobs = page.getByRole("table", { name: "Jobs" });
+  await expect(jobs).toContainText("Waiting (server restarted)");
+  await expect(jobs).not.toContainText("Waiting (rate limit)");
+  const limits = page.getByRole("table", { name: "Rate limits" });
+  const graphql = limits.locator("tbody tr", { hasText: "GraphQL API" });
+  await expect(graphql).toContainText("Reset; refreshes on next request.");
+  await expect(graphql).toContainText("Full after reset");
+  await expect(graphql).not.toContainText("4,210");
+  await expect(graphql).not.toContainText("ago");
+});
+
 test("filtering by connection, Sync now and Cancel send the right requests", async ({ page, mock }) => {
   await openSync(page, `?connectionId=${encodeURIComponent(idleConn.id)}`);
   await expect(page.getByLabel("Connection")).toHaveValue(idleConn.id);

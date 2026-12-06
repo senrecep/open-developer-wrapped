@@ -43,3 +43,9 @@ export function isFuture(iso: string | null | undefined, now: number = Date.now(
   const d = parse(iso);
   return d !== null && d.getTime() > now;
 }
+
+/** True when `iso` is a valid instant at or before `now`. */
+export function isPast(iso: string | null | undefined, now: number = Date.now()): boolean {
+  const d = parse(iso);
+  return d !== null && d.getTime() <= now;
+}

@@ -1,7 +1,7 @@
 import type { DashboardViewModel, HeatmapModel, Section } from "@odw/reports";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
-import { api, dashboardQueryString, errorMessage, type DashboardScopeParam, type Me } from "../api-client";
+import { api, dashboardQueryString, errorMessage, type ConnectionView, type DashboardScopeParam, type Me } from "../api-client";
 import {
   coverageCaveatLabel,
   coverageReasonLabel,
@@ -17,9 +17,9 @@ import { Donut } from "../components/charts/Donut";
 import { Funnel } from "../components/charts/Funnel";
 import { Heatmap, HeatLegend } from "../components/charts/Heatmap";
 import { PunchCard } from "../components/charts/PunchCard";
-import { Tile } from "../components/Tile";
+import { FirstSyncContext, Tile } from "../components/Tile";
 import { formatDateTime, relativeTime } from "../components/time";
-import { useAsync } from "../components/useAsync";
+import { usePolled } from "../components/usePolled";
 import { coAuthoredTileView, coverageCaveatRepos, dateKindNoticeText, formatCount, formatHours, formatPercent, internalHref, readable } from "../dashboard/format";
 import { ratioFraction, shareFractions } from "../dashboard/layout";
 import { dashboardSearchParams, parseDashboardSearch, toDashboardQuery, toggleConnection, type DashboardSearch } from "../dashboard/query";
@@ -69,13 +69,43 @@ function connectionCount(v: unknown): number {
   return 0;
 }
 
+/** setTimeout's largest delay; passed to usePolled to pause polling. */
+const POLL_PAUSED_MS = 2_147_483_647;
+const FIRST_SYNC_POLL_MS = 5_000;
+
+/**
+ * True when nothing has synced yet and every selected connection that has never finished a run has one in
+ * progress (at least one). A never-synced selected connection that is idle keeps the "Not synced yet" state.
+ */
+function isFirstSync(value: unknown, list: readonly ConnectionView[]): boolean {
+  if (!isReady(value) || value.header.lastSyncAt) return false;
+  const selected = new Set(value.header.providers.filter((p) => p.selected).map((p) => p.connectionId as string));
+  const never = list.filter((c) => selected.has(c.id) && c.lastRun === null);
+  return never.length > 0 && never.every((c) => c.activeRun !== null && c.activeRun !== undefined);
+}
+
 function Dashboard({ me }: { me: Me }) {
   const [params, setParams] = useSearchParams();
   const currentYear = new Date().getFullYear();
   const search = parseDashboardSearch(params, currentYear);
   const [nonce, setNonce] = useState(0);
   const state = useDashboard(search, nonce);
-  const connections = useAsync(() => api.connections().catch(() => ({ connections: [] })), []);
+  // Polled only while the first sync runs (see isFirstSync); the delay is read after every fetch.
+  const firstSyncRef = useRef(false);
+  const [connections, reloadConnections] = usePolled(
+    () => api.connections().catch(() => ({ connections: [] as ConnectionView[] })),
+    () => (firstSyncRef.current ? FIRST_SYNC_POLL_MS : POLL_PAUSED_MS),
+    [],
+  );
+  const firstSync = isFirstSync(state.status === "ok" ? state.value : null, connections.status === "ok" ? connections.value.connections : []);
+  const wasFirstSync = useRef(false);
+  useEffect(() => {
+    firstSyncRef.current = firstSync;
+    if (firstSync) reloadConnections();
+    // The run ended: load the numbers it produced.
+    if (wasFirstSync.current && !firstSync) setNonce((n) => n + 1);
+    wasFirstSync.current = firstSync;
+  }, [firstSync, reloadConnections]);
   // "<Provider> · <name or login>", with the instance when one provider spans several (P8-A31).
   const names = useMemo(
     () => connectionLabels(connections.status === "ok" ? connections.value.connections : [], (id) => providerLabel(id)),
@@ -102,7 +132,14 @@ function Dashboard({ me }: { me: Me }) {
       )}
       {state.status === "ok" &&
         (isReady(state.value) ? (
-          <ReadyDashboard model={state.value} search={search} update={update} names={names} busy={state.refreshing} />
+          <ReadyDashboard
+            model={state.value}
+            search={search}
+            update={update}
+            names={names}
+            busy={state.refreshing}
+            firstSync={firstSync}
+          />
         ) : (
           <EmptyDashboard count={connectionCount(state.value)} year={search.year} />
         ))}
@@ -148,12 +185,14 @@ function ReadyDashboard({
   update,
   names,
   busy,
+  firstSync,
 }: {
   model: DashboardViewModel;
   search: DashboardSearch;
   update: (next: Partial<DashboardSearch>) => void;
   names: ReadonlyMap<string, string>;
   busy: boolean;
+  firstSync: boolean;
 }) {
   const yearId = useId();
   const scopeId = useId();
@@ -172,6 +211,7 @@ function ReadyDashboard({
   };
 
   return (
+    <FirstSyncContext.Provider value={firstSync}>
     <div className="dash" aria-busy={busy}>
       <div className="dash-header">
         <div className="stack">
@@ -180,9 +220,9 @@ function ReadyDashboard({
             {header.lastSyncAt ? (
               <span>Last synced {relativeTime(header.lastSyncAt)} ({formatDateTime(header.lastSyncAt)})</span>
             ) : (
-              <span>Not synced yet</span>
+              <span>{firstSync ? "First sync in progress. Numbers appear when it finishes." : "Not synced yet"}</span>
             )}
-            {header.stale && (
+            {header.stale && !firstSync && (
               <span className="stale-chip">
                 <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
                   <circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" strokeWidth="2" />
@@ -353,6 +393,7 @@ function ReadyDashboard({
         </details>
       )}
     </div>
+    </FirstSyncContext.Provider>
   );
 }
 
@@ -368,6 +409,7 @@ function Panel({ title, wide = false, children }: { title: string; wide?: boolea
 
 /** Renders a section's data, or says in words why there is none (empty, unavailable, or not collected yet). */
 function SectionView<T>({ section, children, emptyText }: { section: Section<T>; children: (data: T) => ReactNode; emptyText?: string }) {
+  const syncing = useContext(FirstSyncContext);
   switch (section.state) {
     case "ready":
       return <>{children(section.data)}</>;
@@ -383,6 +425,14 @@ function SectionView<T>({ section, children, emptyText }: { section: Section<T>;
       );
     case "not_collected": {
       const href = internalHref(section.cta.href);
+      if (syncing && section.reason === "not_synced_yet") {
+        return (
+          <div className="stack">
+            <p className="tile-note-strong">Not collected</p>
+            <p className="muted">Sync in progress.</p>
+          </div>
+        );
+      }
       return (
         <div className="stack">
           <p className="tile-note-strong">Not collected</p>

@@ -219,7 +219,10 @@ function coAuthoredTile(ctx: Ctx, r: AnalyticsResult): CoAuthoredTile {
 }
 
 function failureSection<T>(ctx: Ctx, cap: CapabilityKey, f: Failure): Section<T> {
-  if (f.status === 'not_collected') return { state: 'not_collected', cta: notCollectedCta(f.reason ?? 'not_synced_yet') };
+  if (f.status === 'not_collected') {
+    const reason = f.reason ?? 'not_synced_yet';
+    return { state: 'not_collected', reason, cta: notCollectedCta(reason) };
+  }
   if (f.reason === 'identity_unresolved') return { state: 'unavailable', reason: f.reason, caveat: null };
   return { state: 'unavailable', reason: f.reason, caveat: unsupportedBy(ctx, cap).caveat };
 }

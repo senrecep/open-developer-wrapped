@@ -54,7 +54,8 @@ function known<K extends string>(table: Record<K, string>, key: string): string 
 export const connectionStatusLabel = (s: string) => known(CONNECTION_STATUS_LABELS, s);
 export const outcomeLabel = (o: string) => known(OUTCOME_LABELS, o);
 export const triggerLabel = (t: string) => known(TRIGGER_LABELS, t);
-export const jobStateLabel = (s: string) => known(JOB_STATE_LABELS, s);
+export const jobStateLabel = (s: string, lastErrorCode?: string | null) =>
+  s === "waiting" && lastErrorCode === "stopped" ? "Waiting (server restarted)" : known(JOB_STATE_LABELS, s);
 
 const DONE_STATES: readonly JobState[] = ["succeeded", "partial", "failed", "cancelled"];
 

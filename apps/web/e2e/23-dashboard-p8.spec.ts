@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { expect, readFixture, stamp, test, type MockApi } from "./mock-api";
+import { expect, initialConnections, readFixture, stamp, test, type MockApi } from "./mock-api";
 
 // P8 dashboard additions: the co-authored commits tile beside the eight KPIs (never one of them), the filtered-mode
 // coverage caveat, and the cost-cap stop as a coverage reason. Synthetic data only.
@@ -100,3 +100,80 @@ for (const scheme of ["light", "dark"] as const) {
     expect(result.violations.map((v) => ({ id: v.id, targets: v.nodes.map((n) => n.target.join(" ")) }))).toEqual([]);
   });
 }
+
+// First sync: no data yet (lastSyncAt null) and every selected, never-synced connection has a run in progress.
+const NOT_SYNCED = { kind: "not_collected", reason: "not_synced_yet", cta: { label: "Run a sync", href: "/sync" } };
+const FIRST_SYNC_TEXT = "First sync in progress. Numbers appear when it finishes.";
+
+function unsyncedDashboard(selected: Record<string, boolean> = {}) {
+  const d = p8Dashboard(NOT_SYNCED) as unknown as {
+    header: { lastSyncAt: string | null; stale: boolean; providers: Array<{ connectionId: string; selected: boolean }> };
+    monthly: unknown;
+  };
+  d.header.lastSyncAt = null;
+  d.header.providers = d.header.providers.map((p) => ({ ...p, selected: selected[p.connectionId] ?? p.selected }));
+  d.monthly = { state: "not_collected", reason: "not_synced_yet", cta: { label: "Run a sync", href: "/sync" } };
+  return d;
+}
+
+/** The two fixture connections, never synced; `running` lists the ones with an active run. */
+function neverSynced(mock: MockApi, running: string[]) {
+  const [a, b] = initialConnections();
+  const run = a?.activeRun;
+  if (!a || !b || !run) throw new Error("connections fixture needs an active run");
+  mock.connections = [a, b].map((c) => ({ ...c, lastRun: null, activeRun: running.includes(c.id) ? { ...run, runId: `run-${c.id}` } : null }));
+}
+
+async function expectOldBehavior(page: Page) {
+  await expect(page.getByText("Not synced yet", { exact: true })).toBeVisible();
+  await expect(page.getByText(FIRST_SYNC_TEXT)).toHaveCount(0);
+  const aside = page.locator('[data-aside="co_authored"] .tile');
+  await expect(aside).toContainText("Not synced yet.");
+  await expect(aside.getByRole("link", { name: "Run a sync" })).toBeVisible();
+}
+
+test("first sync in progress replaces the not-synced-yet text, the stale badge and the run buttons", async ({ page, mock }) => {
+  neverSynced(mock, ["conn-active", "conn-idle"]);
+  const d = unsyncedDashboard();
+  d.header.stale = true;
+  await openDashboard(page, mock, d);
+  await expect(page.getByText(FIRST_SYNC_TEXT)).toBeVisible();
+  await expect(page.getByText("Stale: data may be out of date")).toHaveCount(0);
+  const aside = page.locator('[data-aside="co_authored"] .tile');
+  await expect(aside).toContainText("Sync in progress.");
+  await expect(aside).not.toContainText("Not synced yet.");
+  await expect(aside.getByRole("link", { name: "Run a sync" })).toHaveCount(0);
+  const monthly = page.getByRole("heading", { name: "Commits by month" }).locator("..");
+  await expect(monthly).toContainText("Sync in progress.");
+  await expect(monthly.getByRole("link", { name: "Run a sync" })).toHaveCount(0);
+});
+
+test("no active run keeps the not-synced-yet text and the run button", async ({ page, mock }) => {
+  neverSynced(mock, []);
+  await openDashboard(page, mock, unsyncedDashboard());
+  await expectOldBehavior(page);
+});
+
+test("an idle never-synced selected connection keeps the old behavior", async ({ page, mock }) => {
+  neverSynced(mock, ["conn-active"]);
+  await openDashboard(page, mock, unsyncedDashboard());
+  await expectOldBehavior(page);
+});
+
+test("a run on an unselected connection keeps the old behavior", async ({ page, mock }) => {
+  neverSynced(mock, ["conn-idle"]);
+  await openDashboard(page, mock, unsyncedDashboard({ "conn-idle": false, "conn-active": true }));
+  await expectOldBehavior(page);
+});
+
+test("the dashboard leaves first-sync and loads the numbers when the run ends", async ({ page, mock }) => {
+  neverSynced(mock, ["conn-active", "conn-idle"]);
+  await openDashboard(page, mock, unsyncedDashboard());
+  await expect(page.getByText(FIRST_SYNC_TEXT)).toBeVisible();
+  // The run ends: the next connections poll has no active run and the dashboard now has data.
+  mock.connections = mock.connections.map((c) => ({ ...c, activeRun: null, lastRun: { ...(c.activeRun ?? initialConnections()[0]!.lastRun!), finishedAt: new Date().toISOString(), outcome: "ok" } }));
+  mock.dashboard = stamp(readFixture("dashboard-mixed"));
+  await expect(page.getByText(FIRST_SYNC_TEXT)).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByText(/Last synced/)).toBeVisible();
+  await expect(page.locator(".tiles > .tile")).toHaveCount(8);
+});

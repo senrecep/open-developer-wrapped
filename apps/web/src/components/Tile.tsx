@@ -1,7 +1,10 @@
-import { useId } from "react";
+import { createContext, useContext, useId } from "react";
 import { Link } from "react-router";
 import { coverageReasonLabel, notCollectedReasonLabel, providerListLabel, unavailableReasonLabel } from "../capability-presentation";
 import { formatCount, internalHref, readable, tileDescription, type TileView } from "../dashboard/format";
+
+/** True while the first sync of the selected connections is running; "not synced yet" tiles then say so. */
+export const FirstSyncContext = createContext(false);
 
 /**
  * One KPI tile. Every state is told apart by text and shape, never by colour alone: a plain number, a muted "0" with
@@ -88,6 +91,15 @@ export function Tile({ tile, displayNames }: { tile: TileView; displayNames?: Re
 
 function NotCollected({ label, href, reason, tileLabel }: { label: string; href: string; reason: string; tileLabel: string }) {
   const target = internalHref(href);
+  const syncing = useContext(FirstSyncContext);
+  if (syncing && reason === "not_synced_yet") {
+    return (
+      <>
+        <p className="tile-note-strong">Not collected</p>
+        <p className="tile-note">Sync in progress.</p>
+      </>
+    );
+  }
   return (
     <>
       <p className="tile-note-strong">Not collected</p>

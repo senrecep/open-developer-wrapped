@@ -13,7 +13,7 @@ export type TileState =
 export interface TileModel { id: KpiId; label: string; state: TileState; detail: string | null; aboutHref: string }
 export interface ChartPoint { key: string; label: string; value: number }
 export interface HeatmapModel { source: 'activity' | 'contributions'; calendarLabel: string; caveat: string | null; weeks: Array<Array<{ date: CivilDate; count: number; level: 0 | 1 | 2 | 3 | 4 } | null>> }
-export type Section<T> = { state: 'ready'; data: T } | { state: 'empty'; message: string } | { state: 'unavailable'; reason: string; caveat: string | null } | { state: 'not_collected'; cta: { label: string; href: string } };
+export type Section<T> = { state: 'ready'; data: T } | { state: 'empty'; message: string } | { state: 'unavailable'; reason: string; caveat: string | null } | { state: 'not_collected'; reason: NotCollectedReason; cta: { label: string; href: string } };
 export interface DashboardViewModel {
   schemaVersion: 1; configHash: string; state: 'empty' | 'ready';
   header: { period: { kind: 'year' | 'month' | 'custom'; start: CivilDate; endExclusive: CivilDate; label: string }; availableYears: number[]; scope: RepoScope | 'mixed'; providers: Array<{ connectionId: ConnectionId; providerId: ProviderId; selected: boolean }>; lastSyncAt: InstantUtc | null; stale: boolean };
