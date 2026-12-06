@@ -32,6 +32,12 @@ const confirmEmail = (x: Harness, email: string) =>
        VALUES ('alias-upgrade', 'dev-1', 'email', ?, 'confirmed', 'manual', '2026-06-01T00:00:00.000Z')`,
     )
     .run(email);
+/** Every observation_unavailable issue (one row per repository), with its detail and whether it is resolved. */
+const unavailableIssues = (x: Harness) =>
+  sql<{ d: string; resolved: number }>(
+    x,
+    "SELECT detail_json AS d, resolved_at IS NOT NULL AS resolved FROM sync_issue WHERE code = 'observation_unavailable'",
+  );
 /** What migration 0006 leaves on a row a pre-0006 build stored: no flag, and marked as never collected. */
 const asStoredBefore0006 = (x: Harness) =>
   x.handle.sqlite.prepare('UPDATE repo_seen_sha SET author_is_bot = NULL, author_is_bot_pending = 1').run();
@@ -144,6 +150,15 @@ describe('rows stored before migration 0006 (§10.3 after an upgrade)', () => {
     expect(
       sql(x, "SELECT COUNT(*) AS n FROM sync_issue WHERE code = 'observation_unavailable' AND resolved_at IS NULL"),
     ).toEqual([{ n: 1 }]);
+    // While the row stays unavailable, every run keeps the one issue open (refreshing it, never duplicating it).
+    for (let i = 0; i < 2; i++) await sync(x);
+    expect(unavailableIssues(x)).toEqual([{ d: JSON.stringify({ count: 1 }), resolved: 0 }]);
+    // Once its flag is collected (a later page lists it; here: as a non-bot), the starved pass promotes it and the
+    // first run that leaves no row unavailable resolves the issue.
+    x.handle.sqlite.prepare('UPDATE repo_seen_sha SET author_is_bot = 0, author_is_bot_pending = 0 WHERE sha = ?').run(sha(1));
+    await sync(x);
+    expect(sql(x, 'SELECT COUNT(*) AS n FROM commit_observation WHERE sha = ?', sha(1))).toEqual([{ n: 1 }]);
+    expect(unavailableIssues(x)).toEqual([{ d: JSON.stringify({ count: 1 }), resolved: 1 }]);
   });
 
   it('a filtered repository reports never-collected own rows outside its walk window as observation_unavailable', async () => {
@@ -193,6 +208,23 @@ describe('rows stored before migration 0006 (§10.3 after an upgrade)', () => {
     ).toEqual([{ d: JSON.stringify({ count: 3 }) }]);
     expect(sql(x, "SELECT status FROM sync_checkpoint WHERE stream = 'commits' AND repository_id IS NOT NULL")).toEqual([
       { status: 'partial' },
+    ]);
+
+    // The filtered count is of never-collected rows (wantedShas(…, true)): one collected, two left, the issue stays
+    // open with the new count.
+    const collect = (...ns: number[]) =>
+      x.handle.sqlite
+        .prepare('UPDATE repo_seen_sha SET author_is_bot = 0, author_is_bot_pending = 0 WHERE sha IN (SELECT value FROM json_each(?))')
+        .run(JSON.stringify(ns.map((n) => sha(n))));
+    collect(7);
+    await sync(x);
+    expect(unavailableIssues(x)).toEqual([{ d: JSON.stringify({ count: 2 }), resolved: 0 }]);
+    // None left: the next filtered run resolves it, and the repository's commits checkpoint is no longer 'partial'.
+    collect(8, 9);
+    await sync(x);
+    expect(unavailableIssues(x)).toEqual([{ d: JSON.stringify({ count: 2 }), resolved: 1 }]);
+    expect(sql(x, "SELECT status FROM sync_checkpoint WHERE stream = 'commits' AND repository_id IS NOT NULL")).toEqual([
+      { status: 'idle' },
     ]);
   });
 });

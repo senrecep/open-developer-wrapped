@@ -608,7 +608,7 @@ function wantedShas(ctx: HandlerContext, repoId: string, pendingOnly = false): S
  * promoted SHAs. Rows without any date are skipped (`promoteSeenRow` needs a provider date), and so are rows stored
  * before their bot flag was collected (`author_is_bot_pending`, §10.3): those stay observation_unavailable until the
  * observation pass reaches them. A filtered run has no observation pass: such rows outside its walk window stay
- * observation_unavailable.
+ * observation_unavailable. The issue is resolved by the first run of the repository that leaves none unavailable.
  */
 function promoteWanted(ctx: HandlerContext, repoId: string, shas: ReadonlySet<string>): string[] {
   const { store } = ctx;
@@ -878,6 +878,15 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
           code: 'observation_unavailable',
           detail: { count: unavailable },
         },
+        ctx.now(),
+      );
+    } else {
+      // Every own reachable row of the repository is observed now (or, filtered, no never-collected row is left), so
+      // an observation_unavailable an earlier run raised is resolved; while the count stays above 0 the issue stays
+      // open and recordIssue refreshes its count.
+      resolveIssues(
+        store,
+        { connectionId: conn.id, repositoryId: repo.id, stream: 'observations', codes: ['observation_unavailable'] },
         ctx.now(),
       );
     }
