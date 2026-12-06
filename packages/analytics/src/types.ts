@@ -30,7 +30,7 @@ import type {
 export type RepoScope = 'all_branches' | 'default_branch';
 export interface RepoShaState { repositoryId: string; sha: Sha; reachable: boolean; onDefaultBranch: boolean }
 export interface ConnectionInfo { connectionId: ConnectionId; providerId: ProviderId; providerPriority: number; lastSuccessfulSyncAt: InstantUtc | null; status: 'active' | 'disabled' | 'needs_auth' }
-/** Additive (P8): status 'partial' = the walk stopped early (reason 'heuristic_stop'); never counted as synced. */
+/** Additive (P8): status 'partial' = the walk stopped early (reason 'heuristic_stop', or 'partial_sync' for an incomplete listing or walk); never counted as synced. */
 export interface CoverageCell { repositoryId: string; connectionId: ConnectionId; fullName: string; month: string /* YYYY-MM, developer tz */; status: 'synced' | 'failed' | 'not_synced' | 'partial'; reason?: string; pushedInMonth: boolean;
   /** Additive (P8): the cell is complete only for the developer's own commits (the listing is author-filtered). */
   caveat?: 'filtered_mode' }

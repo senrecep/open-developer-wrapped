@@ -383,6 +383,7 @@ const COVERAGE_REASONS: Record<string, string> = {
   not_in_allow_list: "Not in the repository allow list",
   workspace_scope: "Outside the token's workspace",
   heuristic_stop: "History only partly read: the commit walk stopped at its page cap and continues on the next sync",
+  partial_sync: "History only partly read: part of the branch listing or commit walk did not complete; the next sync retries it",
 };
 
 export function coverageReasonLabel(reason: string): string {

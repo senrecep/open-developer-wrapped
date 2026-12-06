@@ -1,7 +1,7 @@
 // §10.4 retroactive attribution: after an alias change, reattribute() promotes stored graph rows, recomputes
 // attribution and queues stats for the newly attributed commits, without a re-walk and without a provider call.
 // Synthetic data only.
-import type { CommitDTO } from '@odw/provider-sdk';
+import { ProviderFailure, type CommitDTO } from '@odw/provider-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commit, createHarness, repo, sha, type Harness } from './test-support/index.js';
 
@@ -315,5 +315,38 @@ describe('a promoted row equals the row a fresh sync writes (§12.4 step 4)', ()
     expect(after.map(({ message_len, conventional_type, co_authors_json, verified, verified_reason }) => ({ message_len, conventional_type, co_authors_json, verified, verified_reason }))).toEqual(
       (before as Array<Record<string, unknown>>).map(({ message_len, conventional_type, co_authors_json, verified, verified_reason }) => ({ message_len, conventional_type, co_authors_json, verified, verified_reason })),
     );
+  });
+});
+
+describe('detached jobs parked in blocked_auth', () => {
+  it('are requeued by the next sync request instead of being swallowed by the run that reuses their key', async () => {
+    const stats = new Map<string, [number, number, number]>();
+    h = createHarness({
+      repos: [repo(1)],
+      graphs: new Map([['r1', { branches: [{ name: 'main', tipSha: sha(3) }], commits: [commit(1, [], 'ext-k1'), commit(2, [1], 'ext-k1'), commit(3, [2], 'ext-k1')] }]]),
+      stats,
+    });
+    h.addConnection('k1');
+    h.engine.start();
+    h.engine.requestSync('k1', 'manual');
+    await h.engine.settled();
+    const q = <T>(s: string) => h.handle.sqlite.prepare(s).all() as T[];
+
+    // A non-refreshable auth failure parks the detached stats batch reattribute() queued.
+    h.script.beforeStats = () => {
+      throw new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
+    };
+    h.engine.reattribute();
+    await h.engine.settled();
+    expect(q<{ state: string }>("SELECT state FROM sync_job WHERE type = 'commit.stats' AND run_id IS NULL")).toEqual([{ state: 'blocked_auth' }]);
+
+    // The cause clears without a disconnect; the next Sync must run the parked job.
+    delete h.script.beforeStats;
+    for (const n of [1, 2, 3]) stats.set(sha(n), [1, 1, 1]);
+    const run = h.engine.requestSync('k1', 'manual');
+    expect(run.deduped).toBe(false);
+    await h.engine.settled();
+    expect(q<{ n: number }>("SELECT COUNT(*) AS n FROM sync_job WHERE state = 'blocked_auth'")).toEqual([{ n: 0 }]);
+    expect(q<{ n: number }>("SELECT COUNT(*) AS n FROM commit_observation WHERE lines_status = 'available'")).toEqual([{ n: 3 }]);
   });
 });

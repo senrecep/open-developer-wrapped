@@ -25,7 +25,8 @@ export interface CoverageSources {
   now: InstantUtc;
   /**
    * Unresolved repository-scoped sync issues (P8). An open 'heuristic_stop' (the walk stopped at its cost cap and
-   * resumes next sync) makes the repository's cells from its range start onward 'partial'; an open 'filtered_mode'
+   * resumes next sync) makes the repository's cells from its range start onward 'partial' (as does a 'partial'
+   * commits checkpoint, reason 'partial_sync'); an open 'filtered_mode'
    * adds the 'filtered_mode' caveat to every cell of the repository (only the developer's own commits are listed).
    */
   openIssues?: readonly { repositoryId: string; code: string }[];
@@ -36,14 +37,16 @@ export interface CoverageSources {
 /** Sync issue codes that change how a repository's cells read. */
 export const HEURISTIC_STOP = 'heuristic_stop';
 export const FILTERED_MODE = 'filtered_mode';
+/** Reason of the cells of a repository whose last walk stopped short (a 'partial' commits checkpoint). */
+export const PARTIAL_SYNC = 'partial_sync';
 
 /** Upper bound on months per repository (50 years), so a corrupt range start cannot blow up the cell list. */
 export const MAX_COVERAGE_MONTHS = 600;
 
 /** Job states that mean the last walk of the repository did not complete. */
 const FAILED_JOB_STATES: ReadonlySet<string> = new Set(['failed', 'blocked_auth']);
-/** Checkpoint states that mean the walk stopped short. */
-const FAILED_CHECKPOINT_STATES: ReadonlySet<string> = new Set(['failed', 'partial']);
+/** Checkpoint states that mean the walk failed. */
+const FAILED_CHECKPOINT_STATES: ReadonlySet<string> = new Set(['failed']);
 
 function monthOfInstant(at: string | null | undefined, tz: string): string | null {
   const instant = instantOrNull(at);
@@ -81,6 +84,9 @@ function repositoryStatus(
   if (checkpoint !== undefined && FAILED_CHECKPOINT_STATES.has(checkpoint.status)) {
     return { status: 'failed', reason: job?.lastErrorCode ?? checkpoint.status };
   }
+  // The walk finished but stopped short (an incomplete branch listing, an unfinished walk, observations left
+  // unavailable): its totals are lower bounds, never complete (§10.9).
+  if (checkpoint !== undefined && checkpoint.status === 'partial') return { status: 'partial', reason: PARTIAL_SYNC };
   if (checkpoint !== undefined && checkpoint.status === 'idle' && checkpoint.lastCompletedAt !== null) return { status: 'synced' };
   return { status: 'not_synced' };
 }
@@ -123,11 +129,11 @@ export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
     for (let i = first; i <= current; i++) {
       const month = monthAt(i);
       const beforeRange = i < rangeStart;
-      let cellStatus: CoverageCell['status'] = beforeRange && status === 'synced' ? 'not_synced' : status;
+      let cellStatus: CoverageCell['status'] = beforeRange && (status === 'synced' || status === 'partial') ? 'not_synced' : status;
       // A walk stopped by the cost heuristic covered only part of its range: never complete, never 'failed'.
       const partial = !beforeRange && cellStatus !== 'failed' && stopped.has(repo.id);
       if (partial) cellStatus = 'partial';
-      const cellReason = partial ? HEURISTIC_STOP : cellStatus === 'failed' ? reason : undefined;
+      const cellReason = partial ? HEURISTIC_STOP : cellStatus === 'failed' || cellStatus === 'partial' ? reason : undefined;
       cells.push({
         repositoryId: repo.id,
         connectionId: asConnectionId(repo.connectionId),

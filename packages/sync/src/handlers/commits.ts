@@ -887,7 +887,9 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
       { connectionId: conn.id, repositoryId: repo.id, stream: 'commits' },
       {
         queryHash: 'commits',
-        status: 'idle',
+        // A walk that stopped short (an incomplete branch listing, an unfinished walk, observations left unavailable)
+        // is recorded as 'partial', so coverage reads the repository as incomplete instead of synced (§10.9).
+        status: result === 'partial' ? 'partial' : 'idle',
         lastCompletedAt: ctx.now(),
         highWatermark: ctx.now(),
         rangeStart,

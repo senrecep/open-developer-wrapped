@@ -75,7 +75,7 @@ describe('deriveCoverageCells', () => {
     { name: 'idle checkpoint with a completed walk', cp: {}, status: 'synced' },
     { name: 'idle checkpoint that never completed', cp: { lastCompletedAt: null }, status: 'not_synced' },
     { name: 'walk in progress', cp: { status: 'in_progress' }, status: 'not_synced' },
-    { name: 'partial checkpoint', cp: { status: 'partial' }, status: 'failed', reason: 'partial' },
+    { name: 'partial checkpoint (the walk stopped short)', cp: { status: 'partial' }, status: 'partial', reason: 'partial_sync' },
     { name: 'failed checkpoint, error code from the job', cp: { status: 'failed' }, job: { state: 'retry_wait', lastErrorCode: 'rate_limited' }, status: 'failed', reason: 'rate_limited' },
     { name: 'failed job without a code', cp: {}, job: { state: 'failed' }, status: 'failed', reason: 'failed' },
     { name: 'job blocked on auth', cp: {}, job: { state: 'blocked_auth', lastErrorCode: 'auth_revoked' }, status: 'failed', reason: 'auth_revoked' },

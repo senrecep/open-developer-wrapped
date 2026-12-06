@@ -142,6 +142,24 @@ class Engine implements TestableSyncEngine {
     if (conn === undefined) throw new SyncRequestError('connection_not_found', 'connection not found');
     if (conn.status === 'disabled') throw new SyncRequestError('connection_disabled', 'connection is disabled');
     const result = this.store.tx(() => {
+      // Detached jobs (no run: reattribution's stats, detail and walk jobs) parked in blocked_auth are requeued on
+      // every request too (§12.3 "blocked_auth --> queued"). Left parked, a run's enqueue of the same dedupe key would
+      // reuse the blocked job and finish 'ok' without its work ever running.
+      const detached = this.store.all<{ dedupe_key: string; type: string }>(
+        "SELECT dedupe_key, type FROM sync_job WHERE connection_id = ? AND run_id IS NULL AND state = 'blocked_auth'",
+        connectionId,
+      );
+      for (const d of detached) {
+        enqueueJob(this.deps.db, {
+          type: d.type,
+          dedupeKey: d.dedupe_key,
+          connectionId,
+          runId: null,
+          runAfter: this.now(),
+          requeueBlocked: true,
+          now: this.now(),
+        });
+      }
       const open = this.store.get<{ id: string }>(
         'SELECT id FROM sync_run WHERE connection_id = ? AND finished_at IS NULL ORDER BY started_at LIMIT 1',
         connectionId,
