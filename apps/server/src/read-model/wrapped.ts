@@ -90,7 +90,7 @@ export function scopeLabel(params: AnalyticsParams, input: AnalyticsInput): stri
   return parts.join(' · ');
 }
 
-interface ReportInputs {
+export interface ReportInputs {
   input: AnalyticsInput;
   params: AnalyticsParams;
   ctx: WrappedBuildContext;
@@ -224,6 +224,34 @@ export function readWrapped(db: DbExecutor, developerId: string, id: string, opt
   const { input, params, ctx } = read.recompute;
   const changed = digest(build(input, params, ctx)) !== read.digest;
   return { meta: read.meta, view: read.view, stale: changed ? { stale: true, reason: 'data_changed' } : { stale: false, reason: null } };
+}
+
+/** A stored snapshot loaded for a recompute (the share view, P6): its row facts and the inputs as of its `createdAt`. */
+export type SnapshotInputs =
+  | { status: 'missing' }
+  | { status: 'unreadable' }
+  | { status: 'ok'; id: string; kind: ReportKind; createdAt: Date; digest: string; inputs: ReportInputs };
+
+/**
+ * One stored report, loaded for a recompute in one read transaction, with the same checks `readWrapped` applies.
+ * `missing`: no row with this id for the developer. `unreadable`: the view JSON does not parse, the view-model schema
+ * version differs or the digest is empty (rows from before P5), `createdAt` is not an instant, or the stored config
+ * does not parse. Otherwise the inputs the report is recomputed from, as of its `createdAt`, and the stored digest.
+ */
+export function loadSnapshotInputs(db: DbExecutor, developerId: string, id: string): SnapshotInputs {
+  return db.transaction((tx): SnapshotInputs => {
+    const row = getReportSnapshot(tx, developerId, id);
+    if (row === undefined) return { status: 'missing' };
+    const view = parseObject(row.reportJson);
+    if (view === undefined || row.schemaVersion !== WRAPPED_SCHEMA_VERSION || view.schemaVersion !== WRAPPED_SCHEMA_VERSION || row.digest === '') {
+      return { status: 'unreadable' };
+    }
+    const createdAt = new Date(row.createdAt);
+    if (Number.isNaN(createdAt.getTime())) return { status: 'unreadable' };
+    const stored = parseStoredReportConfig(row.configJson, { timezone: developerTimezone(tx), now: toInstantUtc(createdAt) });
+    if (!stored.ok) return { status: 'unreadable' };
+    return { status: 'ok', id: row.id, kind: row.kind, createdAt, digest: row.digest, inputs: reportInputs(tx, stored.query, row.kind, createdAt) };
+  });
 }
 
 /**

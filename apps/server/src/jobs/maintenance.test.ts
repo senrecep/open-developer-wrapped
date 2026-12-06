@@ -1,0 +1,153 @@
+import { readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { enqueueJob } from '@odw/db';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createLogger, createRedactingLogger } from '../logger.js';
+import { tempDatabase } from '../test-support/seed.js';
+import { createMaintenance, DEFAULT_MAINTENANCE_CRON, type Maintenance } from './maintenance.js';
+import { MaintenanceLock } from './maintenance-lock.js';
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function setup(o: { backupDir?: string | null; sizeWarnMb?: number; retentionDays?: number; cron?: string } = {}) {
+  const db = tempDatabase();
+  const dir = join(db.sqlite.name, '..');
+  let clock = new Date('2026-07-01T03:30:00.000Z');
+  const lines: string[] = [];
+  const logger = createRedactingLogger(createLogger({ level: 'debug', destination: { write: (s: string) => void lines.push(s) } }));
+  const lock = new MaintenanceLock();
+  const m: Maintenance = createMaintenance({
+    cron: o.cron ?? DEFAULT_MAINTENANCE_CRON,
+    timezone: 'UTC',
+    handle: db,
+    backupDir: o.backupDir === undefined ? join(dir, 'backups') : o.backupDir,
+    retentionDays: o.retentionDays ?? 7,
+    sizeWarnMb: o.sizeWarnMb ?? 2048,
+    lock,
+    logger,
+    now: () => clock,
+  });
+  cleanups.push(() => {
+    m.stop();
+    db.dispose();
+  });
+  return {
+    db,
+    dir,
+    m,
+    lock,
+    lines,
+    events: () => lines.map((l) => JSON.parse(l) as Record<string, unknown>),
+    advanceDays(n: number) {
+      clock = new Date(clock.getTime() + n * 86_400_000);
+    },
+  };
+}
+
+describe('maintenance job', () => {
+  it('writes a dated backup and logs only the file name and size', () => {
+    const t = setup();
+    const r = t.m.run();
+    expect(r).toMatchObject({ skipped: false, backup: { file: 'odw-2026-07-01.db' }, sizeWarning: false });
+    const file = join(t.dir, 'backups', 'odw-2026-07-01.db');
+    expect(r.backup?.bytes).toBe(statSync(file).size);
+    const created = t.events().find((e) => e['event'] === 'backup.created');
+    expect(created).toMatchObject({ file: 'odw-2026-07-01.db', bytes: r.backup?.bytes });
+    expect(JSON.stringify(created)).not.toContain(t.dir);
+    expect(t.lock.isHeld()).toBe(false);
+  });
+
+  it('keeps the newest retention-days backups across runs on a fake clock', () => {
+    const t = setup({ retentionDays: 7 });
+    for (let day = 0; day < 10; day++) {
+      t.m.run();
+      t.advanceDays(1);
+    }
+    const files = readdirSync(join(t.dir, 'backups')).sort();
+    expect(files).toEqual(['odw-2026-07-04.db', 'odw-2026-07-05.db', 'odw-2026-07-06.db', 'odw-2026-07-07.db', 'odw-2026-07-08.db', 'odw-2026-07-09.db', 'odw-2026-07-10.db']);
+    expect(t.events().filter((e) => e['event'] === 'backup.pruned')).toHaveLength(3);
+  });
+
+  it('prunes finished sync jobs older than 14 days and keeps the rest', () => {
+    const t = setup({ backupDir: null });
+    const at = (iso: string, key: string, state: string) => {
+      const { id } = enqueueJob(t.db.db, { type: 't', dedupeKey: key, connectionId: null, runId: null, runAfter: iso, now: iso });
+      t.db.sqlite.prepare('UPDATE sync_job SET state = ?, finished_at = ?, updated_at = ? WHERE id = ?').run(state, state === 'queued' ? null : iso, iso, id);
+    };
+    at('2026-06-01T00:00:00.000Z', 'old-ok', 'succeeded');
+    at('2026-06-10T00:00:00.000Z', 'old-failed', 'failed');
+    at('2026-06-20T00:00:00.000Z', 'recent', 'succeeded');
+    at('2026-06-01T00:00:00.000Z', 'open', 'queued');
+    const r = t.m.run();
+    expect(r.backup).toBeNull();
+    expect(r.prunedSyncJobs).toBe(2);
+    expect((t.db.sqlite.prepare('SELECT dedupe_key AS k FROM sync_job').all() as Array<{ k: string }>).map((x) => x.k).sort()).toEqual(['open', 'recent']);
+    expect(readdirSync(t.dir)).not.toContain('backups');
+  });
+
+  it('warns when the database exceeds ODW_DB_SIZE_WARN_MB and stays quiet at 0', () => {
+    const t = setup({ backupDir: null, sizeWarnMb: 1 });
+    const insert = t.db.sqlite.prepare('INSERT INTO developer (id, display_name) VALUES (?, ?)');
+    const filler = 'x'.repeat(2000);
+    for (let i = 0; i < 1000; i++) insert.run(`dev-${i}`, filler);
+    const r = t.m.run();
+    expect(r.sizeWarning).toBe(true);
+    expect(t.events().find((e) => e['event'] === 'db.size_warning')).toMatchObject({ bytes: r.dbBytes, thresholdMb: 1 });
+
+    const quiet = setup({ backupDir: null, sizeWarnMb: 0 });
+    expect(quiet.m.run().sizeWarning).toBe(false);
+    expect(quiet.events().some((e) => e['event'] === 'db.size_warning')).toBe(false);
+  });
+
+  it('skips the run while a wipe holds the lock', () => {
+    const t = setup();
+    const release = t.lock.tryAcquire('wipe');
+    expect(release).not.toBeNull();
+    expect(t.m.run()).toMatchObject({ skipped: true, backup: null });
+    expect(t.events().find((e) => e['event'] === 'maintenance.skipped')).toMatchObject({ reason: 'wipe' });
+    expect(t.lock.holder()).toBe('wipe');
+    release?.();
+    expect(t.m.run().skipped).toBe(false);
+  });
+
+  it('logs a failed backup, continues with the other steps and releases the lock', () => {
+    const t = setup();
+    const blocker = join(t.dir, 'not-a-dir');
+    writeFileSync(blocker, 'x');
+    const failing = setup({ backupDir: join(blocker, 'backups') });
+    const r = failing.m.run();
+    expect(r.backup).toBeNull();
+    expect(failing.events().some((e) => e['event'] === 'backup.failed')).toBe(true);
+    expect(failing.events().some((e) => e['event'] === 'maintenance.completed')).toBe(true);
+    expect(failing.lock.isHeld()).toBe(false);
+  });
+
+  it('plans the next run from the cron expression and stops', () => {
+    const t = setup({ cron: '30 3 * * *' });
+    const next = t.m.nextRun();
+    expect(next?.getUTCHours()).toBe(3);
+    expect(next?.getUTCMinutes()).toBe(30);
+    t.m.stop();
+    expect(t.m.nextRun()).toBeNull();
+  });
+});
+
+describe('MaintenanceLock', () => {
+  it('admits one holder at a time and release is idempotent', () => {
+    const lock = new MaintenanceLock();
+    const a = lock.tryAcquire('maintenance');
+    expect(a).not.toBeNull();
+    expect(lock.tryAcquire('wipe')).toBeNull();
+    a?.();
+    a?.();
+    const b = lock.tryAcquire('wipe');
+    expect(lock.holder()).toBe('wipe');
+    a?.();
+    expect(lock.holder()).toBe('wipe');
+    b?.();
+    expect(lock.isHeld()).toBe(false);
+  });
+});

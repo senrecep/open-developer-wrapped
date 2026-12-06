@@ -4,8 +4,9 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
-import { CLIENT_IP_HEADER, PASSKEY_AUTH_OPTIONS_PATH, SIGN_IN_PATHS, type OdwAuth } from '../auth.js';
+import { authCookieNames, CLIENT_IP_HEADER, PASSKEY_AUTH_OPTIONS_PATH, SIGN_IN_PATHS, type OdwAuth } from '../auth.js';
 import { resolveClientIp, throttleKey, type Cidr } from '../client-ip.js';
+import { MaintenanceLock } from '../jobs/maintenance-lock.js';
 import type { Logger } from '../logger.js';
 import type { IdentityStore, SyncEnginePort } from '../connections/ports.js';
 import type { ConnectionsService } from '../connections/service.js';
@@ -13,6 +14,8 @@ import type { SetupToken } from '../setup-token.js';
 import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
+import { createReauthVerifier } from './reauth.js';
+import { accountRoutes } from './routes/account.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
 import type { WrappedBuilder, WrappedDigester } from '../read-model/wrapped.js';
 import { connectionRoutes } from './routes/connections.js';
@@ -22,6 +25,7 @@ import { providerRoutes } from './routes/providers.js';
 import { reportRoutes } from './routes/reports.js';
 import { repoRoutes } from './routes/repos.js';
 import { syncRoutes } from './routes/sync.js';
+import { shareRoutes } from './routes/share.js';
 import { wrappedRoutes } from './routes/wrapped.js';
 
 /** What the HTTP layer knows about the active master key: never the key itself (dependency rule R11). */
@@ -43,6 +47,21 @@ export interface ApiDeps {
   trustedProxies?: readonly Cidr[];
   /** Provider connections, sync and identity review (admin-only routes). */
   p2: P2Deps;
+  /** Export, delete everything and backups (report §11.6). Optional: defaults suit tests without backups. */
+  lifecycle?: LifecycleDeps;
+}
+
+export interface LifecycleDeps {
+  /** ODW_BACKUP_DIR (null or absent: none). */
+  backupDir?: string | null;
+  /** Shared with the maintenance job so a wipe and a backup never overlap. Defaults to a private lock. */
+  lock?: MaintenanceLock;
+  /** True over https (cookie names and attributes). Defaults to false. */
+  secureCookies?: boolean;
+  /** Clock for export file names. Defaults to the system clock. */
+  now?: () => Date;
+  /** Called after a wipe to drop in-memory state tied to the deleted data. */
+  onWiped?: () => void;
 }
 
 export interface P2Deps {
@@ -171,6 +190,11 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   const api = new Hono<Env>();
   const loginThrottle = new LoginThrottle(deps.clock ?? Date.now);
   const trustedProxies = deps.trustedProxies ?? [];
+  const clientIp = (c: Context) => resolveClientIp(peerAddress(c), c.req.header('x-forwarded-for'), trustedProxies);
+  const clientKey = (c: Context) => {
+    const ip = clientIp(c);
+    return ip === undefined ? 'unknown' : throttleKey(ip);
+  };
 
   api.use('*', async (c, next) => {
     await next();
@@ -205,7 +229,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     // always discarded.
     const headers = new Headers(c.req.raw.headers);
     headers.delete(CLIENT_IP_HEADER);
-    const ip = resolveClientIp(peerAddress(c), c.req.header('x-forwarded-for'), trustedProxies);
+    const ip = clientIp(c);
     if (ip) headers.set(CLIENT_IP_HEADER, ip);
     const request = new Request(c.req.raw, { headers });
 
@@ -330,10 +354,35 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     '/wrapped',
     wrappedRoutes({ db, now, ...reportBuild, ...(read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {}) }),
   );
+  // The share view of a stored Wrapped (P6, §11.5): allow-list fields only, but it also returns the composer's
+  // private details, so it is admin-only like the other report routes.
+  const reportDigest = read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {};
+  api.use('/share/*', requireSession, requireAdmin);
+  api.route('/share', shareRoutes({ db, now, ...reportBuild, ...reportDigest }));
   api.use('/reports/*', requireSession, requireAdmin);
   api.route('/reports', reportRoutes({ db, now, ...reportBuild }));
   api.use('/repos/*', requireSession, requireAdmin);
   api.route('/repos', repoRoutes(db, requireAdmin));
+
+  // --- Account data: export and delete everything (admin only, password re-entered) --------------------------
+  const lifecycle = deps.lifecycle ?? {};
+  const secureCookies = lifecycle.secureCookies ?? false;
+  api.use('/account/*', requireSession, requireAdmin);
+  api.route(
+    '/account',
+    accountRoutes({
+      handle,
+      verifyReauth: createReauthVerifier({ handle, throttle: loginThrottle, clientKey, logger }),
+      setupToken,
+      authCookieNames: Object.values(authCookieNames(secureCookies)).map((n) => n.name),
+      secureCookies,
+      backupDir: lifecycle.backupDir ?? null,
+      lock: lifecycle.lock ?? new MaintenanceLock(),
+      logger,
+      now: lifecycle.now ?? (() => new Date()),
+      ...(lifecycle.onWiped !== undefined ? { onWiped: lifecycle.onWiped } : {}),
+    }),
+  );
 
   // --- Provider connections, sync, identity (admin only) ------------------------------------------------------
   // `/x/*` also matches `/x` itself, so each prefix is guarded with one registration.

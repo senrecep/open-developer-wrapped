@@ -5,7 +5,7 @@ import { routePath } from 'hono/route';
 import type { OdwAuth } from './auth.js';
 import { parseCidrList } from './client-ip.js';
 import type { ServerConfig } from './config.js';
-import { createApi, healthHandler, type KeyInfo, type P2Deps } from './http/api.js';
+import { createApi, healthHandler, type KeyInfo, type LifecycleDeps, type P2Deps } from './http/api.js';
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
 import { mountSpa } from './http/spa.js';
 import type { Logger } from './logger.js';
@@ -25,6 +25,8 @@ export interface AppDeps {
   clock?: () => number;
   /** Provider connections, sync engine and identity review. */
   p2: P2Deps;
+  /** Export, delete everything and backups (report §11.6); cookie security follows `config.secure`. */
+  lifecycle?: Omit<LifecycleDeps, 'secureCookies'>;
 }
 
 /**
@@ -50,7 +52,14 @@ export function createApp(deps: AppDeps): Hono {
 
   app.get('/healthz', healthHandler(deps.handle));
   // Already validated by loadConfig; absent means trust nothing.
-  app.route('/api', createApi({ ...deps, trustedProxies: parseCidrList((config.trustedProxies ?? []).join(',')) }));
+  app.route(
+    '/api',
+    createApi({
+      ...deps,
+      trustedProxies: parseCidrList((config.trustedProxies ?? []).join(',')),
+      lifecycle: { ...deps.lifecycle, secureCookies: config.secure },
+    }),
+  );
   mountSpa(app, config.webDist);
   app.all('*', (c) => c.json({ error: 'not_found' }, 404));
 

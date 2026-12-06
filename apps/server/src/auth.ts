@@ -185,7 +185,9 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
   return {
     handler: (request) => auth.handler(request),
     async getSession(headers) {
-      const s = await auth.api.getSession({ headers });
+      // Always read the session row: a cached session_data cookie must not outlive a deleted session or user
+      // ("Delete everything" empties both tables while old browsers still hold their cookies).
+      const s = await auth.api.getSession({ headers, query: { disableCookieCache: true } });
       if (!s) return null;
       const u = s.user as { id: string; name: string; email: string; role?: unknown };
       return { user: { id: u.id, name: u.name, email: u.email, role: typeof u.role === 'string' ? u.role : 'admin' } };

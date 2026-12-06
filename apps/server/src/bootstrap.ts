@@ -12,6 +12,8 @@ import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore 
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from './connections/deps-factory.js';
 import type { SyncEnginePort } from './connections/ports.js';
 import { createConnectionsService, type ProviderClients } from './connections/service.js';
+import { createMaintenance, type Maintenance } from './jobs/maintenance.js';
+import { MaintenanceLock } from './jobs/maintenance-lock.js';
 import { createScheduler } from './jobs/scheduler.js';
 import { createRedactingLogger, type Logger } from './logger.js';
 import { loadProviderRegistry, type ProviderClientConfig } from './providers.js';
@@ -74,6 +76,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
   const handle = openDatabase(config.databasePath);
   let engine: SyncEnginePort | undefined;
   let stopScheduler: (() => void) | undefined;
+  let maintenance: Maintenance | undefined;
   try {
     runMigrations(handle.db);
 
@@ -116,6 +119,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       configured[id] = { clientId: clientId !== undefined, clientSecret: clientSecret !== undefined };
     }
     const registry = await wiring.loadRegistry({ ids: config.providers, clients });
+    const outboundLogger = sdkLogger.child({ component: 'outbound' });
     const connections = dbConnectionStore(handle.db);
     // The credential source refreshes through the provider's auth strategy, which the deps factory builds; the
     // factory in turn hands the credential source to adapters. The closure below breaks the cycle.
@@ -141,6 +145,8 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
         logger: sdkLogger,
         allowPrivateNetwork: config.allowPrivateProviderHosts,
         userAgent: PROVIDER_USER_AGENT,
+        // Outbound audit log (report §11.6): method, host, matched route pattern, category, status and duration.
+        audit: (entry, target) => outboundLogger.info({ event: 'provider.request', ...entry, ...target }, 'provider request'),
       },
       wiring.depsSdk,
     );
@@ -175,6 +181,20 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       logger: sdkLogger.child({ component: 'connections' }),
     });
 
+    // Backups, retention and housekeeping (report §11.1); the lock keeps "Delete everything" and a run apart.
+    const lock = new MaintenanceLock();
+    maintenance = createMaintenance({
+      cron: config.maintenanceCron,
+      handle,
+      backupDir: config.backupDir,
+      retentionDays: config.backupRetentionDays,
+      sizeWarnMb: config.dbSizeWarnMb,
+      lock,
+      logger: sdkLogger.child({ component: 'maintenance' }),
+      now: () => new Date(wiring.clock.now()),
+    });
+    const housekeeping = maintenance;
+
     const app = createApp({
       config,
       handle,
@@ -183,6 +203,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       setupToken,
       logger,
       p2: { connections: service, engine: syncEngine, identity: dbIdentityStore(handle.db) },
+      lifecycle: { backupDir: config.backupDir, lock, onWiped: () => service.clearFlows() },
     });
 
     const server = await listen(app.fetch, config.port);
@@ -190,6 +211,16 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     logger.info({ event: 'server.listening', port, publicOrigin: config.publicOrigin }, 'ODW server listening');
     const next = scheduler.nextRun();
     logger.info({ event: 'scheduler.started', cron: config.syncCron, nextRun: next?.toISOString() ?? null }, 'scheduled sync armed');
+    logger.info(
+      {
+        event: 'maintenance.started',
+        cron: config.maintenanceCron,
+        nextRun: housekeeping.nextRun()?.toISOString() ?? null,
+        backups: config.backupDir !== null,
+        retentionDays: config.backupRetentionDays,
+      },
+      config.backupDir !== null ? 'maintenance armed with daily backups' : 'maintenance armed; ODW_BACKUP_DIR is not set, so no automatic backups',
+    );
 
     let closing: Promise<void> | undefined;
     return {
@@ -199,6 +230,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
         closing ??= (async () => {
           // No new scheduled runs, running jobs aborted and awaited, pending OAuth flows dropped; then the socket.
           scheduler.stop();
+          housekeeping.stop();
           try {
             await syncEngine.stop();
           } catch (err) {
@@ -217,6 +249,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     };
   } catch (err) {
     stopScheduler?.();
+    maintenance?.stop();
     if (engine !== undefined) await engine.stop().catch(() => undefined);
     handle.close();
     throw err;

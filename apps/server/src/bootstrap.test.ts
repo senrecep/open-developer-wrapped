@@ -243,6 +243,25 @@ describe('startServer', () => {
       server = undefined;
     });
 
+    it('arms the maintenance job with the configured cron and backup directory, and mounts the account routes', async () => {
+      const { config, secrets, logger, logs } = setup({ ODW_BACKUP_DIR: join(dir, 'backups'), ODW_MAINTENANCE_CRON: '45 2 * * *', ODW_BACKUP_RETENTION_DAYS: '3' });
+      server = await startServer(config, secrets, logger, createTestWiring());
+      const armed = logs.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l['event'] === 'maintenance.started');
+      expect(armed).toMatchObject({ cron: '45 2 * * *', backups: true, retentionDays: 3 });
+      expect(armed?.['nextRun']).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      for (const path of ['/api/account/export', '/api/account/delete-everything']) {
+        const res = await send(server.port, 'POST', path, { 'content-type': 'application/json', ...ORIGIN }, '{}');
+        expect(res, path).toEqual({ status: 401, body: '{"error":"unauthorized"}' });
+      }
+    });
+
+    it('logs that automatic backups are off when ODW_BACKUP_DIR is unset', async () => {
+      const { config, secrets, logger, logs } = setup();
+      server = await startServer(config, secrets, logger, createTestWiring());
+      const armed = logs.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l['event'] === 'maintenance.started');
+      expect(armed).toMatchObject({ cron: '30 3 * * *', backups: false });
+    });
+
     it('does not start serving when the sync engine cannot be built', async () => {
       const { config, secrets, logger } = setup();
       await expect(startServer(config, secrets, logger, createTestWiring({ failEngine: new Error('engine unavailable') }))).rejects.toThrow('engine unavailable');

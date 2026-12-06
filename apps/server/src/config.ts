@@ -1,6 +1,7 @@
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { CidrError, parseCidrList } from './client-ip.js';
+import { DEFAULT_BACKUP_RETENTION_DAYS, DEFAULT_DB_SIZE_WARN_MB, DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { assertValidCron, DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
 import { parseProviderIds, providerClientsFromEnv, UnknownProviderError } from './providers.js';
 
@@ -35,6 +36,14 @@ export interface ServerConfig {
   allowPrivateProviderHosts: boolean;
   /** ODW_<ID>_CLIENT_ID per enabled provider (public OAuth app ids; absent when unset). */
   providerClientIds: Record<string, string>;
+  /** ODW_BACKUP_DIR (absolute): where the maintenance job writes `odw-YYYY-MM-DD.db`; null turns scheduled backups off. */
+  backupDir: string | null;
+  /** ODW_BACKUP_RETENTION_DAYS: dated backups kept (1-365). */
+  backupRetentionDays: number;
+  /** ODW_MAINTENANCE_CRON: when the maintenance job (backup, pruning, size check) runs (server time). */
+  maintenanceCron: string;
+  /** ODW_DB_SIZE_WARN_MB: database size that logs a warning; 0 disables the check. */
+  dbSizeWarnMb: number;
 }
 
 /** Secret inputs, kept apart from {@link ServerConfig} so a config object can never leak them when printed. */
@@ -62,6 +71,10 @@ const envSchema = z.object({
   ODW_PROVIDERS: optionalString,
   ODW_SYNC_CRON: optionalString,
   ODW_ALLOW_PRIVATE_PROVIDER_HOSTS: optionalString,
+  ODW_BACKUP_DIR: optionalString,
+  ODW_BACKUP_RETENTION_DAYS: optionalString,
+  ODW_MAINTENANCE_CRON: optionalString,
+  ODW_DB_SIZE_WARN_MB: optionalString,
 });
 
 export class ConfigError extends Error {
@@ -93,6 +106,18 @@ function parsePort(raw: string | undefined): number {
   if (!/^\d+$/.test(raw)) throw new ConfigError('PORT must be an integer');
   const n = Number(raw);
   if (n < 1 || n > 65535) throw new ConfigError('PORT must be between 1 and 65535');
+  return n;
+}
+
+/** Parses an optional decimal integer variable within [min, max]; unset means `fallback`. */
+function parseIntegerVar(name: string, raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (raw === undefined) return fallback;
+  const t = raw.trim();
+  if (!/^\d+$/.test(t)) throw new ConfigError(`${name} must be an integer`);
+  const n = Number(t);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new ConfigError(max === Number.MAX_SAFE_INTEGER ? `${name} must be at least ${min}` : `${name} must be between ${min} and ${max}`);
+  }
   return n;
 }
 
@@ -153,6 +178,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   if (allowPrivate !== undefined && allowPrivate !== '0' && allowPrivate !== '1') {
     throw new ConfigError('ODW_ALLOW_PRIVATE_PROVIDER_HOSTS must be 0 or 1');
   }
+  const backupRetentionDays = parseIntegerVar('ODW_BACKUP_RETENTION_DAYS', e.ODW_BACKUP_RETENTION_DAYS, DEFAULT_BACKUP_RETENTION_DAYS, 1, 365);
+  const dbSizeWarnMb = parseIntegerVar('ODW_DB_SIZE_WARN_MB', e.ODW_DB_SIZE_WARN_MB, DEFAULT_DB_SIZE_WARN_MB, 0, Number.MAX_SAFE_INTEGER);
+  const maintenanceCron = e.ODW_MAINTENANCE_CRON?.trim() ?? DEFAULT_MAINTENANCE_CRON;
+  try {
+    assertValidCron(maintenanceCron);
+  } catch {
+    throw new ConfigError('ODW_MAINTENANCE_CRON is not a valid cron expression');
+  }
   const clients = providerClientsFromEnv(providers, env);
   const providerClientIds: Record<string, string> = {};
   const providerClientSecrets: Record<string, string> = {};
@@ -180,6 +213,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     syncCron,
     allowPrivateProviderHosts: allowPrivate === '1',
     providerClientIds,
+    backupDir: e.ODW_BACKUP_DIR !== undefined ? abs(e.ODW_BACKUP_DIR.trim()) : null,
+    backupRetentionDays,
+    maintenanceCron,
+    dbSizeWarnMb,
   };
   const blank = (v: string | undefined) => (v === undefined || v.trim() === '' ? undefined : v);
   const secrets: SecretEnv = {

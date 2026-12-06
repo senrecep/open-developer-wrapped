@@ -13,6 +13,7 @@ import {
   type CredentialSource,
   type GovernorStore,
   type HttpClient,
+  type OutboundAuditEntry,
   type ProviderAdapter,
   type ProviderDeps,
   type ProviderManifest,
@@ -37,6 +38,7 @@ export interface DepsFactorySdk {
     categories: readonly AllowedRouteCategory[];
     graphqlDocuments?: Readonly<Record<string, string>>;
     inner: HttpClient;
+    audit?: (entry: OutboundAuditEntry) => void;
   }): HttpClient;
   createRateGovernor(o: { clock: Clock; seeds: readonly RateBucketSeed[]; store?: GovernorStore }): RateGovernor;
   validateBaseUrl(raw: string, o: { allowPrivateNetwork: boolean }): Promise<URL>;
@@ -63,6 +65,8 @@ export interface DepsFactoryOptions {
   /** ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1: private-network base URLs are allowed (self-hosted code hosts). */
   allowPrivateNetwork: boolean;
   userAgent: string;
+  /** Outbound audit log (report §11.6): called once per provider request with the connection it was made for. */
+  audit?: (entry: OutboundAuditEntry, target: { provider: ProviderId; connectionId: ConnectionId }) => void;
 }
 
 export interface ProviderDepsFactory {
@@ -109,8 +113,10 @@ export function createProviderDepsFactory(o: DepsFactoryOptions, sdk: DepsFactor
     const manifest = factory.manifest;
     const baseUrl = await baseUrlFor(target.instanceBaseUrl);
     const docs = factory.graphqlDocuments !== undefined ? { graphqlDocuments: factory.graphqlDocuments } : {};
+    const sink = o.audit;
+    const audit = sink !== undefined ? { audit: (e: OutboundAuditEntry) => sink(e, { provider: target.provider, connectionId: target.id }) } : {};
     const guarded = (categories: readonly AllowedRouteCategory[]) =>
-      sdk.createGuardedHttpClient({ manifest, baseUrl, categories, inner: inner(), ...docs });
+      sdk.createGuardedHttpClient({ manifest, baseUrl, categories, inner: inner(), ...docs, ...audit });
     return {
       http: guarded(READ_CATEGORIES),
       authHttp: guarded(AUTH_CATEGORIES),

@@ -7,6 +7,7 @@ import { ZodError } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import { ConfigError, loadConfig } from '../config.js';
 import { generateKeyMaterial, KeyBootstrapError, MasterKey, writeNewKeyFile } from '../secrets/index.js';
+import { backupNow, backupVerify, LifecycleCliError, restore } from './lifecycle.js';
 
 /** Streams and environment the CLI uses; tests pass their own. */
 export interface CliIo {
@@ -15,6 +16,8 @@ export interface CliIo {
   stderr: Writable;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  /** Clock for backup file names (default: the system clock). */
+  now?: () => Date;
 }
 
 class CliError extends Error {
@@ -38,6 +41,18 @@ Commands:
   credentials purge [--yes]
       Delete every stored provider credential and mark those connections needs_reauth. Use this only when the
       master key is lost; you must reconnect each provider afterwards.
+  backup now [--dir <dir>]
+      Write a consistent copy of the database to --dir or ODW_BACKUP_DIR as odw-YYYY-MM-DD.db (mode 0600).
+      Safe while the server is running.
+  backup verify <file>
+      Check a backup: SQLite integrity, migrations this build can run, and that a master key (key file, rotation
+      files or APP_ENCRYPTION_KEY) exists for every stored credential. Missing key ids are listed. Exit 0 or 1.
+  restore <file> [--yes]
+      Verify <file>, then replace the database with it. Without --yes, prints the plan and changes nothing.
+      Stop the server first:
+        docker compose -f docker/compose.yaml -f docker/compose.backup.yaml stop odw
+        docker compose -f docker/compose.yaml -f docker/compose.backup.yaml run --rm odw odw restore /backups/odw-YYYY-MM-DD.db --yes
+        docker compose -f docker/compose.yaml -f docker/compose.backup.yaml start odw
 `;
 
 function write(stream: Writable, text: string): void {
@@ -208,6 +223,20 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (cmd === 'admin' && sub === 'create') return await adminCreate(rest, io);
     if (cmd === 'keygen') return keygen(sub === undefined ? rest : [sub, ...rest], io);
     if (cmd === 'credentials' && sub === 'purge') return await credentialsPurge(rest, io);
+    if (cmd === 'backup' && sub === 'now') {
+      const { values } = parseArgs({ args: rest, options: { dir: { type: 'string' } }, strict: true });
+      return backupNow(values.dir, io);
+    }
+    if (cmd === 'backup' && sub === 'verify') {
+      const { positionals } = parseArgs({ args: rest, options: {}, allowPositionals: true, strict: true });
+      if (positionals.length !== 1) throw new CliError('usage: odw backup verify <file>', 64);
+      return backupVerify(positionals[0] as string, io);
+    }
+    if (cmd === 'restore') {
+      const { values, positionals } = parseArgs({ args: sub === undefined ? rest : [sub, ...rest], options: { yes: { type: 'boolean' } }, allowPositionals: true, strict: true });
+      if (positionals.length !== 1) throw new CliError('usage: odw restore <file> [--yes]', 64);
+      return restore(positionals[0] as string, values.yes === true, io);
+    }
     if (cmd === undefined || cmd === 'help' || cmd === '--help' || cmd === '-h') {
       write(io.stdout, USAGE);
       return cmd === undefined ? 1 : 0;
@@ -215,7 +244,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     write(io.stderr, USAGE);
     return 64;
   } catch (err) {
-    if (err instanceof CliError) {
+    if (err instanceof CliError || err instanceof LifecycleCliError) {
       write(io.stderr, `odw: ${err.message}\n`);
       return err.exitCode;
     }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from './config.js';
+import { DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
 import { DEFAULT_PROVIDER_IDS, providerEnvName } from './providers.js';
 
@@ -109,6 +110,41 @@ describe('loadConfig', () => {
       expect(blank.config.providerClientIds).toEqual({});
       expect(blank.secrets.providerClientSecrets).toEqual({});
       expect(blank.warnings).toEqual([]);
+    });
+  });
+
+  describe('backup and maintenance settings', () => {
+    it('defaults: no scheduled backups, 7 days retention, 03:30 maintenance, 2048 MB size warning', () => {
+      const { config } = loadConfig({}, '/srv/odw');
+      expect(config).toMatchObject({ backupDir: null, backupRetentionDays: 7, maintenanceCron: '30 3 * * *', dbSizeWarnMb: 2048 });
+      expect(config.maintenanceCron).toBe(DEFAULT_MAINTENANCE_CRON);
+      expect(loadConfig({ ODW_BACKUP_DIR: '', ODW_BACKUP_RETENTION_DAYS: '', ODW_MAINTENANCE_CRON: '', ODW_DB_SIZE_WARN_MB: '' }, '/').config).toMatchObject({
+        backupDir: null,
+        backupRetentionDays: 7,
+        maintenanceCron: '30 3 * * *',
+        dbSizeWarnMb: 2048,
+      });
+    });
+
+    it('resolves ODW_BACKUP_DIR against cwd and reads the numeric settings', () => {
+      const { config } = loadConfig({ ODW_BACKUP_DIR: './backups', ODW_BACKUP_RETENTION_DAYS: '30', ODW_MAINTENANCE_CRON: ' 0 4 * * 0 ', ODW_DB_SIZE_WARN_MB: '0' }, '/srv/odw');
+      expect(config).toMatchObject({ backupDir: '/srv/odw/backups', backupRetentionDays: 30, maintenanceCron: '0 4 * * 0', dbSizeWarnMb: 0 });
+      expect(loadConfig({ ODW_BACKUP_DIR: '/var/backups/odw' }, '/srv').config.backupDir).toBe('/var/backups/odw');
+      expect(loadConfig({ ODW_BACKUP_RETENTION_DAYS: '1' }, '/').config.backupRetentionDays).toBe(1);
+      expect(loadConfig({ ODW_BACKUP_RETENTION_DAYS: '365' }, '/').config.backupRetentionDays).toBe(365);
+    });
+
+    it('rejects invalid values with an error naming the variable', () => {
+      for (const bad of ['0', '366', '-1', '7.5', 'seven', '1e2']) {
+        expect(() => loadConfig({ ODW_BACKUP_RETENTION_DAYS: bad }, '/')).toThrow(ConfigError);
+        expect(() => loadConfig({ ODW_BACKUP_RETENTION_DAYS: bad }, '/')).toThrow('ODW_BACKUP_RETENTION_DAYS');
+      }
+      for (const bad of ['-5', '1.5', 'big', '99999999999999999999']) {
+        expect(() => loadConfig({ ODW_DB_SIZE_WARN_MB: bad }, '/')).toThrow('ODW_DB_SIZE_WARN_MB');
+      }
+      for (const bad of ['nightly', '61 * * * *', '* * * *']) {
+        expect(() => loadConfig({ ODW_MAINTENANCE_CRON: bad }, '/')).toThrow('ODW_MAINTENANCE_CRON');
+      }
     });
   });
 });
