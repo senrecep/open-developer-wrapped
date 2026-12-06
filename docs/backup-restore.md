@@ -88,6 +88,14 @@ Restore replaces the live database with a verified backup. The server must be st
    docker compose stop odw
    ```
 
+   With the Litestream overlay, stop the `litestream` sidecar too, and keep `-f docker/compose.litestream.yaml` in
+   these commands. `depends_on` does not stop it with `odw`, and a running sidecar keeps the database open and goes
+   on replicating while the file is replaced:
+
+   ```sh
+   docker compose -f docker/compose.yaml -f docker/compose.backup.yaml -f docker/compose.litestream.yaml stop odw litestream
+   ```
+
 2. Check the backup:
 
    ```sh
@@ -112,13 +120,27 @@ Restore replaces the live database with a verified backup. The server must be st
 
 Sessions in the backup are restored with it; sign in again if your browser session is not among them.
 
+With the Litestream overlay, give replication a fresh replica before you start the services in step 4: point
+`LITESTREAM_REPLICA_URL` at a new, empty path (or delete the old replica at the storage provider), then run step 4
+with `-f docker/compose.litestream.yaml` so both services start. The old replica describes the database you just replaced, and restoring from it later would bring that
+database back.
+
 ### Restoring on a new host
 
 Restore the key first, then the database:
 
 1. Create the volumes and restore the key files into `odw-secrets` (see "Backing up the key" below).
-2. Copy the backup file into the `odw-backups` volume, for example with
-   `docker compose cp ./odw-2026-12-05.db odw:/backups/` while the container exists.
+2. Copy the backup file into the `odw-backups` volume as the server's user (uid 1000) with mode 0600, streaming it
+   through the container the same way as the key:
+
+   ```sh
+   docker compose run --rm -T --no-deps --entrypoint sh odw \
+     -c 'umask 077 && cat > /backups/odw-2026-12-05.db' < ./odw-2026-12-05.db
+   ```
+
+   Do not use `docker compose cp` for this: it keeps the host file's owner and mode (for example uid 501, mode
+   0644, readable by every user in the container), and root in the container cannot fix that afterwards, because it
+   runs with every capability dropped and `/backups` is mode 0700 for uid 1000.
 3. Follow the restore steps above.
 
 ## The restore drill
@@ -174,6 +196,11 @@ Before you enable it, know that:
   storage** (server-side encryption on the bucket, or storage you control).
 - **Replicas keep deleted data** until their own retention expires, including after "Delete everything".
 - **The master key is never replicated.** Back it up separately as described above.
+- **A `file://` target needs a volume owned by uid 1000.** The sidecar's root filesystem is read-only, so mount a
+  volume at the target path. A new named volume belongs to root and the sidecar runs as uid 1000 without
+  capabilities, so change its owner once before the first start, for example
+  `docker run --rm -v docker_odw-replica:/replica alpine:3 chown 1000:1000 /replica` (the volume name carries the
+  compose project prefix, `docker_` by default).
 - CI only validates the overlay's configuration (`docker compose config`); it does not run a replica.
 
 ## After "Delete everything"

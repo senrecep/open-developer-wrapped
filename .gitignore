@@ -9,6 +9,10 @@ dist/
 /data/
 /secrets/
 /backups/
+# `pnpm dev` runs the server with apps/server as its working directory, so the default ./data and ./secrets land there.
+/apps/*/data/
+/apps/*/secrets/
+/apps/*/backups/
 coverage/
 playwright-report/
 test-results/

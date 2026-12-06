@@ -21,6 +21,23 @@ services:
       # address or network range (docs/env-reference.md); never to a range that untrusted clients can connect from.
       ODW_TRUSTED_PROXIES: ${ODW_TRUSTED_PROXIES:-}
       ODW_LOG_LEVEL: ${ODW_LOG_LEVEL:-info}
+      # Providers and their OAuth apps (docs/env-reference.md). Set them in the shell or in docker/.env (copy
+      # .env.example there; it is never committed). Empty means the default (every provider, token connect only, no OAuth button).
+      ODW_PROVIDERS: ${ODW_PROVIDERS:-}
+      ODW_GITHUB_CLIENT_ID: ${ODW_GITHUB_CLIENT_ID:-}
+      ODW_GITHUB_CLIENT_SECRET: ${ODW_GITHUB_CLIENT_SECRET:-}
+      ODW_GITHUB_BASE_URL: ${ODW_GITHUB_BASE_URL:-}
+      ODW_GITLAB_CLIENT_ID: ${ODW_GITLAB_CLIENT_ID:-}
+      ODW_GITLAB_CLIENT_SECRET: ${ODW_GITLAB_CLIENT_SECRET:-}
+      ODW_GITLAB_BASE_URL: ${ODW_GITLAB_BASE_URL:-}
+      ODW_BITBUCKET_CLIENT_ID: ${ODW_BITBUCKET_CLIENT_ID:-}
+      ODW_BITBUCKET_CLIENT_SECRET: ${ODW_BITBUCKET_CLIENT_SECRET:-}
+      ODW_ALLOW_PRIVATE_PROVIDER_HOSTS: ${ODW_ALLOW_PRIVATE_PROVIDER_HOSTS:-}
+      ODW_SYNC_CRON: ${ODW_SYNC_CRON:-}
+      ODW_MAINTENANCE_CRON: ${ODW_MAINTENANCE_CRON:-}
+      ODW_DB_SIZE_WARN_MB: ${ODW_DB_SIZE_WARN_MB:-}
+      ODW_FILTERED_MODE_THRESHOLD: ${ODW_FILTERED_MODE_THRESHOLD:-}
+      ODW_COMMIT_WALK_MAX_PAGES: ${ODW_COMMIT_WALK_MAX_PAGES:-}
     read_only: true
     tmpfs:
       - /tmp

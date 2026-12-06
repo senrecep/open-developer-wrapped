@@ -10,6 +10,9 @@
 data
 secrets
 backups
+apps/*/data
+apps/*/secrets
+apps/*/backups
 coverage
 playwright-report
 test-results

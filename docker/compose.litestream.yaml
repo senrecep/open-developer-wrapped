@@ -17,7 +17,10 @@
 #
 # Credentials for S3-compatible targets come from LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY in the
 # environment (or an .env file next to the compose files that is never committed). A file:// target needs its own
-# volume mounted at that path, because this container's root filesystem is read-only.
+# volume mounted at that path, because this container's root filesystem is read-only. A new named volume is owned by
+# root, and this service runs as uid 1000 without capabilities, so give the volume to uid 1000 once before the first
+# start, for example (the volume name carries the compose project prefix, `docker_` by default):
+#   docker run --rm -v docker_odw-replica:/replica alpine:3 chown 1000:1000 /replica
 services:
   litestream:
     image: litestream/litestream:0.5.19

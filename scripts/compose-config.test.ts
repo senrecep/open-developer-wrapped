@@ -60,6 +60,21 @@ function expectHardened(svc: Service | undefined, name: string) {
   expect(svc?.tmpfs, `${name} tmpfs`).toContain('/tmp');
 }
 
+/** Provider selection, OAuth apps and self-managed base URLs: without them in compose.yaml only the defaults work. */
+const PROVIDER_VARS = [
+  'ODW_PROVIDERS',
+  'ODW_GITHUB_CLIENT_ID',
+  'ODW_GITHUB_CLIENT_SECRET',
+  'ODW_GITHUB_BASE_URL',
+  'ODW_GITLAB_CLIENT_ID',
+  'ODW_GITLAB_CLIENT_SECRET',
+  'ODW_GITLAB_BASE_URL',
+  'ODW_BITBUCKET_CLIENT_ID',
+  'ODW_BITBUCKET_CLIENT_SECRET',
+  'ODW_ALLOW_PRIVATE_PROVIDER_HOSTS',
+  'ODW_SYNC_CRON',
+] as const;
+
 const targets = (svc: Service | undefined) => (svc?.volumes ?? []).map((v) => v.target);
 
 describe.runIf(hasDocker)('docker compose config', () => {
@@ -88,6 +103,17 @@ describe.runIf(hasDocker)('docker compose config', () => {
     expect(JSON.stringify(services.odw?.ports)).toContain('"host_ip":"127.0.0.1"');
     expect(targets(services.odw)).not.toContain('/backups');
     expect(services.odw?.environment?.['ODW_BACKUP_DIR']).toBeUndefined();
+  });
+
+  it.each(Object.keys(OVERLAYS))('%s: odw receives the provider and OAuth app variables from the environment (OPS-2)', (name) => {
+    const env = resolved[name as keyof typeof OVERLAYS].services.odw?.environment ?? {};
+    for (const key of PROVIDER_VARS) expect(env[key], key).toBe('');
+  });
+
+  it('base: provider values set in the shell reach odw', () => {
+    const extra = Object.fromEntries(PROVIDER_VARS.map((k) => [k, `synthetic-${k.toLowerCase()}`]));
+    const env = config(OVERLAYS.base, controlledEnv(extra)).services.odw?.environment ?? {};
+    for (const key of PROVIDER_VARS) expect(env[key], key).toBe(`synthetic-${key.toLowerCase()}`);
   });
 
   it('caddy: odw has no host port and the public URL uses ODW_DOMAIN over https', () => {

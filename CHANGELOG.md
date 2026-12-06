@@ -68,9 +68,27 @@ report (pending the owner's confirmation). Entries below that belong to P8 start
   new commits between runs, instead of starting over from the new tip.
 - P8: under the page cap, the pass that collects your own commits counts towards the same per-run page limit; your
   commits it cannot reach in that run are recorded from the walked commit data and their details fetched one by one.
+- P8: connecting an account that already has a connection re-authorizes that connection in place (same id, history
+  kept, a sync is queued) instead of answering `already_connected`, whatever its status: needs re-authentication,
+  disconnected with its data kept, or active (token renewal before expiry). The replaced credential is deleted on
+  this server but not revoked at the provider ([docs/auth-setup.md](docs/auth-setup.md)).
+- P8: a commit-detail job parked in `blocked_auth` after its run was re-attributed is queued again by the next sync
+  of its connection, so its line stats are no longer stuck as unavailable.
+- P8: a repository whose branch listing or commit walk was cut short in a sync is saved with a `partial` checkpoint;
+  its walked months show as partial coverage with the reason `partial_sync` instead of synced, and the next sync
+  retries them.
+- P8: when the Wrapped marks the longest streak as "may be longer", the share card shows it as a lower bound
+  (for example `10+`) instead of an exact number.
 
 ### Security
 
+- P8: `/api/auth/*` is an allow-list. Only `GET /get-session`, `POST /sign-in/email`,
+  `GET /passkey/generate-authenticate-options`, `POST /passkey/verify-authentication` and `POST /sign-out` reach
+  Better Auth; every other endpoint, method or path spelling (case, trailing slash, `//`, `;`, percent-encoding)
+  answers 404 `not_found`. A stolen session could previously enroll its own passkey through
+  `/passkey/generate-register-options` and `/passkey/verify-registration` and keep signing in after every session
+  was revoked. Passkey registration and management, `list-sessions`, `update-user` and `revoke-sessions` no longer
+  have an HTTP route; passkey sign-in works only for passkeys enrolled by a future password-confirmed flow.
 - A connection whose stored instance differs from the configured `ODW_<ID>_BASE_URL` is set to needs
   re-authentication: its refresh token, the client secret and a revoke request are never sent to the new instance.
 - The self-managed host check also refuses `192.0.0.0/24` and `100::/64`, treats `198.18.0.0/15` as private, and
@@ -86,6 +104,37 @@ report (pending the owner's confirmation). Entries below that belong to P8 start
 - P8: the outbound audit log records every transport attempt, retries included, with its attempt number.
 - P8: `Co-authored-by:` trailers are parsed in linear time, and trailer lines over 1,000 characters are skipped, so a
   pushed commit with a crafted message cannot stall the server during a commit walk.
+- P8: Better Auth's `/api/auth/change-password`, `/api/auth/verify-password` and `/api/auth/delete-user` are disabled
+  (404). They check the password with only a session cookie and outside the login lockout, so a stolen session could
+  guess the password. The web app never
+  offered a change-password screen ([docs/security.md](docs/security.md)).
+- P8: when the provider says a refresh token is revoked or expired (`invalid_grant`, `bad_refresh_token`), the stored
+  credentials of that connection are deleted and it is set to needs re-authentication (§12.7). Other refused token
+  requests (`invalid_client`, `unauthorized_client`, a 403) also need re-authentication but keep the stored tokens, so
+  fixing the OAuth app configuration makes the connection work again.
+- P8: disconnecting a connection whose credentials were already deleted reports `revoke: "no_credentials"`, and the
+  web app says that nothing could be revoked, instead of claiming a revoke was skipped for another reason.
+- P8: the share card's custom-period range ends at the Wrapped's through date (today for a running period), matching
+  the Wrapped, instead of the period's future end date.
+- P8: printing the share screen while the card is being rebuilt prints a "being updated" notice instead of the stale
+  card.
+- P8: sign-in on the login and setup screens shows "Could not reach the server" when the request fails at the network
+  level, and the button becomes usable again.
+- P8: the share card SVG drops characters that XML 1.0 forbids (control characters, lone surrogates), so an unusual
+  repository or display name can no longer make the exported image unreadable.
+- P8: a share card text that does not fit even at the smallest font size is cut with an ellipsis instead of running
+  into the commit count or off the card; the accessible label keeps the whole text.
+- P8: `docker/compose.yaml` forwards the provider and OAuth variables (`ODW_PROVIDERS`, `ODW_<PROVIDER>_CLIENT_ID`,
+  `ODW_<PROVIDER>_CLIENT_SECRET`, the self-managed base URLs and the sync and maintenance settings) to the container;
+  before, they were ignored under compose.
+- P8: `.gitignore` and `.dockerignore` also cover the `data`, `secrets` and `backups` directories that `pnpm dev`
+  creates under `apps/server`.
+- P8: docs: restoring with the Litestream overlay stops the sidecar and starts a fresh replica; a backup copied in
+  onto a new host is streamed in as uid 1000 with mode 0600 instead of `docker compose cp`; a `file://` replica volume needs a one-time `chown`;
+  the upgrade backup and rollback work without the backup overlay; self-hosting lists GitLab and GitHub Enterprise
+  Server with their outbound hosts; `.env.example` explains `docker/.env` and that the dev server reads no `.env`.
+- P8: disconnecting refreshes an expired OAuth access token before the revoke request, so the grant is actually
+  revoked; a GitHub revoke answered with 404 is reported as `failed` instead of `revoked`.
 
 ## [1.0.0] - 2026-12-06
 

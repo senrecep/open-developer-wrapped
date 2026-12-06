@@ -166,7 +166,7 @@ It answers `200` with:
 
 | Field | Values |
 |---|---|
-| `revoke` | `revoked`: the provider confirmed the revocation. `not_supported`: the provider or method has no revoke endpoint (or no client secret is configured for it), so revoke the grant yourself. `failed`: the request failed or the stored credentials could not be decrypted; the local credentials are deleted anyway. `skipped_instance_changed`: the connection was created against another instance than the one `ODW_<ID>_BASE_URL` points at now, so no revoke request was sent (the configured host never issued those credentials); revoke the grant on the old instance yourself. |
+| `revoke` | `revoked`: the provider confirmed the revocation. `not_supported`: the provider or method has no revoke endpoint (or no client secret is configured for it), so revoke the grant yourself. `failed`: the request failed or the stored credentials could not be decrypted; the local credentials are deleted anyway. `skipped_instance_changed`: the connection was created against another instance than the one `ODW_<ID>_BASE_URL` points at now, so no revoke request was sent (the configured host never issued those credentials); revoke the grant on the old instance yourself. `no_credentials`: no credential was stored any more (a refused refresh or `odw credentials purge` deleted it), so there was nothing to revoke with; check the grant at the provider and revoke it there if it is still listed. |
 | `dataDeleted` | `true` with `data=delete` |
 | `instanceBaseUrl` | The instance the connection was created against, as stored (for github.com connections this is the API host `https://api.github.com`), so the UI can say where to revoke manually |
 

@@ -4,16 +4,18 @@ ODW runs as one container with a SQLite database. Each instance has its own admi
 its own data; nothing depends on a central service or on a maintainer account. This page covers installation, the
 first admin, upgrades and safe exposure. Container details are in [docker.md](docker.md).
 
-Supported providers in 1.0: **GitHub** (github.com) and **Bitbucket Cloud**. GitLab and GitHub Enterprise Server are
-planned for P7 and are not available yet.
+Supported providers: **GitHub** (github.com, or one GitHub Enterprise Server instance set with `ODW_GITHUB_BASE_URL`),
+**Bitbucket Cloud** and **GitLab** (GitLab.com, or one self-managed instance set with `ODW_GITLAB_BASE_URL`). See
+[github-setup.md](github-setup.md), [bitbucket-setup.md](bitbucket-setup.md) and [gitlab-setup.md](gitlab-setup.md).
 
 ## Requirements
 
 - Docker Engine with Docker Compose v2.24 or later (the overlays use the `!reset` tag).
 - A clone of this repository (the compose files build the image from source), or an image you built with
   `docker build` ([docker.md](docker.md), "Labels and versioning").
-- Outbound HTTPS to the providers you connect (`api.github.com`, `github.com`, `api.bitbucket.org`,
-  `bitbucket.org`). ODW makes no other outbound requests.
+- Outbound HTTPS to the providers you connect: `api.github.com` and `github.com` for GitHub, or your GitHub
+  Enterprise Server host instead; `api.bitbucket.org` and `bitbucket.org` for Bitbucket Cloud; `gitlab.com` for
+  GitLab.com, or your self-managed GitLab host instead. ODW makes no other outbound requests.
 - For remote access: a domain name and ports 80 and 443, or an existing reverse proxy.
 
 ### Resources
@@ -75,35 +77,40 @@ its provider credentials.
 ### Connect providers
 
 Add connections under **Connections**. Which credential to use, and the permissions it needs:
-[auth-setup.md](auth-setup.md), [github-setup.md](github-setup.md), [bitbucket-setup.md](bitbucket-setup.md). The
-recommended GitHub credential is a read-only fine-grained token or a GitHub App user token.
+[auth-setup.md](auth-setup.md), [github-setup.md](github-setup.md), [bitbucket-setup.md](bitbucket-setup.md),
+[gitlab-setup.md](gitlab-setup.md). The recommended GitHub credential is a read-only fine-grained token or a GitHub App user token.
 
 ## Upgrade
 
-1. **Back up first**, and check the backup:
+1. **Back up first**, and check the backup. This works with or without the backup overlay: `--dir` writes the copy
+   into the `odw-data` volume, which every setup has:
 
    ```sh
-   docker compose -f docker/compose.yaml -f docker/compose.backup.yaml exec odw odw backup now
-   docker compose -f docker/compose.yaml -f docker/compose.backup.yaml exec odw odw backup verify /backups/odw-2026-12-06.db
+   docker compose -f docker/compose.yaml exec odw odw backup now --dir /data/backups
+   docker compose -f docker/compose.yaml exec odw odw backup verify /data/backups/odw-2026-12-06.db
    ```
 
-   Use the file name that `backup now` prints. Note the image you are running (`ODW_IMAGE`, or the commit you
-   built).
+   Use the file name that `backup now` prints. A copy in the same volume does not survive losing that volume, so
+   also copy it off the host, for example with
+   `docker compose -f docker/compose.yaml cp odw:/data/backups/odw-2026-12-06.db ./`. Note the image you are running
+   (`ODW_IMAGE`, or the commit you built). With the backup overlay you can write to `/backups` instead (drop `--dir`).
 
 2. **Get the new version**: check out the new release tag and rebuild, or pull your new image and set
    `ODW_IMAGE`:
 
    ```sh
    git fetch --tags && git checkout v1.0.0
-   docker compose -f docker/compose.yaml -f docker/compose.backup.yaml up -d --build
+   docker compose -f docker/compose.yaml up -d --build
    ```
 
-3. **Migrations run on boot.** Wait until `docker compose -f docker/compose.yaml -f docker/compose.backup.yaml ps`
-   shows the `odw` container as healthy, and check the logs for errors:
+3. **Migrations run on boot.** Wait until `docker compose -f docker/compose.yaml ps` shows the `odw` container as
+   healthy, and check the logs for errors:
 
    ```sh
-   docker compose -f docker/compose.yaml -f docker/compose.backup.yaml logs odw
+   docker compose -f docker/compose.yaml logs odw
    ```
+
+   Add your overlays (backup, Caddy, Litestream) to every command, as at install.
 
 4. Read the [CHANGELOG](../CHANGELOG.md) for notes about the new version.
 
@@ -111,11 +118,15 @@ recommended GitHub credential is a read-only fine-grained token or a GitHub App 
 version has migrated. To go back, restore the pre-upgrade backup with the old image:
 
 ```sh
-docker compose -f docker/compose.yaml -f docker/compose.backup.yaml stop odw
-ODW_IMAGE=odw:<previous-tag> docker compose -f docker/compose.yaml -f docker/compose.backup.yaml \
-  run --rm odw odw restore /backups/odw-2026-12-06.db --yes
-ODW_IMAGE=odw:<previous-tag> docker compose -f docker/compose.yaml -f docker/compose.backup.yaml up -d
+docker compose -f docker/compose.yaml stop odw
+ODW_IMAGE=odw:<previous-tag> docker compose -f docker/compose.yaml \
+  run --rm odw odw restore /data/backups/odw-2026-12-06.db --yes
+ODW_IMAGE=odw:<previous-tag> docker compose -f docker/compose.yaml up -d
 ```
+
+Keep the same overlays as in the other commands (for example `-f docker/compose.backup.yaml`, and use the
+`/backups/...` path if you backed up there). With the Litestream overlay, stop `litestream` too and follow
+[backup-restore.md](backup-restore.md), "Restoring".
 
 Data synced after the backup is lost by a rollback; the next sync fetches it again.
 

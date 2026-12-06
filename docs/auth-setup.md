@@ -77,7 +77,11 @@ Each connect and each sync run starts with a cheap check. Failures are shown on 
 | `forbidden_scope_present` | A token with write scopes was used where a read-only one is required. |
 | `pending_approval` | An organization has not approved the fine-grained token yet. |
 
-Connecting the same account twice with the same kind of credential is refused with `409 already_connected`.
+Connecting an account that is already connected with the same kind of credential does not create a second
+connection: it re-authorizes the existing one with the new credential, keeps its history and queues a sync. This is
+how a connection that needs re-authentication or was disconnected with its data kept comes back, and also how you
+renew a token before it expires (a Bitbucket API token, a GitHub fine-grained token): create the new token and connect
+it. The old credential is deleted from this server but not revoked; delete it at the provider yourself.
 
 ## Coverage report
 

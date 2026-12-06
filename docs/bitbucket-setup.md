@@ -30,8 +30,9 @@ instance and needs no server configuration.
 1. Sign in at `https://id.atlassian.com`, open the API tokens page in your account's security settings, and create
    an API token **with scopes** (a token without scopes is not the right kind).
 2. Give it a name, for example `odw-example`, and an **expiry date**. Atlassian makes the expiry mandatory, with a
-   maximum of **one year**. Open Developer Wrapped cannot extend it: create a new token and reconnect before it
-   expires.
+   maximum of **one year**. Open Developer Wrapped cannot extend it: before it expires, create a new token and
+   connect it the same way. The existing connection is re-authorized in place (same connection, history kept, no
+   `409`); then delete the old token on the API tokens page.
 3. Select the **Bitbucket** app.
 4. Select exactly these scopes, and nothing else:
 
