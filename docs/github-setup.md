@@ -106,20 +106,21 @@ Open Developer Wrapped can read a GitHub Enterprise Server (GHES) instance inste
 ODW_GITHUB_BASE_URL=https://ghe.example.com
 ```
 
-- Give the root you open in a browser, **without** `/api/v3`. The REST API (`https://ghe.example.com/api/v3`) and the
+- Give the root you open in a browser. A URL ending in `/api/v3` is accepted too and reduced to the root. The REST API (`https://ghe.example.com/api/v3`) and the
   GraphQL endpoint (`https://ghe.example.com/api/graphql`) are derived from it, and the OAuth endpoints
   (`/login/oauth/...`, `/login/device/...`) are on the same origin.
 - The URL must be `https://`, with no user name or password, no query and no fragment; startup stops with a
   configuration error otherwise. The first time the server sends a request for the host after starting, it is resolved
   and checked like every self-managed base URL ([gitlab-setup.md](gitlab-setup.md), section 3): loopback, link-local,
   metadata, multicast and reserved addresses are always refused, and a private-network address needs
-  `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1` ([env-reference.md](env-reference.md)). The result is kept until the server
-  restarts.
+  `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1` ([env-reference.md](env-reference.md)). A successful check is reused for at
+  most 60 seconds, then repeated before the next request.
 - **The setting switches the whole GitHub provider to GHES.** github.com and a GHES instance cannot both be connected
   on one server, and only one GHES instance is supported per server. To switch, **disconnect** every GitHub
   connection first, change the variable, restart, and connect again. A connection left over from the previous
   instance is set to needs re-authentication and sends nothing to the new one; disconnecting it deletes its stored
-  token without a revoke request.
+  token without a revoke request (the response says `skipped_instance_changed` and names the old instance), so revoke
+  the token on the old instance yourself.
 
 ### Versions
 

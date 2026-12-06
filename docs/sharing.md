@@ -47,8 +47,10 @@ The card is built from an allow-list (P6-A3), not by removing fields from the fu
 - the fixed title and the footer "Made with Open Developer Wrapped".
 
 It never contains email addresses, commit messages, pull request titles, descriptions, avatars, profile images or
-any other free text from your providers. The "What's in this image" list always ends with
-"Never included: emails, commit messages, pull request titles".
+any other free text from your providers. When the report has private repositories, the list says where their
+owners appear with exactly one of four lines: "Private repository owners: shown in the shown names and as
+organisation labels", "... shown in the shown names", "... shown as organisation labels" or "... hidden". The
+"What's in this image" list always ends with "Never included: emails, commit messages, pull request titles".
 
 ## Redaction defaults and options
 

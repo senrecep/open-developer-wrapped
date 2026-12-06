@@ -32,6 +32,34 @@ Kept short here; the setup side is in [github-setup.md](github-setup.md).
 - **Token coverage.** A fine-grained token covers one resource owner; other owners' repositories appear in the
   coverage report (`outside_token_owner`), not as zeros.
 
+### Filtered mode for very large repositories
+
+A repository with a very large history would cost thousands of requests per year of range if every commit were
+listed. Above a volume threshold the sync switches such a GitHub repository to **filtered mode** (report §12.4,
+"GitHub, large repos"): it lists only commits authored by your GitHub account, with the GraphQL history filter
+`author: {id}`.
+
+- **Threshold.** The volume is measured during the normal (unfiltered) walk: stored commits whose committer date (or
+  the provider's date) falls in the last 365 days. Above `ODW_FILTERED_MODE_THRESHOLD` commits (default **20,000**
+  per year, report [Assumption], OQ-PERF2) the repository switches. The default is not measured on real instances.
+- **Eligibility.** Filtered mode is used only when **every confirmed alias is linked to the GitHub account**, so the
+  `author: {id}` pass alone finds all of your commits. GitHub does not document whether its email filter matches an
+  email that is not linked to any account (open question OQ-GH5, [spikes/OQ-GH5.md](spikes/OQ-GH5.md)), so the
+  per-email passes are never sent. A repository is not walked in filtered mode while you have a confirmed email that
+  is not linked to your GitHub account, and confirming such an email later switches it back to the normal walk.
+- **Sticky.** Once switched, a repository stays in filtered mode until eligibility breaks; it does not flip back
+  when its volume drops.
+- **Weekly re-walk.** A filtered repository is re-walked from the start of the range **once a week** (keyed on the
+  commit checkpoint's last reconciliation), instead of being walked on every sync. The report also places a filtered
+  re-walk inside a **monthly full re-walk sweep**; that sweep does not exist in sync, so only the weekly re-walk runs
+  (open question in the report's P8 amendments).
+- **Coverage caveat.** Commits authored with an email GitHub has not linked to your account are not returned by
+  `author: {id}`, so a filtered repository can miss them. The repository is shown with a filtered badge, and its
+  coverage is reported as filtered rather than complete.
+- **Co-authored commits are not visible** in a filtered repository: the filter returns only commits whose author is
+  you, so commits where you appear only as a co-author are never listed. Filtered repositories count as uncovered
+  for the co-authored metric (below).
+
 ### GitHub Enterprise Server
 
 Applies when `ODW_GITHUB_BASE_URL` points at a GHES instance ([github-setup.md](github-setup.md), section 4).
@@ -104,27 +132,29 @@ X". It walks history instead:
 The cost of the first sync therefore grows with the size of the history above the range, not only with your commits
 in it.
 
-### No cost cap on commit walks
+### Commit walk cost cap
 
-The architecture report plans a client-side cost cap for Bitbucket commit walks (`withCostCap`, report §9.5) that
-would stop a very long walk early, record a `heuristic_stop` sync issue and resume on the next run (§12.4). **It is
-not implemented**: the report gives no numeric value for the cap, and a guessed one would silently leave commits out
-of a first sync. The `withCostCap` helper exists in the provider SDK but is not applied to the Bitbucket walk, and no
-`heuristic_stop` issue is raised.
+Because a Bitbucket walk cannot be bounded by date, it is bounded by cost: one sync run requests at most **300
+commit-list pages per repository**, counted across all of that repository's branch walks (the Bitbucket manifest
+declares `walkCostCap`, report §9.5 and §12.4). `ODW_COMMIT_WALK_MAX_PAGES` changes the number for the whole server
+([env-reference.md](env-reference.md)); GitHub and GitLab walks are not capped.
 
-What happens today:
+When a repository reaches the cap during a run:
 
-- every branch walk runs to its frontier boundary: it pages until each pending commit reaches stored history, a
-  boundary or a root. Commits dated more than **30 days before the start of the synced range** count as old, and a
-  path closes after a run of old commits (the frontier rules of report §12.4). On a fresh connection the range starts
-  on 1 January of the previous year, in your time zone;
-- the walk is paced by the 80 % rate budget above, so a long first sync takes longer but does not exceed the budget;
-  on a 429 or an interruption it resumes from its checkpoint;
-- the general convergence limits still apply: after 3 restarts without completing, or 5 consecutive runs that leave
-  a repository's walk incomplete, the repository gets a `walk_not_converging` sync issue (report §12.4).
+- the walk stops and the repository gets a `heuristic_stop` sync issue. The capped stream has not ended, so the run
+  is incomplete for that repository and its coverage is **partial**: the dashboard shows "at least" totals and the
+  connection's coverage report names the repository, instead of treating the missing history as zero;
+- the checkpoint is kept, and the next run (scheduled or "Sync now") **resumes** from it with a fresh page budget,
+  until the walk reaches its frontier boundary. Commits already stored are never fetched again;
+- a capped run counts as an incomplete run for the convergence limits, so a history that needs more than five capped
+  runs in a row also gets a `walk_not_converging` issue (after 3 restarts without completing, or 5 consecutive
+  incomplete runs, report §12.4). Raising `ODW_COMMIT_WALK_MAX_PAGES` lets such a repository finish in fewer runs.
 
-A repository with a very large history above the range therefore costs its full walk once; incremental runs stop at
-commits already stored.
+Apart from the cap, every branch walk follows the frontier rules of report §12.4: commits dated more than **30 days
+before the start of the synced range** count as old, and a path closes after a run of old commits. On a fresh
+connection the range starts on 1 January of the previous year, in your time zone. The walk is paced by the 80 % rate
+budget above, and on a 429 or an interruption it resumes from its checkpoint. A repository with a very large history
+above the range therefore takes several runs to complete once; incremental runs stop at commits already stored.
 
 ### Pull requests: the OPEN-only default
 
@@ -235,4 +265,28 @@ Applies to GitLab.com and GitLab Self-Managed 16.0 or later, CE and EE (REST API
 | Languages | Each project reports languages as **percentages**, not bytes | The language measure is `percentage`; shares are weighted by your activity and the chart shows the basis note |
 | Rate limits | GitLab.com Free: about 5,000 requests per hour and 100 per minute per user. Self-managed limits vary and are often off | The client paces itself at GitLab.com values; self-managed instances are paced by their `RateLimit-*` headers. A `429` waits for `Retry-After` and resumes from the last checkpoint |
 | Scopes | A token can carry write scopes | Only `read_api`, `read_user`, `read_repository`, `read_registry`, `openid`, `profile` and `email` are accepted; anything else is refused with `forbidden_scope_present` |
-| Old instances | Instances older than 16.0 | Refused at connect time (`instance_version_too_old`, shown as a failed connection check with a hint) |
+| Old instances | Instances older than 16.0 | Refused at connect time with its own error code, `422 {"error":"instance_version_too_old"}`, which the web app explains |
+
+## Co-authored commits (all providers)
+
+A commit can credit more people than its author through `Co-authored-by:` trailers. Co-authored commits are a
+separate metric (report §10, "Co-authored commits"): commits **not** attributed to you whose co-author list contains
+one of your confirmed aliases (an email, or an account id of the same provider and instance). They are never added to
+commit totals, and merge commits are excluded.
+
+| Provider | How co-authors are found | Limitation |
+|---|---|---|
+| GitHub (github.com and GHES) | `Commit.authors(first: 5)` in the same GraphQL query that lists commits, at no extra rate cost | The first entry is the commit author, so **at most 4 co-authors per commit** are detected; a fifth or later co-author is not seen |
+| GitLab | The `Co-authored-by:` trailers of the commit message the commit list already returns | Only `Co-authored-by:` trailer lines are read; a co-author named only in free text is not seen |
+| Bitbucket Cloud | The same trailer parsing on the already-fetched message | Same as GitLab |
+
+The message text itself is never stored: the adapter extracts the co-author's email and, on GitHub, the account id,
+and discards the message and the co-author's display name ([privacy.md](privacy.md)).
+
+Availability and coverage:
+
+- **`not_collected`** when no commit in scope has had its co-authors parsed yet (for example data synced before
+  this version, until those commits are streamed again);
+- otherwise the value is measured, with **repository-level coverage**: a repository whose commits were stored before
+  co-authors were parsed, or that is walked in filtered mode, counts as uncovered, and the tile shows that coverage
+  instead of presenting the value as complete.

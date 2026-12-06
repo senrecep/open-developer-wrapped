@@ -89,7 +89,7 @@ scripts. A violation fails CI.
   `ODW_PROVIDERS` list (`github,bitbucket,gitlab`). `config.ts` parses `ODW_<ID>_BASE_URL` for the providers with a
   self-managed edition (GitHub Enterprise Server, GitLab self-managed).
 - `bootstrap.ts`: startup (configuration, key, database, migrations) and the outbound audit hook that logs one
-  `provider.request` line per provider call.
+  `provider.request` line per transport attempt (retries included, numbered by `attempt`).
 
 ## Snapshots and staleness
 

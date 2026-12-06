@@ -2,8 +2,9 @@
 
 How a provider adapter (GitHub, including GitHub Enterprise Server, Bitbucket Cloud and GitLab) plugs into Open
 Developer Wrapped. The
-contract is `@odw/provider-sdk` 1.1.0 (`PROVIDER_CONTRACT_VERSION`), specified in the architecture report §9.2 to
-§9.7; the additive 1.1.0 changes are listed in section 1a. This guide summarises it for adapter authors; the
+contract is `@odw/provider-sdk` 1.2.0 (`PROVIDER_CONTRACT_VERSION`), specified in the architecture report §9.2 to
+§9.7; the additive 1.1.0 changes are listed in section 1a and the additive 1.2.0 changes (P8) in section 1b. This
+guide summarises it for adapter authors; the
 TypeScript in `packages/provider-sdk/src/contract.ts` is authoritative.
 
 Ground rules, enforced by code and CI rather than by convention:
@@ -190,6 +191,33 @@ token is limited to another workspace or the owner answered `403`/`404`. Sync's 
 once a later discover lists that owner without a partial. A `partial` without `affected` keeps the generic
 `partial_listing` meaning. Do not return an empty page for an unreachable owner as if it had no repositories.
 
+## 1b. Contract 1.2.0 additions (P8)
+
+1.2.0 is additive as well: an adapter built for `^1.1.0` keeps working, because every addition is optional. The
+GitHub, GitLab and Bitbucket adapters declare `^1.2.0`.
+
+### `CommitDTO.coAuthors?`
+
+An array of `{ email, externalUserId }` (`CommitCoAuthorDTO`): the commit's co-authors as a normalised email and/or
+the provider account id, at most 20 per commit, without the primary author and without duplicates. Leave the field
+out when the listing gives no information (sync then keeps whatever it parsed before); return `[]` when you looked
+and found none. Never put a display name or the message text in it. Adapters that only have the message use the
+shared parser in `@odw/provider-sdk` (`parseCoAuthorTrailers`, then `toCoAuthors`), which reads `Co-authored-by:`
+trailer lines only; parse before the message is dropped for the `graph` field set, so co-authors survive it. The
+testkit's `coAuthorViolation` check enforces these rules on every listed commit. GitHub reads `Commit.authors` in the
+commit-listing query instead, which detects at most four co-authors per commit
+([api-limitations.md](api-limitations.md#co-authored-commits-all-providers)).
+
+### `CapabilitySemantics.walkCostCap?` and `authorFilteredWalk?`
+
+- `walkCostCap: { defaultMaxPages }`: declare it when the provider cannot bound a commit walk server-side (no date
+  filter). Sync stops a repository's walk after that many pages per run, counted across its branch walks, raises a
+  `heuristic_stop` issue and resumes from the checkpoint next run. `ODW_COMMIT_WALK_MAX_PAGES` overrides the number.
+  Bitbucket declares 300.
+- `authorFilteredWalk: true`: declare it only when `listCommits` honours `CommitQuery.authorFilter.externalUserId`
+  (an account-id filter that also matches the account's provider-linked emails) and `CommitQuery.since`. Sync then
+  walks very large repositories in filtered mode (report §12.4, P8-A7 to P8-A12). GitHub declares it.
+
 ## 2. The route allow-list (§9.5, §11.7)
 
 Every request, pagination URLs and redirects included, passes `createGuardedHttpClient`, which enforces:
@@ -331,7 +359,7 @@ Rules for the instance root:
 
 ### GitLab as the abstraction proof (P7)
 
-`packages/provider-gitlab` was added without any change to the contract (still 1.1.0), `domain`, `sync`, `db`,
+`packages/provider-gitlab` was added without any change to the contract (then 1.1.0; 1.2.0 came later, in P8), `domain`, `sync`, `db`,
 `analytics`, `reports`, the other providers or the web app outside `capability-presentation/`.
 `scripts/check-p7-gate.mjs` checks this against the last pre-P7 commit (`npx -y pnpm@12.26.0 lint:p7-gate`). What a
 new provider can learn from it:

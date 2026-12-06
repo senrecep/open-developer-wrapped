@@ -10,7 +10,7 @@ provider cannot supply a number, the app says so instead of estimating it.
 
 ## Status
 
-**v1.0: P1-P6 complete (GitHub, Bitbucket Cloud, dashboard, Wrapped, share/export, self-hosting). P7 done (unreleased): GitLab and GitHub Enterprise Server**
+**v1.0: P1-P6 complete (GitHub, Bitbucket Cloud, dashboard, Wrapped, share/export, self-hosting). P7 done (unreleased): GitLab and GitHub Enterprise Server. P8 done (unreleased): hardening, co-authored commits, commit walk cost cap and large-repository filtered mode**
 
 Changes per release are in [CHANGELOG.md](CHANGELOG.md). The approved design and every phase's amendments are in
 [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md).
@@ -126,7 +126,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security: [SECURITY.md](SECURI
 | [docs/release-checklist.md](docs/release-checklist.md) | Steps for cutting a release |
 | [docs/adr/0001-container-hardening-and-toolchain-pins.md](docs/adr/0001-container-hardening-and-toolchain-pins.md) | ADR 0001: container hardening and toolchain pins |
 | **Design and research** | |
-| [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md) | **Start here for design.** Consolidated report: research, architecture, roadmap, risks, and the P1 to P7 amendments |
+| [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md) | **Start here for design.** Consolidated report: research, architecture, roadmap, risks, and the P1 to P8 amendments |
 | [docs/BRIEF.md](docs/BRIEF.md) | Project brief: goals, philosophy, required research and architecture items |
 | [docs/research/01-git-wrapped-source-analysis.md](docs/research/01-git-wrapped-source-analysis.md) | Git Wrapped reference implementation: source analysis |
 | [docs/research/02-alternatives.md](docs/research/02-alternatives.md) | Survey of alternative open-source projects |

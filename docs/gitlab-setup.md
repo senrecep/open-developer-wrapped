@@ -130,17 +130,19 @@ ODW_GITLAB_BASE_URL=https://gitlab.example.com/gitlab
 - Give the root that you open in a browser, **without** `/api/v4`: API routes are derived from it
   (`https://gitlab.example.com/gitlab/api/v4/...`). The OAuth endpoints are on the same origin.
 - The URL must be `https://`, with no user name or password, no query and no fragment. Startup stops with a
-  configuration error otherwise. A URL that ends in `/api/v4` also stops startup, with an error from the GitLab
-  provider rather than from the configuration check.
+  configuration error otherwise. A URL that ends in `/api/v4` (or another API or OAuth path) also stops startup,
+  before the database is opened: the error names `ODW_GITLAB_BASE_URL` without echoing its value, and the server
+  exits with code 1.
 - The host is resolved and checked the first time the server sends a request for it after starting (a connect or a
   sync): loopback, link-local, cloud metadata, multicast and reserved addresses, the IETF protocol range
-  `192.0.0.0/24` and the IPv6 discard prefix `100::/64` are always refused; NAT64 (`64:ff9b::/96`), 6to4
-  (`2002::/16`) and IPv4-mapped addresses are judged by the IPv4 address they carry. A host on a private network
-  (RFC 1918, RFC 6598 shared address space, the benchmarking range `198.18.0.0/15`, `fc00::/7`) is refused unless you
-  set `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`.
-- A successful check is kept until the server restarts; it is not repeated per request. If the instance's DNS record
-  later moves to another address, restart the server so the new address is checked (an accepted risk, see
-  `docs/security.md`).
+  `192.0.0.0/24`, the IPv6 discard prefix `100::/64`, Teredo (`2001::/32`) and ORCHID are always refused; NAT64
+  (`64:ff9b::/96`), 6to4 (`2002::/16`) and IPv4-mapped addresses are judged by the IPv4 address they carry. A host on
+  a private network (RFC 1918, RFC 6598 shared address space, the benchmarking range `198.18.0.0/15`, `fc00::/7`, the
+  local-use NAT64 prefix `64:ff9b:1::/48`) is refused unless you set `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1`. The full
+  list is in [security.md](security.md).
+- A successful check is reused for at most 60 seconds; the next request after that resolves and checks the host
+  again. A DNS change between a check and the request that follows it is not caught (an accepted risk, see
+  [security.md](security.md)).
 - Register the OAuth application (section 2) on this instance, not on GitLab.com. Personal access tokens are created
   on this instance too.
 - The instance must run **GitLab 16.0 or later**. The version is read from `/api/v4/metadata` (with `/api/v4/version`
@@ -228,7 +230,7 @@ then run **Sync now**. Unconfirmed addresses are ignored.
 |---|---|---|
 | Connecting fails with `missing_scope` (GitLab answered `403 insufficient_scope`) | The token or application lacks `read_api` or `read_user` | Create a token with both scopes, or fix the application's scopes and sign in again |
 | Connecting fails with `forbidden_scope_present` | The token carries `api` or another scope outside the read-only list | Create a new token with only `read_api` and `read_user` |
-| Connecting fails with `connection_check_failed`, and the hint says the instance is too old (`instance_version_too_old`) | The instance runs a GitLab version older than 16.0 | Upgrade GitLab, or use another instance |
+| Connecting fails with `instance_version_too_old` (HTTP 422) | The instance runs a GitLab version older than 16.0 | Upgrade GitLab, or use another instance |
 | Connecting fails as unauthorized | Expired or revoked token, or a token from another instance | Create a new token on the instance in `ODW_GITLAB_BASE_URL` |
 | Connecting fails before reaching GitLab | The host resolves to a private address, or the URL is not `https://` | Set `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS=1` for an internal host; use the `https://` root URL |
 | The GitLab OAuth method is shown as unavailable | `ODW_GITLAB_CLIENT_ID` or `ODW_GITLAB_CLIENT_SECRET` is not set | Set both and restart |

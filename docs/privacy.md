@@ -11,6 +11,7 @@ The full classification is in the architecture report §11.2 to §11.7.
 |---|---|---|
 | Provider account id, login, avatar URL | Yes | Identifies the connection |
 | Your email addresses and commit author emails | Yes | Needed to attribute commits to you. Never included in shares |
+| Commit co-authors (email and provider account id) | Yes | Taken from `Co-authored-by` trailers (or the provider's own co-author list); see "Commit co-authors" below. Never included in shares |
 | Atlassian account email of a Bitbucket API token | Yes, as part of the credential | Encrypted with the token and used only as the Basic-auth user name. Not used for attribution, never shown or shared |
 | Repository names and descriptions | Yes (descriptions: setting, default store) | Private repository names are redacted in shares |
 | Commit SHA, dates, parents, line stats | Yes | Sums only, no per-file data. Bitbucket and GitLab line stats are **off by default** (see below) |
@@ -31,6 +32,22 @@ In 1.0 these collection settings keep their defaults: there is no screen, API or
 commit messages are never stored (P6-A33 in the architecture report). When a way to switch them is added, switching
 from `store` back to `not_collected` is meant to clear the stored text in existing rows and run the secure-delete
 steps below; that downgrade is not implemented in 1.0.
+
+### Commit co-authors
+
+When a sync walks a repository's commits, the co-authors of each commit are stored with the walked commit (the
+`co_authors_json` column of `repo_seen_sha`): for each co-author, the normalised email address and, where the
+provider reports one, the provider account id, at most 20 per commit. They come from the commit's `Co-authored-by`
+trailers, which the provider adapter parses while it reads the commit. Only the email and account id reach the
+database: the co-author's display name and the message text are not stored with them (whether the message itself is
+kept is the separate commit message setting above, `not_collected` in 1.0). GitHub reports co-authors as a list of commit authors, which the
+instance reads only up to four co-authors per commit.
+
+These values are classified **Internal**, like the other email addresses in the database (architecture report
+§11.2). They are used for one local statistic, commits you co-authored: a co-author entry counts only when it matches
+one of your confirmed aliases. They are never part of a share, and they are included in "Export my data". Deleting a
+connection's data (`delete_data`) deletes them with the walked commits of its repositories, unless another connection
+still uses the repository.
 
 ### Pull request titles and repository descriptions
 
@@ -211,7 +228,7 @@ snapshots. It never contains provider credentials (encrypted or not), password h
 tokens or any other authentication data.
 
 The export is plaintext and holds everything the database holds about your activity, including private repository
-names and, if stored, pull request titles. Treat the file like a backup.
+names, commit co-author emails and account ids, and, if stored, pull request titles. Treat the file like a backup.
 
 The action is available to the admin only and asks for your password again. A wrong password counts toward the same
 lockout as the sign-in page (five failures in 15 minutes).

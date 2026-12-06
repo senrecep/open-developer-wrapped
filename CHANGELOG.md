@@ -13,6 +13,10 @@ Phase P7: GitLab and GitHub Enterprise Server, added without changes to the core
 the web app outside capability presentation. Decisions: P7-A1 to P7-A27 in the architecture report (pending the
 owner's confirmation).
 
+Phase P8: hardening after P7. Co-authored commits, a commit walk cost cap, the large-repository filtered mode, and
+fixes for the P7 security and configuration findings. Decisions: the P8 hardening amendments in the architecture
+report (pending the owner's confirmation). Entries below that belong to P8 start with "P8:".
+
 ### Added
 
 - GitLab provider (`@odw/provider-gitlab`) for GitLab.com and self-managed GitLab 16.0 or later, Community and
@@ -29,11 +33,41 @@ owner's confirmation).
 - `ODW_GITLAB_CLIENT_ID` and `ODW_GITLAB_CLIENT_SECRET` for the GitLab OAuth method.
 - `scripts/check-p7-gate.mjs` (`lint:p7-gate`): checks that P7 changed only the allowed paths since the last commit
   before P7. Phase-scoped and not part of CI.
+- P8: co-authored commits. Provider contract 1.2.0 adds the optional `CommitDTO.coAuthors`; the GitHub, GitLab and
+  Bitbucket adapters read `Co-authored-by` trailers (GitHub through `Commit.authors`, so at most four co-authors per
+  commit). The emails and account ids are stored with walked commits (`repo_seen_sha.co_authors_json`, classified
+  Internal), never the message text. A new metric counts distinct non-merge commits not attributed to you whose
+  co-author list matches one of your confirmed aliases; it is never added to commit totals
+  ([docs/api-limitations.md](docs/api-limitations.md#co-authored-commits-all-providers),
+  [docs/privacy.md](docs/privacy.md#commit-co-authors)).
+- P8: large-repository filtered mode (report §12.4). An eligible repository with more than
+  `ODW_FILTERED_MODE_THRESHOLD` stored commits (default 20,000) dated in the last 365 days is walked with an author
+  filter, re-walked weekly for reachability, and stays filtered once switched. Its coverage is reported as partial,
+  and co-authored commits there are not visible.
+- P8: commit walk cost cap. A Bitbucket commit walk stops after 300 pages per repository per run
+  (`ODW_COMMIT_WALK_MAX_PAGES` overrides it); a capped run is marked incomplete and the next run resumes.
+- P8: the connection check reports `instance_version_too_old` (HTTP 422) for a self-managed instance older than
+  the provider supports.
+- P8: the dashboard shows the co-authored commits tile in its own row under the eight KPI tiles, marked "not
+  included in totals", lists filtered-mode repositories in a coverage notice, and names a commit walk stopped by the
+  cost cap as a coverage reason.
 
 ### Changed
 
 - `ODW_PROVIDERS` defaults to `github,bitbucket,gitlab`.
 - The Docker image includes the GitLab provider package.
+- P8: the disconnect response adds `instanceBaseUrl` and the `revoke` value `skipped_instance_changed`
+  ([docs/env-reference.md](docs/env-reference.md#disconnect-api-response)).
+- P8: a provider that rejects its configured base URL (for example `ODW_GITLAB_BASE_URL` ending in `/api/v4`) stops
+  startup with an error naming the variable, before the database is opened. A GHES URL ending in `/api/v3` is
+  accepted and reduced to the instance root.
+- P8: the provider registry is loaded before the database is opened.
+- P8: a GitLab 429 waits for `Retry-After`, else `RateLimit-Reset`, else `RateLimit-ResetTime`, else one minute.
+- P8: the share checklist counts private owners shown by name and owners shown as labels separately.
+- P8: a Bitbucket commit walk stopped by the per-run page cap resumes its saved position even when the branch got
+  new commits between runs, instead of starting over from the new tip.
+- P8: under the page cap, the pass that collects your own commits counts towards the same per-run page limit; your
+  commits it cannot reach in that run are recorded from the walked commit data and their details fetched one by one.
 
 ### Security
 
@@ -41,6 +75,17 @@ owner's confirmation).
   re-authentication: its refresh token, the client secret and a revoke request are never sent to the new instance.
 - The self-managed host check also refuses `192.0.0.0/24` and `100::/64`, treats `198.18.0.0/15` as private, and
   judges NAT64, 6to4 and IPv4-mapped addresses by the IPv4 address they carry.
+- P8: the host check moved into the provider SDK (`classifyAddress`). It also refuses Teredo (`2001::/32`), ORCHID
+  and `192.88.99.0/24`; treats the local-use NAT64 prefix `64:ff9b:1::/48` as at least private and decodes its
+  embedded IPv4 address under every RFC 6052 layout; and keeps the TEST-NETs and `2001:db8::/32` public
+  ([docs/security.md](docs/security.md)).
+- P8: a successful host check is repeated after 60 seconds instead of being kept until restart, so a host that now
+  resolves to a refused address is refused. A failed check is never cached.
+- P8: disconnecting a connection whose stored instance differs from the configured one sends no revoke request and
+  builds no auth strategy for it; the admin is told to revoke the token on the old instance by hand.
+- P8: the outbound audit log records every transport attempt, retries included, with its attempt number.
+- P8: `Co-authored-by:` trailers are parsed in linear time, and trailer lines over 1,000 characters are skipped, so a
+  pushed commit with a crafted message cannot stall the server during a commit walk.
 
 ## [1.0.0] - 2026-12-06
 
