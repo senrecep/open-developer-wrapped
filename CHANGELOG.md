@@ -14,7 +14,7 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 The first stable release, covering phases P1 to P8. Supported providers are GitHub (github.com and GitHub Enterprise
 Server 3.9 or later), Bitbucket Cloud and GitLab (GitLab.com and self-managed GitLab 16.0 or later). Decisions:
 P1 to P6, the P7 (P7-A1 to P7-A27) and P8 hardening amendments, and the 1.0 account settings amendments (ACC-A1 to
-ACC-A8) in the architecture report; several connections of one provider are P8-A31 and P8-A32.
+ACC-A8) in the architecture report; several connections of one provider are P8-A31 to P8-A33.
 
 ### Upgrade note
 
