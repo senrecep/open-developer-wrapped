@@ -26,7 +26,11 @@ export interface DashboardViewModel {
   prLifetime: Section<{ medianHours: number; p90Hours: number }>;
   reviewDonut: Section<Array<{ state: string; count: number }>>;
   providerSplit: Array<{ connectionId: ConnectionId; providerId: ProviderId; commits: number | null; prsMerged: number | null; reviewsGiven: number | null }>;
-  coverage: { ratio: number | null; blocking: boolean; failingRepos: Array<{ fullName: string; reason: string }> };
+  coverage: {
+    ratio: number | null; blocking: boolean; failingRepos: Array<{ fullName: string; reason: string }>;
+    /** P8 (additive): set only when non-empty. Repositories whose listing covers only the developer's own commits. */
+    caveatRepos?: Array<{ fullName: string; caveat: 'filtered_mode' }>;
+  };
   syncIssues: Array<{ code: string; fullName: string | null; count: number }>;
   /**
    * P4 (additive, schemaVersion stays 1): set exactly when some counted commits carry a date of unknown kind
@@ -35,4 +39,20 @@ export interface DashboardViewModel {
    * generic sentence. Consumers treat an absent field (older server) as null.
    */
   dateKindCaveat: { count: number; text: string; providerIds: ProviderId[] } | null;
+  /**
+   * P8 (additive, schemaVersion stays 1): commits authored by someone else that list the developer in a
+   * `Co-authored-by` trailer. Shown beside the KPIs, never one of them and never part of any total. `detail` names the
+   * trailer coverage when some repositories were not read ('trailers read in 3 of 4 repositories'). Consumers treat an
+   * absent field (older server) as not shown.
+   */
+  coAuthored?: CoAuthoredTile;
+}
+
+export interface CoAuthoredTile {
+  id: 'co_authored';
+  label: 'Co-authored commits';
+  note: 'not included in totals';
+  state: Extract<TileState, { kind: 'value' | 'zero' | 'unavailable' | 'not_collected' | 'identity_unresolved' }>;
+  detail: string | null;
+  aboutHref: string;
 }

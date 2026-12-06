@@ -331,12 +331,13 @@ export class FixtureBuilder {
   }
 
   /** Coverage cells for one repository and several months. */
-  cells(repoId: string, months: readonly string[], status: CoverageCell['status'] = 'synced', o: { reason?: string; pushedInMonth?: boolean } = {}): this {
+  cells(repoId: string, months: readonly string[], status: CoverageCell['status'] = 'synced', o: { reason?: string; pushedInMonth?: boolean; caveat?: CoverageCell['caveat'] } = {}): this {
     const r = this.repositories.find((x) => x.id === repoId);
     if (r === undefined) throw new Error(`unknown repo ${repoId}`);
     for (const month of months) {
       const cell: CoverageCell = { repositoryId: r.id, connectionId: r.connectionId, fullName: r.fullName, month, status, pushedInMonth: o.pushedInMonth ?? false };
       if (o.reason !== undefined) cell.reason = o.reason;
+      if (o.caveat !== undefined) cell.caveat = o.caveat;
       this.coverage.push(cell);
     }
     return this;

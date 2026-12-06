@@ -1,7 +1,8 @@
 // Dashboard view model: one test per tile state and section state, plus header, heatmap and streak-detail goldens.
 import { describe, expect, it } from 'vitest';
-import { FixtureBuilder, PROV_ALPHA, PROV_BETA, makeParams, yearParams } from '@odw/analytics/test-support';
-import { GENERIC_DATE_KIND_CAVEAT, KPI_ORDER, buildDashboard, formatNumber, linesCoverageDetail, notCollectedCta, periodLabel, staleDetail, type DashboardViewModel, type KpiId, type TileModel } from './index.js';
+import { DEV_EMAIL, FixtureBuilder, PROV_ALPHA, PROV_BETA, instant, makeParams, sha, yearParams } from '@odw/analytics/test-support';
+import type { AnalyticsInput, CoAuthorRow } from '@odw/analytics';
+import { CO_AUTHORED_LABEL, CO_AUTHORED_NOTE, GENERIC_DATE_KIND_CAVEAT, KPI_ORDER, buildDashboard, coAuthoredCoverageDetail, formatNumber, linesCoverageDetail, notCollectedCta, periodLabel, staleDetail, type DashboardViewModel, type KpiId, type TileModel } from './index.js';
 import { asConnectionId, type CapabilitySemantics } from '@odw/domain';
 
 const CTX = { syncIssues: [], availableYears: [2025, 2026] };
@@ -490,5 +491,80 @@ describe('opt-in line stats', () => {
     expect(linesCoverageDetail({ status: 'available', value: { value: 10, coverage: { available: 1200, total: 4500 } } })).toBe('line stats for 1,200 of 4,500 commits');
     expect(linesCoverageDetail({ status: 'available', value: { value: 0, coverage: { available: 0, total: 0 } } })).toBeNull();
     expect(linesCoverageDetail({ status: 'not_collected', reason: 'expensive_opt_in' })).toBeNull();
+  });
+});
+
+describe('co-authored tile (P8, beside the KPIs, never in a total)', () => {
+  const row = (repositoryId: string, n: number, at: string, coAuthors: CoAuthorRow['coAuthors']): CoAuthorRow => ({
+    repositoryId,
+    connectionId: asConnectionId('c1'),
+    sha: sha(n),
+    at: instant(at),
+    coAuthors,
+  });
+  const withRows = (f: FixtureBuilder, rows: CoAuthorRow[] | undefined): AnalyticsInput => ({ ...f.build(), ...(rows === undefined ? {} : { coAuthorRows: rows }) });
+
+  it('is labelled, noted and kept out of the eight KPIs; totals are unchanged by the co-author rows', () => {
+    const rows = [row('r1', 101, '2026-03-05T10:00:00Z', [{ email: DEV_EMAIL, externalUserId: null }]), row('r1', 102, '2026-03-06T10:00:00Z', [{ email: 'pair@example.com', externalUserId: null }])];
+    const vm = buildDashboard(withRows(basic(), rows), yearParams(2026, NOW), CTX);
+    expect(vm.coAuthored).toEqual({
+      id: 'co_authored',
+      label: 'Co-authored commits',
+      note: 'not included in totals',
+      state: { kind: 'value', value: 1, display: '1' },
+      detail: null,
+      aboutHref: '/about-data#co-authored',
+    });
+    expect(CO_AUTHORED_LABEL).toBe('Co-authored commits');
+    expect(CO_AUTHORED_NOTE).toBe('not included in totals');
+    expect(vm.kpis).toHaveLength(8);
+    const without = buildDashboard(withRows(basic(), undefined), yearParams(2026, NOW), CTX);
+    expect(vm.kpis).toEqual(without.kpis);
+    expect(tile(vm, 'commits').state).toEqual({ kind: 'value', value: 3, display: '3' });
+  });
+
+  it('is not_collected with the sync call to action when no co-author rows were read', () => {
+    const vm = buildDashboard(withRows(basic(), undefined), yearParams(2026, NOW), CTX);
+    expect(vm.coAuthored?.state).toEqual({ kind: 'not_collected', reason: 'not_synced_yet', cta: notCollectedCta('not_synced_yet') });
+    expect(vm.coAuthored?.detail).toBeNull();
+  });
+
+  it('zero when trailers were read and none names the developer; a plain count (not a lower bound) despite coverage gaps', () => {
+    const zero = buildDashboard(withRows(basic(), [row('r1', 101, '2026-03-05T10:00:00Z', [])]), yearParams(2026, NOW), CTX);
+    expect(zero.coAuthored?.state).toEqual({ kind: 'zero' });
+    const f = basic().repo('r2', 'c1');
+    f.commit('r2', '2026-05-01T09:00:00Z');
+    f.cells('r2', ['2026-05'], 'failed', { reason: 'rate_limited' });
+    const rows = [row('r1', 101, '2026-03-05T10:00:00Z', [{ email: DEV_EMAIL, externalUserId: null }]), row('r2', 102, '2026-05-02T10:00:00Z', null)];
+    const vm = buildDashboard(withRows(f, rows), yearParams(2026, NOW), CTX);
+    expect(tile(vm, 'commits').state.kind).toBe('partial');
+    expect(vm.coAuthored?.state).toEqual({ kind: 'value', value: 1, display: '1' });
+    expect(vm.coAuthored?.detail).toBe('trailers read in 1 of 2 repositories');
+  });
+
+  it('coAuthoredCoverageDetail formats counts and ignores full or missing coverage', () => {
+    expect(coAuthoredCoverageDetail({ status: 'available', value: { value: 3, coverage: { available: 1200, total: 1500 } } })).toBe('trailers read in 1,200 of 1,500 repositories');
+    expect(coAuthoredCoverageDetail({ status: 'available', value: { value: 3, coverage: { available: 0, total: 1 } } })).toBe('trailers read in 0 of 1 repository');
+    expect(coAuthoredCoverageDetail({ status: 'available', value: { value: 3, coverage: { available: 2, total: 2 } } })).toBeNull();
+    expect(coAuthoredCoverageDetail({ status: 'not_collected' })).toBeNull();
+  });
+});
+
+describe('coverage caveats and partial cells (P8)', () => {
+  it('lists filtered-mode repositories only when there are any; a partial cell is a failing repo with heuristic_stop', () => {
+    const plain = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
+    expect(plain.coverage).toEqual({ ratio: 1, blocking: false, failingRepos: [] });
+    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('r1', 'c1', { fullName: 'octo-org/alpha' }).repo('r2', 'c1', { fullName: 'octo-org/beta' });
+    f.commit('r1', '2026-04-01T09:00:00Z');
+    f.commit('r2', '2026-04-02T09:00:00Z');
+    f.cells('r1', ['2026-04'], 'synced', { caveat: 'filtered_mode' }).cells('r2', ['2026-04'], 'partial', { reason: 'heuristic_stop' });
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    expect(vm.coverage).toEqual({
+      ratio: 0.5,
+      blocking: false,
+      failingRepos: [{ fullName: 'octo-org/beta', reason: 'heuristic_stop' }],
+      caveatRepos: [{ fullName: 'octo-org/alpha', caveat: 'filtered_mode' }],
+    });
+    expect(tile(vm, 'commits').state).toEqual({ kind: 'partial', lowerBound: 2, display: '≥ 2', missingRepos: [{ fullName: 'octo-org/beta', reason: 'heuristic_stop' }] });
   });
 });

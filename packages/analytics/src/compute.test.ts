@@ -1,7 +1,7 @@
 // Behaviour tests for computeAnalytics: exclusions, scope, orphans, fork credit, gates, YoY, PR edge cases, config hash.
 import { describe, expect, it } from 'vitest';
-import { asDeveloperId } from '@odw/domain';
-import { buildCanonical, computeAnalytics, configHash } from './index.js';
+import { asConnectionId, asDeveloperId } from '@odw/domain';
+import { buildCanonical, computeAnalytics, configHash, type AnalyticsInput, type AnalyticsParams, type CoAuthorRow } from './index.js';
 import { DEV_EMAIL, DEVELOPER_ID, FixtureBuilder, OTHER_EMAIL, PROV_ALPHA, PROV_BETA, instant, makeParams, sha, value, yearParams } from './test-support/index.js';
 
 const NOW = '2026-12-05T12:00:00Z';
@@ -324,34 +324,174 @@ describe('message and verification availability (§10: never claim the provider 
   });
 });
 
-describe('co-authored commits (§10.2: not_collected unless the trailers of others’ commits were parsed)', () => {
-  // The sync parses message trailers only for commits authored by a non-rejected alias (§12.4 step 4); others' commits
-  // are minimal graph rows. A count over the observed commits would be a 0 nobody measured.
-  it('is not_collected when only the developer’s own commits were observed', () => {
+describe('co-authored commits (§10.2: read from the seen-graph co-author rows, never part of a total)', () => {
+  const STRANGER = 'pair@example.com';
+  const coAuthor = (email: string | null, externalUserId: string | null = null) => ({ email, externalUserId });
+  function row(repositoryId: string, connectionId: string, n: number, at: string, coAuthors: CoAuthorRow['coAuthors'], extra: Partial<CoAuthorRow> = {}): CoAuthorRow {
+    return { repositoryId, connectionId: asConnectionId(connectionId), sha: sha(n), at: instant(at), coAuthors, ...extra };
+  }
+  /** r1 on c1 (alpha) with two of the developer's own commits; the co-author rows are others' commits (SHA 100+). */
+  function base() {
     const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('r1', 'c1');
     f.commit('r1', '2026-03-02T10:00:00Z', { coAuthorEmails: [] });
-    f.commit('r1', '2026-03-03T10:00:00Z', { coAuthorEmails: ['pair@example.com'] });
+    f.commit('r1', '2026-03-03T10:00:00Z', { coAuthorEmails: [] });
     f.cells('r1', ['2026-03'], 'synced');
-    const r = computeAnalytics(f.build(), yearParams(2026, NOW));
+    return f;
+  }
+  function run(f: FixtureBuilder, rows: CoAuthorRow[] | undefined, filtered?: string[], params = yearParams(2026, NOW)) {
+    const input: AnalyticsInput = { ...f.build(), ...(rows === undefined ? {} : { coAuthorRows: rows }), ...(filtered === undefined ? {} : { filteredRepositoryIds: filtered }) };
+    return computeAnalytics(input, params);
+  }
+
+  it('is not_collected without co-author rows, even when observed commits carry trailers', () => {
+    const f = base();
+    f.commit('r1', '2026-03-04T10:00:00Z', { email: OTHER_EMAIL, coAuthorEmails: [DEV_EMAIL] });
+    const r = run(f, undefined);
     expect(commits(r)).toBe(2);
     expect(r.coAuthored).toEqual({ status: 'not_collected' });
   });
 
-  it('stays not_collected when some unattributed commits (a suggested alias, a stranger) carry parsed trailers', () => {
-    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('r1', 'c1');
+  it('counts a commit whose co-author matches a confirmed email alias (normalised), never in totals', () => {
+    const f = base();
     f.aliases.push({ developerId: DEVELOPER_ID, alias: { kind: 'email', email: 'maybe@example.com' }, status: 'suggested', source: 'provider_email_api' });
-    f.commit('r1', '2026-03-02T10:00:00Z', { coAuthorEmails: [] });
-    f.commit('r1', '2026-03-03T10:00:00Z', { email: 'maybe@example.com', coAuthorEmails: [] });
-    f.commit('r1', '2026-03-04T10:00:00Z', { email: OTHER_EMAIL, coAuthorEmails: [DEV_EMAIL] });
-    f.cells('r1', ['2026-03'], 'synced');
-    const r = computeAnalytics(f.build(), yearParams(2026, NOW));
-    expect(commits(r)).toBe(1);
-    expect(r.coAuthored).toEqual({ status: 'not_collected' });
+    const rows = [
+      row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor('  OctoCat@Example.COM ')]),
+      row('r1', 'c1', 102, '2026-03-06T10:00:00Z', [coAuthor(STRANGER)]),
+      row('r1', 'c1', 103, '2026-03-07T10:00:00Z', []),
+      // A suggested (not confirmed) alias does not match.
+      row('r1', 'c1', 104, '2026-03-08T10:00:00Z', [coAuthor('maybe@example.com')]),
+    ];
+    const r = run(f, rows);
+    expect(r.coAuthored).toEqual({ status: 'available', value: { value: 1, coverage: { available: 1, total: 1 } } });
+    // Totals and every other count are unchanged by the co-author rows.
+    const without = run(f, undefined);
+    expect(commits(r)).toBe(2);
+    expect({ ...r, coAuthored: null, configHash: null }).toEqual({ ...without, coAuthored: null, configHash: null });
+  });
+
+  it('matches a provider_account alias by external user id only under the row connection’s provider and instance', () => {
+    const f = base().account(PROV_ALPHA, 'octocat-id').connection('c2', PROV_BETA).repo('r2', 'c2').connection('c3', PROV_ALPHA).repo('r3', 'c3');
+    const r3 = f.repositories.find((x) => x.id === 'r3');
+    if (r3 === undefined) throw new Error('expected r3');
+    r3.source = { ...r3.source, instanceBaseUrl: 'https://self-managed.example.com' };
+    f.cells('r2', ['2026-03'], 'synced').cells('r3', ['2026-03'], 'synced');
+    const rows = [
+      row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(null, 'octocat-id')]),
+      // Same id on another provider, and on the same provider at another instance: different people.
+      row('r2', 'c2', 102, '2026-03-05T10:00:00Z', [coAuthor(null, 'octocat-id')]),
+      row('r3', 'c3', 103, '2026-03-05T10:00:00Z', [coAuthor(null, 'octocat-id')]),
+      row('r1', 'c1', 104, '2026-03-06T10:00:00Z', [coAuthor(STRANGER, 'someone-else')]),
+    ];
+    expect(value(run(f, rows).coAuthored)).toEqual({ value: 1, coverage: { available: 3, total: 3 } });
+  });
+
+  it('excludes the developer’s own commits: observed, manually attributed, or authored by an alias', () => {
+    const f = base();
+    const own = f.commit('r1', '2026-03-04T10:00:00Z', { coAuthorEmails: [DEV_EMAIL] });
+    f.manualAttributions.push({ developerId: DEVELOPER_ID, sha: sha(102), attributionPath: 'manual' });
+    const rows = [
+      row('r1', 'c1', 0, '2026-03-04T10:00:00Z', [coAuthor(DEV_EMAIL)], { sha: own }),
+      row('r1', 'c1', 102, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('r1', 'c1', 103, '2026-03-06T10:00:00Z', [coAuthor(DEV_EMAIL)], { authorEmailNorm: DEV_EMAIL }),
+      row('r1', 'c1', 104, '2026-03-07T10:00:00Z', [coAuthor(DEV_EMAIL)], { authorEmailNorm: OTHER_EMAIL }),
+    ];
+    const r = run(f, rows);
+    expect(value(r.coAuthored).value).toBe(1);
+    expect(commits(r)).toBe(3);
+  });
+
+  it('own commits are not candidates: their unparsed trailers do not lower coverage; parsed own rows alone give 0', () => {
+    const f = base();
+    const own = f.commit('r1', '2026-03-04T10:00:00Z', { coAuthorEmails: [] });
+    f.repo('r2', 'c1').cells('r2', ['2026-03'], 'synced');
+    const rows = [
+      row('r1', 'c1', 0, '2026-03-04T10:00:00Z', null, { sha: own }),
+      row('r2', 'c1', 105, '2026-03-05T10:00:00Z', null, { authorEmailNorm: DEV_EMAIL }),
+      row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+    ];
+    expect(value(run(f, rows).coAuthored)).toEqual({ value: 1, coverage: { available: 1, total: 1 } });
+    // Only own rows: unparsed → not_collected; parsed → available 0 over no candidate repository.
+    expect(run(f, [rows[0] as CoAuthorRow]).coAuthored).toEqual({ status: 'not_collected' });
+    expect(run(f, [{ ...(rows[0] as CoAuthorRow), coAuthors: [] }]).coAuthored).toEqual({ status: 'available', value: { value: 0, coverage: { available: 0, total: 0 } } });
+  });
+
+  it('counts a SHA once across repositories and forks', () => {
+    const f = base().repo('fork', 'c1', { isFork: true }).repo('r2', 'c1');
+    f.cells('fork', ['2026-03'], 'synced').cells('r2', ['2026-03'], 'synced');
+    const rows = [
+      row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('fork', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('r2', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('r2', 'c1', 102, '2026-03-06T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+    ];
+    expect(value(run(f, rows).coAuthored)).toEqual({ value: 2, coverage: { available: 3, total: 3 } });
+  });
+
+  it('excludes merge commits', () => {
+    const rows = [
+      row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)], { isMerge: true }),
+      row('r1', 'c1', 102, '2026-03-06T10:00:00Z', [coAuthor(DEV_EMAIL)], { isMerge: false }),
+    ];
+    expect(value(run(base(), rows).coAuthored).value).toBe(1);
+  });
+
+  it('partial parsing is available with coverage.available < coverage.total', () => {
+    const f = base().repo('r2', 'c1');
+    f.cells('r2', ['2026-03'], 'synced');
+    const rows = [
+      row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('r2', 'c1', 102, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('r2', 'c1', 103, '2026-03-06T10:00:00Z', null),
+    ];
+    const r = value(run(f, rows).coAuthored);
+    expect(r).toEqual({ value: 2, coverage: { available: 1, total: 2 } });
+    expect(r.coverage.available).toBeLessThan(r.coverage.total);
+  });
+
+  it('a filtered repository lowers coverage (its others’ commits are never listed)', () => {
+    const f = base().repo('r2', 'c1');
+    const rows = [row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)])];
+    expect(value(run(f, rows).coAuthored).coverage).toEqual({ available: 1, total: 1 });
+    expect(value(run(f, rows, ['r2']).coAuthored)).toEqual({ value: 1, coverage: { available: 1, total: 2 } });
+    // A filtered repository with rows still counts as not covered.
+    const both = [...rows, row('r2', 'c1', 102, '2026-03-06T10:00:00Z', [coAuthor(DEV_EMAIL)])];
+    expect(value(run(f, both, ['r2']).coAuthored)).toEqual({ value: 2, coverage: { available: 1, total: 2 } });
+  });
+
+  it('is not_collected when every in-period row is unparsed (NULL)', () => {
+    const rows = [row('r1', 'c1', 101, '2026-03-05T10:00:00Z', null), row('r1', 'c1', 102, '2026-03-06T10:00:00Z', null)];
+    expect(run(base(), rows).coAuthored).toEqual({ status: 'not_collected' });
+    // A parsed row outside the period does not make the period measured.
+    expect(run(base(), [...rows, row('r1', 'c1', 103, '2025-03-06T10:00:00Z', [coAuthor(DEV_EMAIL)])]).coAuthored).toEqual({ status: 'not_collected' });
+  });
+
+  it('applies the period, the date basis, as-of, filters and sha_set exclusions', () => {
+    const f = base().repo('r2', 'c1').repo('rx', 'c1');
+    f.excluded = ['rx'];
+    const rows = [
+      // Committer date in the period, author date before it: counted under committer basis only.
+      row('r1', 'c1', 101, '2026-01-01T10:00:00Z', [coAuthor(DEV_EMAIL)], { authorAt: instant('2025-12-30T10:00:00Z'), committerAt: instant('2026-01-01T10:00:00Z') }),
+      // Also in an excluded repository: leaves every aggregate under sha_set.
+      row('r2', 'c1', 102, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('rx', 'c1', 102, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+      row('r2', 'c1', 103, '2026-11-20T10:00:00Z', [coAuthor(DEV_EMAIL)]),
+    ];
+    const committer = (o: Partial<AnalyticsParams> = {}): AnalyticsParams => ({ ...yearParams(2026, NOW, { dateBasis: 'committer' }), ...o });
+    const count = (params: AnalyticsParams, rs = rows) => value(run(f, rs, undefined, params).coAuthored).value;
+    expect(count(committer())).toBe(2);
+    expect(count(yearParams(2026, NOW, { dateBasis: 'author' }))).toBe(1);
+    expect(count(committer({ exclusionMode: 'this_copy_only' }))).toBe(3);
+    expect(count(committer({ asOf: instant('2026-06-01T00:00:00Z') }))).toBe(1);
+    expect(count(committer({ repositoryIds: ['r1'] }))).toBe(1);
+    expect(count(committer({ scope: 'default_branch' }))).toBe(2);
+    const offBranch = rows.map((x) => (x.sha === sha(103) ? { ...x, onDefaultBranch: false } : x));
+    expect(count(committer({ scope: 'default_branch' }), offBranch)).toBe(1);
   });
 
   it('keeps the capability gate’s own reason', () => {
     const f = new FixtureBuilder().connection('c1', PROV_ALPHA, { lastSync: null }).repo('r1', 'c1');
     f.commit('r1', '2026-03-02T10:00:00Z');
-    expect(computeAnalytics(f.build(), yearParams(2026, NOW)).coAuthored).toEqual({ status: 'not_collected', reason: 'not_synced_yet' });
+    const rows = [row('r1', 'c1', 101, '2026-03-05T10:00:00Z', [coAuthor(DEV_EMAIL)])];
+    expect(run(f, rows).coAuthored).toEqual({ status: 'not_collected', reason: 'not_synced_yet' });
   });
 });

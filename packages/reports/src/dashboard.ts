@@ -11,7 +11,7 @@ import {
   type ConnectionInfo,
   type StreakResult,
 } from '@odw/analytics';
-import type { ChartPoint, DashboardViewModel, HeatmapModel, KpiId, Section, TileModel, TileState } from './types.js';
+import type { ChartPoint, CoAuthoredTile, DashboardViewModel, HeatmapModel, KpiId, Section, TileModel, TileState } from './types.js';
 
 export const KPI_ORDER: readonly KpiId[] = ['commits', 'active_days', 'current_streak', 'longest_streak', 'active_repos', 'prs_merged', 'reviews_given', 'lines_changed'];
 
@@ -186,6 +186,36 @@ function kpis(ctx: Ctx, r: AnalyticsResult): TileModel[] {
     lines_changed: linesCoverageDetail(r.lines.added),
   };
   return KPI_ORDER.map((id) => ({ id, label: KPI_LABELS[id], state: tileState(ctx, id, values[id], r), detail: details[id], aboutHref: aboutHref(id) }));
+}
+
+export const CO_AUTHORED_LABEL = 'Co-authored commits';
+export const CO_AUTHORED_NOTE = 'not included in totals';
+
+/** 'trailers read in 3 of 4 repositories' when some in-scope repositories' trailers were not read, else null. */
+export function coAuthoredCoverageDetail(a: Availability<Measured<number>>): string | null {
+  if (a.status !== 'available') return null;
+  const { available: n, total } = a.value.coverage;
+  if (total === 0 || n >= total) return null;
+  return `trailers read in ${formatNumber(n)} of ${formatNumber(total)} ${total === 1 ? 'repository' : 'repositories'}`;
+}
+
+/**
+ * The co-authored tile (§10.2, P8). Its value is a plain count, never a lower bound tied to sync coverage (it is not a
+ * total); trailer coverage goes to `detail`.
+ */
+function coAuthoredTile(ctx: Ctx, r: AnalyticsResult): CoAuthoredTile {
+  const a = r.coAuthored;
+  let state: CoAuthoredTile['state'];
+  if (a.status === 'available') state = a.value.value === 0 ? { kind: 'zero' } : { kind: 'value', value: a.value.value, display: formatNumber(a.value.value) };
+  else if (a.status === 'not_collected') {
+    const reason = a.reason ?? 'not_synced_yet';
+    state = { kind: 'not_collected', reason, cta: notCollectedCta(reason) };
+  } else if (a.reason === 'identity_unresolved') state = { kind: 'identity_unresolved', cta: { ...IDENTITY_CTA } };
+  else {
+    const { providerIds, caveat } = unsupportedBy(ctx, 'commits');
+    state = { kind: 'unavailable', reason: a.reason, providerIds, caveat, aboutHref: aboutHref('co_authored') };
+  }
+  return { id: 'co_authored', label: CO_AUTHORED_LABEL, note: CO_AUTHORED_NOTE, state, detail: coAuthoredCoverageDetail(a), aboutHref: aboutHref('co_authored') };
 }
 
 function failureSection<T>(ctx: Ctx, cap: CapabilityKey, f: Failure): Section<T> {
@@ -430,8 +460,10 @@ export function buildDashboard(
       ratio: r.coverage.ratio.status === 'available' ? r.coverage.ratio.value : null,
       blocking: r.coverage.blocking,
       failingRepos: r.coverage.failingRepos.map((f) => ({ fullName: f.fullName, reason: f.reason })),
+      ...(r.coverage.caveatRepos.length > 0 ? { caveatRepos: r.coverage.caveatRepos.map((x) => ({ fullName: x.fullName, caveat: x.caveat })) } : {}),
     },
     syncIssues: ctx.syncIssues.map((s) => ({ code: s.code, fullName: s.fullName, count: s.count })),
     dateKindCaveat: dateCaveat,
+    coAuthored: coAuthoredTile(c, r),
   };
 }

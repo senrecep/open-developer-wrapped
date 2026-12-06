@@ -30,7 +30,10 @@ import type {
 export type RepoScope = 'all_branches' | 'default_branch';
 export interface RepoShaState { repositoryId: string; sha: Sha; reachable: boolean; onDefaultBranch: boolean }
 export interface ConnectionInfo { connectionId: ConnectionId; providerId: ProviderId; providerPriority: number; lastSuccessfulSyncAt: InstantUtc | null; status: 'active' | 'disabled' | 'needs_auth' }
-export interface CoverageCell { repositoryId: string; connectionId: ConnectionId; fullName: string; month: string /* YYYY-MM, developer tz */; status: 'synced' | 'failed' | 'not_synced'; reason?: string; pushedInMonth: boolean }
+/** Additive (P8): status 'partial' = the walk stopped early (reason 'heuristic_stop'); never counted as synced. */
+export interface CoverageCell { repositoryId: string; connectionId: ConnectionId; fullName: string; month: string /* YYYY-MM, developer tz */; status: 'synced' | 'failed' | 'not_synced' | 'partial'; reason?: string; pushedInMonth: boolean;
+  /** Additive (P8): the cell is complete only for the developer's own commits (the listing is author-filtered). */
+  caveat?: 'filtered_mode' }
 export interface AnalyticsInput {
   developer: DeveloperIdentity; aliases: IdentityAliasLink[];
   observations: CommitObservation[];          // all stored, all time
@@ -41,6 +44,34 @@ export interface AnalyticsInput {
   repositories: Repository[]; groups: RepositoryGroup[]; connections: ConnectionInfo[];
   capabilities: Record<ConnectionId, ResolvedCapabilities>; coverage: CoverageCell[];
   excludedRepositoryIds: string[];
+  /**
+   * Co-author rows (additive, P8): reachable non-merge seen-graph rows with their parsed `Co-authored-by` trailers; the
+   * analytics apply selection, exclusion and branch scope, and skip the developer's own commits (never candidates).
+   * `coAuthors` null = trailers not parsed; [] = parsed, none. Unset: the co-authored metric is not_collected. See
+   * CoAuthorRow.
+   */
+  coAuthorRows?: CoAuthorRow[];
+  /** Repositories whose commit listing is filtered to the developer's own commits (others' commits never listed). */
+  filteredRepositoryIds?: string[];
+}
+/**
+ * One seen-graph row (repository, SHA) for the co-authored metric. `at` is the provider date; the period date follows
+ * the same rule as commit totals: the date of `params.dateBasis` when known (`authorAt` / `committerAt`), else `at`.
+ * The optional fields are additive: unset `onDefaultBranch` counts as on the default branch, unset `isMerge` as a
+ * non-merge, and unset author fields as an author that matches no alias.
+ */
+export interface CoAuthorRow {
+  repositoryId: string;
+  connectionId: ConnectionId;
+  sha: Sha;
+  at: InstantUtc;
+  coAuthors: Array<{ email: string | null; externalUserId: string | null }> | null;
+  authorAt?: InstantUtc | null;
+  committerAt?: InstantUtc | null;
+  onDefaultBranch?: boolean;
+  isMerge?: boolean;
+  authorEmailNorm?: string | null;
+  authorUserId?: string | null;
 }
 export interface AnalyticsParams {
   period: { kind: 'year' | 'month' | 'custom'; start: CivilDate; endExclusive: CivilDate };
@@ -191,6 +222,8 @@ export interface CoverageMetrics {
   expected: number;
   blocking: boolean;
   failingRepos: Array<{ repositoryId: string; fullName: string; reason: string }>;
+  /** Selected repositories whose in-period cells carry a caveat (P8: 'filtered_mode'), sorted by full name. */
+  caveatRepos: Array<{ repositoryId: string; fullName: string; caveat: 'filtered_mode' }>;
 }
 
 export type YoyMetricId = 'commits' | 'active_days' | 'prs_merged' | 'reviews_given';
@@ -232,7 +265,8 @@ export interface AnalyticsResult {
   contributions: Availability<ContributionMetrics>;
   verifiedShare: Availability<Measured<number>>;
   message: { medianLength: Availability<Measured<number>>; conventionalTypes: Availability<Array<{ type: string; count: number }>> };
-  coAuthored: Availability<number>;
+  /** Commits authored by someone else that list a confirmed alias as co-author. Never part of any total. */
+  coAuthored: Availability<Measured<number>>;
   coverage: CoverageMetrics;
   identity: { unresolvedConnectionIds: ConnectionId[] };
   perConnection: PerConnectionMetrics[];

@@ -18,7 +18,7 @@ import {
   shareTextInventory,
 } from './text.js';
 import { DEFAULT_SHARE_OPTIONS, SHARE_KPI_ORDER, type ShareOptions, type ShareViewModel } from './types.js';
-import { markerPersona } from './test-persona.js';
+import { MARKER_ORG, markerPersona } from './test-persona.js';
 
 function vmOf(options: Partial<ShareOptions> = {}, publicOnly = false): ShareViewModel {
   const p = markerPersona({ publicOnly });
@@ -110,7 +110,7 @@ describe('checklist', () => {
   it('every option flips its line', () => {
     expect(shareChecklist(vmOf({ revealPrivateOrdinals: [1], revealPrivateOrgs: true, hidePublicNames: true, roundCounts: true, activity: 'hide', initials: true, hideProviders: true }))).toEqual([
       'Private repository names: 1 of 2 shown',
-      'Private repository owners: shown',
+      'Private repository owners: shown in the shown names and as organisation labels',
       'Public repository names: hidden',
       'Counts: rounded',
       'Activity pattern: hidden',
@@ -132,6 +132,61 @@ describe('checklist', () => {
     const lines = shareChecklist({ ...vm, activity: null, providers: null, redaction: { ...vm.redaction, activityHidden: true, activityHiddenReason: 'unavailable' } });
     expect(lines).toContain('Activity pattern: not available');
     expect(lines).toContain('Provider split: not shown (one provider)');
+  });
+});
+
+const OWNER_LINES = [
+  'Private repository owners: hidden',
+  'Private repository owners: shown in the shown names',
+  'Private repository owners: shown as organisation labels',
+  'Private repository owners: shown in the shown names and as organisation labels',
+];
+
+describe('private owner line matrix (revealPrivateOrgs × revealed subset × on-card/off-card)', () => {
+  // Marker persona: private ordinals 1 and 2 are on the card (top three), ordinals 3 (internal) and 4 are off it.
+  const ORDINALS = [1, 2, 3, 4];
+  const subsets = Array.from({ length: 1 << ORDINALS.length }, (_, mask) => ORDINALS.filter((_, i) => (mask & (1 << i)) !== 0));
+  const cases: [boolean, number[]][] = [false, true].flatMap((orgs) => subsets.map((s): [boolean, number[]] => [orgs, s]));
+
+  it.each(cases)('revealOrgs=%s reveal=%j', (revealPrivateOrgs, revealPrivateOrdinals) => {
+    const vm = vmOf({ revealPrivateOrgs, revealPrivateOrdinals });
+    const onCardRevealed = revealPrivateOrdinals.filter((o) => o <= 2).length;
+    const inNames = revealPrivateOrgs ? onCardRevealed : 0;
+    const labels = revealPrivateOrgs ? 2 - onCardRevealed : 0;
+    expect(vm.redaction).toMatchObject({ privateRepoCount: 2, privateNamesRevealed: onCardRevealed, privateOwnersInNames: inNames, privateOwnerLabels: labels });
+
+    // The counts agree with the card nodes.
+    const nodes = vm.topRepos.map((t) => t.name);
+    expect(nodes.filter((n) => n.kind === 'private_revealed' && n.name.startsWith(`${MARKER_ORG}/`)).length).toBe(inNames);
+    expect(nodes.filter((n) => n.kind === 'private' && n.org !== null).length).toBe(labels);
+
+    // Exactly one of the four owner lines, and the one the counts call for.
+    const lines = shareChecklist(vm).filter((l) => l.startsWith('Private repository owners:'));
+    expect(lines).toHaveLength(1);
+    const line = lines[0] as string;
+    expect(OWNER_LINES).toContain(line);
+    expect(line).toBe(OWNER_LINES[(inNames > 0 ? 1 : 0) + (labels > 0 ? 2 : 0)]);
+
+    // The inventory carries the line, and prints an owner exactly when the line says one is shown.
+    const inv = shareTextInventory(vm);
+    expect(inv.has(line)).toBe(true);
+    for (const other of OWNER_LINES) if (other !== line) expect(inv.has(other)).toBe(false);
+    const ownerTexts = [...inv].filter((t) => t.includes(MARKER_ORG));
+    expect(ownerTexts.length > 0).toBe(line !== OWNER_LINES[0]);
+    expect(ownerTexts.filter((t) => t.startsWith(`${MARKER_ORG}/`)).length).toBe(inNames);
+    expect(ownerTexts.filter((t) => t.startsWith('Private repo #')).length).toBe(labels);
+
+    // Revealing an off-card repository changes nothing on the card.
+    const onCardOnly = vmOf({ revealPrivateOrgs, revealPrivateOrdinals: revealPrivateOrdinals.filter((o) => o <= 2) });
+    expect(vm.topRepos).toEqual(onCardOnly.topRepos);
+    expect(vm.redaction).toEqual(onCardOnly.redaction);
+  });
+
+  it('a share without private repositories has no owner line', () => {
+    for (const revealPrivateOrgs of [false, true]) {
+      const lines = shareChecklist(vmOf({ revealPrivateOrgs }, true));
+      expect(lines.some((l) => l.startsWith('Private repository owners:'))).toBe(false);
+    }
   });
 });
 

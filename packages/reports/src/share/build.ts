@@ -235,9 +235,10 @@ export function buildShareViewModel(input: AnalyticsInput, params: AnalyticsPara
     return { kind: 'private', ordinal: x.ordinal, org: org === null ? null : revealName(org) };
   };
   const onCard = ranked.filter((x) => x.l.commits > 0 && s.totalCommits > 0).slice(0, SHARE_MAX_TOP_REPOS);
-  // An owner is on the card when a private entry carries it: as its org label, or inside a revealed full name.
-  const privateOrgsRevealed =
-    options.revealPrivateOrgs && onCard.some((x) => !x.isPublic && ownerOf(x.fullName) !== null);
+  // An owner is on the card when a private entry carries it: inside a revealed full name, or as a hidden entry's org label.
+  const cardOwners = onCard.filter((x) => !x.isPublic && options.revealPrivateOrgs && ownerOf(x.fullName) !== null);
+  const privateOwnersInNames = cardOwners.filter((x) => reveal.has(x.ordinal)).length;
+  const privateOwnerLabels = cardOwners.length - privateOwnersInNames;
   const topRepos: ShareViewModel['topRepos'] = onCard
     .map((x, i) => ({
       position: i + 1,
@@ -277,7 +278,8 @@ export function buildShareViewModel(input: AnalyticsInput, params: AnalyticsPara
     redaction: {
       privateRepoCount: cardPrivate.length,
       privateNamesRevealed: cardPrivate.filter((t) => t.name.kind === 'private_revealed').length,
-      privateOrgsRevealed,
+      privateOwnersInNames,
+      privateOwnerLabels,
       publicNamesHidden: options.hidePublicNames,
       countsRounded: options.roundCounts,
       activityHidden: act === null,

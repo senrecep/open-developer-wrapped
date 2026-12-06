@@ -18,6 +18,7 @@ import {
 } from '@odw/domain';
 import { elapsedWeeks, inRange, monthOf, monthsIn, weekdayOccurrences, weekdayOf } from './calendar.js';
 import { configHash } from './config-hash.js';
+import { coAuthoredCommits } from './co-authored.js';
 import { computeCoverage } from './coverage.js';
 import { buildFacts, type CommitFact, type Facts } from './facts.js';
 import { buildGate, gated, isIdentityUnresolved, type Gate } from './gates.js';
@@ -485,18 +486,6 @@ function yoy(input: AnalyticsInput, facts: Facts, gate: Gate, w: Window, params:
 }
 
 /**
- * Co-authored commits (§10.2): commits authored by someone else in which the developer appears only as a
- * `Co-authored-by` trailer. Defined as `not_collected` unless those commits' message trailers were parsed. The sync
- * writes observations, and so parses trailers, only for commits whose author matches a non-rejected alias of the
- * developer (§12.4 step 4); commits authored by anyone else are stored as minimal graph rows without a message. The
- * trailers this metric needs are therefore never parsed, and a count over the observed commits would report 0 for a
- * population nobody looked at. A failing capability gate keeps its own reason.
- */
-function coAuthoredCommits(commitGate: ReturnType<Gate['check']>): Availability<number> {
-  return gated(commitGate, () => notCollected());
-}
-
-/**
  * The result together with the internal state it was derived from: the facts, the capability gate, the period window
  * and the counted commits. Internal to @odw/analytics (the story signals read these instead of re-counting).
  */
@@ -552,7 +541,7 @@ export function computeWithFacts(input: AnalyticsInput, params: AnalyticsParams)
     contributions: contributions(input, gate, w),
     verifiedShare: verifiedShare(gate, counted),
     message: messageMetrics(gate, counted),
-    coAuthored: coAuthoredCommits(commitGate),
+    coAuthored: coAuthoredCommits(input, params, facts, commitGate, w),
     coverage,
     identity: {
       unresolvedConnectionIds: facts.selection.connections.filter((c) => isIdentityUnresolved(c, facts.aliases)).map((c) => c.connectionId),

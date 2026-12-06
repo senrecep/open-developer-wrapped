@@ -56,7 +56,7 @@ describe('buildShareViewModel allow-list', () => {
     expect(share.topRepos.map((r) => r.position)).toEqual([1, 2, 3]);
     expect(share.topRepos.map((r) => r.commits)).toEqual([40, 30, 25].map((value) => ({ kind: 'exact', value, lowerBound: false })));
     expect(share.topRepos[0]?.sharePermille).toBe(Math.round((40 / 137) * 1000));
-    expect(share.redaction).toMatchObject({ privateRepoCount: 2, privateNamesRevealed: 0, privateOrgsRevealed: false });
+    expect(share.redaction).toMatchObject({ privateRepoCount: 2, privateNamesRevealed: 0, privateOwnersInNames: 0, privateOwnerLabels: 0 });
   });
 
   it('reveal=[1] shows exactly the ordinal-1 repository name, without its owner', () => {
@@ -68,14 +68,15 @@ describe('buildShareViewModel allow-list', () => {
     for (const other of [PRIVATE_NAMES[1], PRIVATE_NAMES[2], INTERNAL_NAME]) expect(json).not.toContain((other as string).split('/')[1]);
     expect(share.topRepos[0]?.name).toEqual({ kind: 'private_revealed', name: repoOnly });
     expect(share.topRepos[1]?.name).toEqual({ kind: 'private', ordinal: 2, org: null });
-    expect(share.redaction).toMatchObject({ privateNamesRevealed: 1, privateOrgsRevealed: false });
+    expect(share.redaction).toMatchObject({ privateNamesRevealed: 1, privateOwnersInNames: 0, privateOwnerLabels: 0 });
   });
 
   it('reveal=[1] with revealOrgs shows the full name, and the other private repositories with their owner', () => {
     const { share } = build({ revealPrivateOrdinals: [1], revealPrivateOrgs: true });
     expect(share.topRepos[0]?.name).toEqual({ kind: 'private_revealed', name: PRIVATE_NAMES[0] });
     expect(share.topRepos[1]?.name).toEqual({ kind: 'private', ordinal: 2, org: MARKER_ORG });
-    expect(share.redaction).toMatchObject({ privateNamesRevealed: 1, privateOrgsRevealed: true });
+    expect(share.redaction).toMatchObject({ privateNamesRevealed: 1, privateOwnersInNames: 1, privateOwnerLabels: 1 });
+    expect(shareChecklist(share)).toContain('Private repository owners: shown in the shown names and as organisation labels');
   });
 
   it('a revealed nested path shows its last segment only, never a subgroup', () => {
@@ -99,14 +100,14 @@ describe('buildShareViewModel allow-list', () => {
       { kind: 'private_revealed', name: PRIVATE_NAMES[1] },
     ]);
     expect(JSON.stringify(share)).toContain(MARKER_ORG);
-    expect(share.redaction).toMatchObject({ privateRepoCount: 2, privateNamesRevealed: 2, privateOrgsRevealed: true });
-    expect(shareChecklist(share)).toContain('Private repository owners: shown');
+    expect(share.redaction).toMatchObject({ privateRepoCount: 2, privateNamesRevealed: 2, privateOwnersInNames: 2, privateOwnerLabels: 0 });
+    expect(shareChecklist(share)).toContain('Private repository owners: shown in the shown names');
   });
 
   it('owners stay hidden when the revealed names carry no owner', () => {
     const { share } = build({ revealPrivateOrdinals: [1, 2] });
     expect(JSON.stringify(share)).not.toContain(MARKER_ORG);
-    expect(share.redaction.privateOrgsRevealed).toBe(false);
+    expect(share.redaction).toMatchObject({ privateOwnersInNames: 0, privateOwnerLabels: 0 });
     expect(shareChecklist(share)).toContain('Private repository owners: hidden');
 
     // With the owner option on, a revealed full name without an owner segment shows no owner either.
@@ -119,7 +120,8 @@ describe('buildShareViewModel allow-list', () => {
     const vm = buildShareViewModel(input, p.params, p.ctx, { ...DEFAULT_SHARE_OPTIONS, revealPrivateOrdinals: [1, 2], revealPrivateOrgs: true });
     expect(vm.share.topRepos.slice(0, 2).every((r) => r.name.kind === 'private_revealed')).toBe(true);
     expect(JSON.stringify(vm.share)).not.toContain(MARKER_ORG);
-    expect(vm.share.redaction.privateOrgsRevealed).toBe(false);
+    expect(vm.share.redaction).toMatchObject({ privateOwnersInNames: 0, privateOwnerLabels: 0 });
+    expect(shareChecklist(vm.share)).toContain('Private repository owners: hidden');
   });
 
   it('revealOrgs shows only the owner, never a repository name', () => {
@@ -128,7 +130,8 @@ describe('buildShareViewModel allow-list', () => {
     expect(json).toContain(MARKER_ORG);
     for (const name of [...PRIVATE_NAMES, INTERNAL_NAME]) expect(json).not.toContain(name.split('/')[1]);
     expect(share.topRepos[0]?.name).toEqual({ kind: 'private', ordinal: 1, org: MARKER_ORG });
-    expect(share.redaction.privateOrgsRevealed).toBe(true);
+    expect(share.redaction).toMatchObject({ privateOwnersInNames: 0, privateOwnerLabels: 2 });
+    expect(shareChecklist(share)).toContain('Private repository owners: shown as organisation labels');
   });
 
   it('with every reveal option on, emails, messages, titles and descriptions still never appear', () => {

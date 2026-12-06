@@ -72,7 +72,10 @@ export interface ShareViewModel {
   redaction: {
     privateRepoCount: number;
     privateNamesRevealed: number;
-    privateOrgsRevealed: boolean;
+    /** Revealed private entries on the card printed as their full owner/name. */
+    privateOwnersInNames: number;
+    /** Hidden private entries on the card that carry their owner as an organisation label. */
+    privateOwnerLabels: number;
     publicNamesHidden: boolean;
     countsRounded: boolean;
     activityHidden: boolean;

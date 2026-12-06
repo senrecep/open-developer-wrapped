@@ -105,6 +105,14 @@ function providerLine(vm: ShareViewModel): string {
   return vm.providers === null ? 'Provider split: not shown (one provider)' : 'Provider split: shown';
 }
 
+/** Where private repository owners appear on the card: exactly one of four fixed lines. */
+function ownerLine(inNames: boolean, asLabels: boolean): string {
+  if (inNames && asLabels) return 'Private repository owners: shown in the shown names and as organisation labels';
+  if (inNames) return 'Private repository owners: shown in the shown names';
+  if (asLabels) return 'Private repository owners: shown as organisation labels';
+  return 'Private repository owners: hidden';
+}
+
 /** The "What's in this image" list: one line per kind of information and how it is shown. */
 export function shareChecklist(vm: ShareViewModel): string[] {
   const d = vm.redaction;
@@ -112,7 +120,7 @@ export function shareChecklist(vm: ShareViewModel): string[] {
   if (d.privateRepoCount === 0) lines.push('Private repository names: none in this report');
   else if (d.privateNamesRevealed === 0) lines.push(`Private repository names: hidden (${NUMBER.format(d.privateRepoCount)})`);
   else lines.push(`Private repository names: ${NUMBER.format(d.privateNamesRevealed)} of ${NUMBER.format(d.privateRepoCount)} shown`);
-  if (d.privateRepoCount > 0) lines.push(d.privateOrgsRevealed ? 'Private repository owners: shown' : 'Private repository owners: hidden');
+  if (d.privateRepoCount > 0) lines.push(ownerLine(d.privateOwnersInNames > 0, d.privateOwnerLabels > 0));
   lines.push(d.publicNamesHidden ? 'Public repository names: hidden' : 'Public repository names: shown');
   lines.push(d.countsRounded ? 'Counts: rounded' : 'Counts: exact');
   lines.push(activityLine(vm));
