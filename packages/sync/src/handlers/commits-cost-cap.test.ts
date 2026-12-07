@@ -156,8 +156,17 @@ describe('repo.commits cost cap (§9.5)', () => {
     expect(issues(h, 'heuristic_stop').map((i) => JSON.parse(i.detail_json) as unknown)).toEqual([{ pagesUsed: 1 }]);
   });
 
-  it('has no effect for a provider without walkCostCap, even with the override set', async () => {
+  it('the override also replaces the engine default of a provider without walkCostCap', async () => {
     h = setup([{ name: 'main', tip: 10 }], linear(10), { semantics: { branchExclude: true } }, { maxPagesOverride: 1 });
+    await run(h);
+    expect(graphQueries(h)).toEqual([{ ref: 'main', fields: 'graph' }]);
+    expect(seenCount(h)).toBe(2);
+    expect(checkpoint(h, 'commits@main')).toMatchObject({ cursor: '2', status: 'in_progress' });
+    expect(issues(h, 'heuristic_stop').map((i) => JSON.parse(i.detail_json) as unknown)).toEqual([{ pagesUsed: 1 }]);
+  });
+
+  it('a provider without walkCostCap and without override walks a small history in one run', async () => {
+    h = setup([{ name: 'main', tip: 10 }], linear(10), { semantics: { branchExclude: true } });
     await run(h);
     expect(graphQueries(h)).toEqual([{ ref: 'main', fields: 'graph' }]);
     expect(closedCount(h)).toBe(10);
@@ -234,7 +243,7 @@ describe('repo.commits cost cap with a moving tip and the observation pass (P8 h
     expect(openCount(h, 'missing_parent')).toBe(0);
   });
 
-  it('an uncapped walk drops a cursor left from an earlier tip instead of resuming it', async () => {
+  it('a walk under the engine default budget finishes a cursor left from an earlier tip, then walks the new tip', async () => {
     const commits = linear(10);
     h = setup([{ name: 'main', tip: 10 }], commits, { semantics: { branchExclude: true } });
     const g = h.script.graphs?.get('r1');
@@ -252,9 +261,9 @@ describe('repo.commits cost cap with a moving tip and the observation pass (P8 h
     commits.push(commit(11, [10], 'ext-k1'));
     g.branches = [{ name: 'main', tipSha: sha(11) }];
     await run(h);
+    // The carried stream of tip 10 resumes at its cursor (the fake's offset shifts by the pushed commit); then 11's walk.
     const second = graphQueries(h).slice(1);
-    expect(second.length).toBeGreaterThan(0);
-    expect(second.every((q) => q.cursor === undefined)).toBe(true);
+    expect(second[0]).toEqual({ ref: 'main', fields: 'graph', cursor: '4' });
     expect(checkpoint(h, 'commits@main')).toMatchObject({ cursor: null, status: 'idle' });
     expect(closedCount(h)).toBe(11);
   });

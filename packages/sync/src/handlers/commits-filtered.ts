@@ -192,14 +192,20 @@ export interface FilteredWalkInput {
   listingComplete: boolean;
   rangeStart: string;
   filter: AuthorFilter;
+  /**
+   * The run's page budget (shared with the graph walks and the observation pass): every listed page is charged. When it
+   * runs out with more pages to come, the walk stops with its cursor checkpointed and the run is capped.
+   */
+  budget?: { readonly max: number; used: number; readonly halted?: boolean };
 }
 
 /**
  * One filtered run of a repository (see the module header). Rows are stored with seen_run_id = runId, returned rows
  * become reachable (and on the default branch for the default pass), and full observations are written directly for
- * the developer's rows. Returns whether this run was a weekly re-walk.
+ * the developer's rows. Returns whether this run was a weekly re-walk, and whether the page budget stopped it (`capped`:
+ * the stopped branch keeps its cursor and stays in progress, later branches are not walked and no re-walk completes).
  */
-export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput): Promise<{ reconciled: boolean }> {
+export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput): Promise<{ reconciled: boolean; capped: boolean }> {
   const { store, conn } = ctx;
   const { repoId, filter } = input;
   const now = ctx.now();
@@ -210,6 +216,23 @@ export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput
     input.listingComplete && (lastReconciled === null || ctx.nowMs() - Date.parse(lastReconciled) >= RECONCILE_INTERVAL_MS);
   const returned = new Set<string>();
   const returnedDefault = new Set<string>();
+  const budget = input.budget;
+  const exhausted = (): boolean => budget !== undefined && (budget.halted === true || budget.used >= budget.max);
+  // The page budget stopped the walk. A capped re-walk cannot clear reachability (its returned set is incomplete), so
+  // this week's re-walk is given up: lastReconciledAt advances without the clearing step, and the following routine
+  // runs resume the stopped branch's cursor (its query, from rangeStart - 30 d, is the re-walk's own) and walk the
+  // branches it did not reach, instead of restarting the whole re-walk from its first page on every run.
+  const stopCapped = (): { reconciled: boolean; capped: boolean } => {
+    if (reconcile) {
+      upsertCheckpoint(
+        store,
+        { connectionId: conn.id, repositoryId: repoId, stream: COMMITS_STREAM },
+        { queryHash: COMMITS_STREAM, lastReconciledAt: ctx.now(), rangeStart: input.rangeStart },
+        ctx.now(),
+      );
+    }
+    return { reconciled: false, capped: true };
+  };
 
   for (const b of input.branches) {
     const isDefault = b.name === input.defaultBranch;
@@ -220,6 +243,9 @@ export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput
     if (!reconcile && current && cp.lastTipSha === b.tipSha) continue;
     const since = reconcile || !current ? lowerBound : later(addMs(cp.highWatermark as string, -FILTER_SLACK_MS), lowerBound);
     const queryHash = `filtered:${b.tipSha}:${since}`;
+    // A branch the run's budget no longer reaches is left untouched for a later run.
+    if (exhausted()) return stopCapped();
+    let capped = false;
     // A routine walk resumes its own query's cursor; a re-walk always starts over (its returned set lives in memory).
     let cursor =
       !reconcile && cp?.authorFilterHash === filter.hash && cp.queryHash === queryHash && cp.cursor !== null
@@ -260,6 +286,12 @@ export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput
               ctx.now(),
             );
           });
+          if (budget !== undefined) budget.used++;
+          // Out of budget with more pages to come: the cursor checkpointed above resumes this walk on the next run.
+          if (exhausted() && page.next !== undefined) {
+            capped = true;
+            break;
+          }
         }
         break;
       } catch (e) {
@@ -271,6 +303,7 @@ export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput
         throw e;
       }
     }
+    if (capped) return stopCapped();
     upsertCheckpoint(
       store,
       key,
@@ -320,5 +353,5 @@ export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput
       );
     });
   }
-  return { reconciled: reconcile };
+  return { reconciled: reconcile, capped: false };
 }

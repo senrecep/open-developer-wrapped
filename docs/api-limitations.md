@@ -137,7 +137,8 @@ in it.
 Because a Bitbucket walk cannot be bounded by date, it is bounded by cost: one sync run requests at most **300
 commit-list pages per repository**, counted across all of that repository's branch walks (the Bitbucket manifest
 declares `walkCostCap`, report §9.5 and §12.4). `ODW_COMMIT_WALK_MAX_PAGES` changes the number for the whole server
-([env-reference.md](env-reference.md)); GitHub and GitLab walks are not capped.
+([env-reference.md](env-reference.md)). GitHub and GitLab declare no cap of their own; their walks run under the
+engine default of **5000 pages per repository per run** (see "Engine default cap and halt" below).
 
 When a repository reaches the cap during a run:
 
@@ -155,6 +156,29 @@ before the start of the synced range** count as old, and a path closes after a r
 connection the range starts on 1 January of the previous year, in your time zone. The walk is paced by the 80 % rate
 budget above, and on a 429 or an interruption it resumes from its checkpoint. A repository with a very large history
 above the range therefore takes several runs to complete once; incremental runs stop at commits already stored.
+
+#### Engine default cap and halt (GitHub, GitLab)
+
+A provider that declares no `walkCostCap` still walks under a page budget: **5000 commit-list pages per repository
+per run** (or `ODW_COMMIT_WALK_MAX_PAGES`), counted across the branch walks and the observation pass. Branch listing
+is bounded separately: after **200 branch-list pages** the listing stops and the repository gets a `partial_listing`
+issue (reason `page_cap`). A capped run raises `heuristic_stop` and resumes from its checkpoint, as above.
+
+The repository also keeps a count of **capped runs since its walk last completed**:
+
+- a run that is capped, or that spends at least **90 %** of its page budget, adds one, so a stream kept just under the
+  cap counts too. A run whose job fails for good (an error not retried within the run, such as `Forbidden`) adds one
+  as well when it spent at least 90 % of the budget, or walked pages and left a branch cursor behind;
+- the count goes back to zero only when a run genuinely completes the walk (the listing is complete, the walks paged
+  and reached their end, no branch cursor is left over, and no unfinished stream was dropped with a branch that
+  disappeared from the listing), or when a "Sync now" run is not capped;
+- a run that walks nothing (an empty branch listing, every tip already stored) or stops short leaves it unchanged.
+
+At **5** the repository gets a `walk_not_converging` issue (detail `halted: true`) and scheduled runs request no commit
+page for it at all. This bounds the number of consecutive capped or near-cap runs a repository can have (at most 5
+budgets of new pages before the halt); it does not stop every run from storing new commits, since runs that stay
+below 90 % of the budget and complete are not counted. Each "Sync now" walks it for one more budget from its
+checkpoint; the halt lifts when the count goes back to zero.
 
 ### Pull requests: the OPEN-only default
 

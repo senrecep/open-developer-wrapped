@@ -65,6 +65,8 @@ export interface Script {
   repos: RepositoryDTO[];
   /** Per external repository id: branches and the commit graph served by listBranches/listCommits. */
   graphs?: Map<string, { branches: BranchDTO[]; commits: CommitDTO[] }>;
+  /** Branches per listBranches page (all in one page when unset). */
+  branchPageSize?: number;
   /** External repository ids that answer NotFound. */
   notFound?: Set<string>;
   /** Pull requests served by listPullRequests (filtered and ordered like a provider would, two per page). */
@@ -200,7 +202,12 @@ export function adapterFor(script: Script, connectionId: string): ProviderAdapte
         yield { items: branches.slice(0, 1), partial: { reason: 'graphql_partial' } };
         return;
       }
-      yield { items: branches };
+      const size = script.branchPageSize;
+      if (size === undefined) {
+        yield { items: branches };
+        return;
+      }
+      for (let i = 0; i < branches.length; i += size) yield { items: branches.slice(i, i + size) };
     },
     // Like GitHub: `ref` is a branch name (CommitQuery contract); an unknown name answers NotFound 'other'.
     // `exclude` names other branches: their history is left out of the stream (Bitbucket's include/exclude).

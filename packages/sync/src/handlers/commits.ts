@@ -28,6 +28,18 @@ import { detailBatches, shasMissingDetail } from './detail.js';
 import { shasMissingStats, statsBatches, statsGate } from './stats.js';
 
 export const DEFAULT_BOUNDARY_K = 100;
+/**
+ * Commit-list pages per repository per run for a provider that declares no `walkCostCap` (GitHub, GitLab). Generous:
+ * at 50 to 100 commits per page it reads a quarter to half a million commits in one run, and a capped walk resumes from
+ * its checkpoint on the next run. It bounds what a misbehaving instance can make one run fetch and store.
+ */
+export const DEFAULT_WALK_MAX_PAGES = 5000;
+/**
+ * Branch-list pages per repository per run. A provider that pages branches without end (or a repository with more
+ * branches than this at 100 per page) leaves the listing incomplete (`partial_listing`, reason `page_cap`) instead of
+ * growing the branch set, and every per-branch walk, without bound.
+ */
+export const BRANCH_LIST_MAX_PAGES = 200;
 /** Default `commitWalk.filteredThresholdPerYear`: commits per year above which an eligible repository walks filtered. */
 export const DEFAULT_FILTERED_THRESHOLD_PER_YEAR = 20_000;
 
@@ -105,15 +117,23 @@ interface WalkResult {
 }
 
 /**
- * The client-side cost cap of one repo.commits run (§9.5): graph-walk pages fetched across all branch walks of the
- * repository. Absent when the provider declares no `walkCostCap`.
+ * The client-side cost cap of one repo.commits run (§9.5): commit-list pages fetched across all branch walks (and the
+ * observation pass) of the repository. The provider's `walkCostCap` sets it; a provider without one gets the engine
+ * default ({@link DEFAULT_WALK_MAX_PAGES}), so no provider-driven stream is unbounded within a run.
  */
 export interface PageBudget {
   readonly max: number;
   used: number;
+  /**
+   * The engine default applies (the provider declares no `walkCostCap`): consecutive capped runs of the repository are
+   * limited ({@link INCOMPLETE_RUN_LIMIT}), after which scheduled runs stop resuming the walk until a manual sync.
+   */
+  readonly engineDefault?: boolean;
+  /** The repository's walk is halted for this run: no commit-list page is requested at all. */
+  readonly halted?: boolean;
 }
 
-const exhausted = (b: PageBudget | undefined): boolean => b !== undefined && b.used >= b.max;
+const exhausted = (b: PageBudget | undefined): boolean => b !== undefined && (b.halted === true || b.used >= b.max);
 
 type WalkMode = 'default' | 'excluded' | 'include_only';
 
@@ -468,7 +488,8 @@ async function walkBranchResuming(
   oldBefore: string,
   opts: WalkOptions,
 ): Promise<WalkResult> {
-  // Capped walks only: an uncapped walk always finishes in one run, so a leftover cursor there is a failed run's and is dropped.
+  // Every repo.commits walk runs under a page budget (the provider's or the engine default), so a leftover cursor may be
+  // a capped run's: its stream is finished first. Walks without a budget always finish in one run and drop it.
   const carried = opts.budget !== undefined ? carriedWalk(ctx, repo.id, branch, opts.exclude) : undefined;
   if (carried !== undefined) {
     const { exclude: _current, ...rest } = opts;
@@ -482,17 +503,22 @@ async function walkBranchResuming(
   return walkBranch(ctx, repo, ref, branch, oldBefore, opts);
 }
 
-/** Drops the per-branch checkpoints (and their open walk issues) of branches a complete listing no longer has. */
-function dropStaleBranchCheckpoints(ctx: HandlerContext, repoId: string, listed: ReadonlySet<string>): void {
+/**
+ * Drops the per-branch checkpoints (and their open walk issues) of branches a complete listing no longer has. True when
+ * a dropped checkpoint still held a cursor (an unfinished, e.g. capped, stream).
+ */
+function dropStaleBranchCheckpoints(ctx: HandlerContext, repoId: string, listed: ReadonlySet<string>): boolean {
   const { store, conn } = ctx;
+  let droppedCursor = false;
   store.tx(() => {
-    for (const r of store.all<{ id: string; stream: string }>(
-      'SELECT id, stream FROM sync_checkpoint WHERE connection_id = ? AND repository_id = ?',
+    for (const r of store.all<{ id: string; stream: string; cursor: string | null }>(
+      'SELECT id, stream, cursor FROM sync_checkpoint WHERE connection_id = ? AND repository_id = ?',
       conn.id,
       repoId,
     )) {
       if (!r.stream.startsWith('commits@')) continue;
       if (listed.has(r.stream.slice('commits@'.length))) continue;
+      if (r.cursor !== null) droppedCursor = true;
       store.run('DELETE FROM sync_checkpoint WHERE id = ?', r.id);
       resolveIssues(
         store,
@@ -501,6 +527,18 @@ function dropStaleBranchCheckpoints(ctx: HandlerContext, repoId: string, listed:
       );
     }
   });
+  return droppedCursor;
+}
+
+/** True when any per-branch checkpoint of the repository still holds a cursor (a stream not walked to its end). */
+function leftoverCursors(ctx: HandlerContext, repoId: string): boolean {
+  return (
+    ctx.store.get<{ n: number }>(
+      "SELECT 1 AS n FROM sync_checkpoint WHERE connection_id = ? AND repository_id = ? AND stream LIKE 'commits@%' AND cursor IS NOT NULL LIMIT 1",
+      ctx.conn.id,
+      repoId,
+    ) !== undefined
+  );
 }
 
 /** True when the connection's stored capabilities say the adapter honours `CommitQuery.exclude`. */
@@ -511,15 +549,119 @@ function branchExcludeSupported(ctx: HandlerContext): boolean {
 const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1;
 
 /**
- * The run's page budget (§9.5): only for a connection whose stored semantics declare `walkCostCap`; the engine's
- * `commitWalk.maxPagesOverride` replaces the provider default. No cap otherwise, whatever the override.
+ * The run's page budget (§9.5): the provider's `walkCostCap.defaultMaxPages` when its stored semantics declare one,
+ * the engine default ({@link DEFAULT_WALK_MAX_PAGES}) otherwise; the engine's `commitWalk.maxPagesOverride` replaces
+ * either. Under the engine default, a repository with {@link INCOMPLETE_RUN_LIMIT} capped (or heavy) runs since its
+ * walk last genuinely completed ({@link runOutcome}) is halted (no page is requested) unless this run is a manual
+ * sync: consecutive capped or near-cap runs of a stream that never ends are bounded.
  */
-function pageBudget(ctx: HandlerContext): PageBudget | undefined {
+function pageBudget(ctx: HandlerContext, cappedRuns: number, spent: number): PageBudget {
   const cap = storedSemantics(ctx.store, ctx.conn.id)['walkCostCap'];
-  if (typeof cap !== 'object' || cap === null) return undefined;
-  const fallback = (cap as { defaultMaxPages?: unknown }).defaultMaxPages;
-  const max = positiveInt(ctx.maxPagesOverride) ? ctx.maxPagesOverride : positiveInt(fallback) ? fallback : undefined;
-  return max === undefined ? undefined : { max, used: 0 };
+  const declared = typeof cap === 'object' && cap !== null ? (cap as { defaultMaxPages?: unknown }).defaultMaxPages : undefined;
+  const override = positiveInt(ctx.maxPagesOverride) ? ctx.maxPagesOverride : undefined;
+  if (positiveInt(declared)) return { max: override ?? declared, used: spent };
+  const halted = cappedRuns >= INCOMPLETE_RUN_LIMIT && runTrigger(ctx) !== 'manual';
+  return { max: override ?? DEFAULT_WALK_MAX_PAGES, used: spent, engineDefault: true, ...(halted ? { halted: true } : {}) };
+}
+
+/**
+ * Pages already spent by earlier attempts of a repo.commits job in the same run, by `<runId>:<repositoryId>`. A job
+ * the engine retries within the run (transient error, rate limit) resumes its checkpointed cursor; without this, every
+ * attempt would get a fresh budget and a provider failing every few pages would never be capped. Process memory only:
+ * a restart forgets it, which costs at most one more budget. Bounded to the most recent entries.
+ */
+const spentInRun = new Map<string, number>();
+const SPENT_IN_RUN_MAX = 1000;
+
+function rememberSpent(key: string, used: number): void {
+  spentInRun.delete(key);
+  spentInRun.set(key, used);
+  while (spentInRun.size > SPENT_IN_RUN_MAX) {
+    const oldest = spentInRun.keys().next().value;
+    if (oldest === undefined) break;
+    spentInRun.delete(oldest);
+  }
+}
+
+/** The trigger of the job's sync run ('manual', 'scheduled' or 'initial'); undefined for a job outside a run. */
+function runTrigger(ctx: HandlerContext): string | undefined {
+  if (ctx.runId === null) return undefined;
+  return ctx.store.get<{ trigger: string }>('SELECT trigger FROM sync_run WHERE id = ?', ctx.runId)?.trigger;
+}
+
+/**
+ * How one run moves the capped-run counter: `heavy` (capped, or at least {@link HEAVY_RUN_RATIO} of the page budget
+ * spent) counts as a capped run; `completed` (the walks genuinely reached their end, see {@link runOutcome}) resets it;
+ * `neutral` (nothing walked, an incomplete listing, a dropped unfinished stream) leaves it unchanged.
+ */
+type RunOutcome = 'heavy' | 'completed' | 'neutral';
+
+/** A run that spends this share of its page budget counts as capped: a stream kept just under the cap still halts. */
+export const HEAVY_RUN_RATIO = 0.9;
+
+/**
+ * Classifies a run for {@link recordCappedRuns}. A manual sync that is not capped resets the counter (the user asked
+ * for the walk); otherwise a reset needs a genuine completion: the listing was complete, no unfinished stream was
+ * dropped with a stale branch, the walks paged at least once and completed, and no branch cursor is left over. A run
+ * that walked nothing (empty listing, every tip already stored, halted) or stopped short is neutral.
+ */
+function runOutcome(
+  ctx: HandlerContext,
+  repoId: string,
+  budget: PageBudget,
+  r: { capped: boolean; walkPages: number; walksComplete: boolean; listingComplete: boolean; droppedCursor: boolean },
+): RunOutcome {
+  if (r.capped) return 'heavy';
+  if (runTrigger(ctx) === 'manual') return 'completed';
+  if (budget.used >= budget.max * HEAVY_RUN_RATIO) return 'heavy';
+  if (r.walkPages > 0 && r.walksComplete && r.listingComplete && !r.droppedCursor && !leftoverCursors(ctx, repoId)) {
+    return 'completed';
+  }
+  return 'neutral';
+}
+
+/**
+ * A repo.commits run that failed for good (not retried within the run) counts as heavy under the engine default
+ * budget when it spent at least {@link HEAVY_RUN_RATIO} of the budget, or walked pages (in any attempt of the run) and
+ * left a branch cursor behind. A failure before any page was walked is neutral.
+ */
+function failedRunHeavy(ctx: HandlerContext, repoId: string, budget: PageBudget): boolean {
+  if (budget.engineDefault !== true || budget.halted === true) return false;
+  if (budget.used >= budget.max * HEAVY_RUN_RATIO) return true;
+  return budget.used > 0 && leftoverCursors(ctx, repoId);
+}
+
+/**
+ * Capped (or heavy) runs of the repository under the engine default budget since its walk last genuinely completed:
+ * kept in `incomplete_runs` of the repository-level 'commits' checkpoint (the per-branch counters live on the
+ * `commits@<branch>` checkpoints). See {@link runOutcome} for what counts. Reaching {@link INCOMPLETE_RUN_LIMIT}
+ * opens a repository-level `walk_not_converging` (detail `halted: true`), resolved once the counter is reset.
+ */
+function recordCappedRuns(ctx: HandlerContext, repoId: string, rangeStart: string, before: number, outcome: RunOutcome, budget: PageBudget): number {
+  const { store, conn } = ctx;
+  if (budget.engineDefault !== true) return 0;
+  const after = outcome === 'heavy' ? before + 1 : outcome === 'completed' ? 0 : before;
+  if (after === before && outcome === 'neutral') return after;
+  store.tx(() => {
+    upsertCheckpoint(store, { connectionId: conn.id, repositoryId: repoId, stream: 'commits' }, { queryHash: 'commits', incompleteRuns: after, rangeStart }, ctx.now());
+    if (after >= INCOMPLETE_RUN_LIMIT) {
+      recordIssue(
+        store,
+        {
+          connectionId: conn.id,
+          repositoryId: repoId,
+          runId: ctx.runId,
+          stream: 'commits',
+          code: 'walk_not_converging',
+          detail: { cappedRuns: after, halted: true },
+        },
+        ctx.now(),
+      );
+    } else if (after === 0) {
+      resolveIssues(store, { connectionId: conn.id, repositoryId: repoId, stream: 'commits', codes: ['walk_not_converging'] }, ctx.now());
+    }
+  });
+  return after;
 }
 
 function closure(store: Store, repoId: string, tips: string[]): Set<string> {
@@ -675,8 +817,8 @@ async function graphWalks(
   listingComplete: boolean,
   oldBefore: string,
   filter: AuthorFilter | undefined,
-  budget: PageBudget | undefined,
-): Promise<{ complete: boolean; switched: boolean }> {
+  budget: PageBudget,
+): Promise<{ complete: boolean; switched: boolean; capped: boolean }> {
   const { store, conn } = ctx;
   const excludeMain = main !== undefined && branchExcludeSupported(ctx);
   let mainComplete = false;
@@ -688,15 +830,15 @@ async function graphWalks(
     const walk = await walkBranchResuming(ctx, repo, ref, b, oldBefore, {
       ...(excludeMain && !isMain ? { exclude: { name: main.name, tipSha: main.tipSha } } : {}),
       mainComplete,
-      ...(budget !== undefined ? { budget } : {}),
+      budget,
       ...(afterPage !== undefined ? { afterPage } : {}),
     });
-    if (walk.switched === true) return { complete: false, switched: true };
+    if (walk.switched === true) return { complete: false, switched: true, capped: false };
     if (isMain) mainComplete = walk.complete;
     if (!walk.complete) walksComplete = false;
     if (walk.capped === true) capped = true;
   }
-  if (capped && budget !== undefined) {
+  if (capped) {
     recordIssue(
       store,
       {
@@ -721,7 +863,7 @@ async function graphWalks(
     listingComplete && walksComplete,
     { oldBefore, boundaryK: ctx.boundaryK },
   );
-  return { complete: walksComplete, switched: false };
+  return { complete: walksComplete, switched: false, capped };
 }
 
 export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: string }): Promise<HandlerResult> {
@@ -742,6 +884,12 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
     initialRangeStart(ctx.clockNow(), developerTimeZone(store, conn.developerId));
   const oldBefore = addMs(rangeStart, -30 * MS_PER_DAY);
   let result: HandlerResult = 'succeeded';
+  const spentKey = ctx.runId === null ? undefined : `${ctx.runId}:${repo.id}`;
+  // The run's page budget, once built; kept for a retried attempt of this job when the handler throws.
+  let spent: PageBudget | undefined;
+  // Set once the run's outcome moved the capped-run counter (success path or a failure that ends the run).
+  let counted = false;
+  let cappedAtStart = 0;
   try {
     if (ctx.adapter.listBranches === undefined) {
       recordIssue(
@@ -759,7 +907,25 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
     }
     const branches: BranchDTO[] = [];
     let listingComplete = true;
+    let branchPages = 0;
     for await (const page of ctx.adapter.listBranches(ref, {}, ctx.signal)) {
+      if (branchPages >= BRANCH_LIST_MAX_PAGES) {
+        listingComplete = false;
+        recordIssue(
+          store,
+          {
+            connectionId: conn.id,
+            repositoryId: repo.id,
+            runId: ctx.runId,
+            stream: 'branches',
+            code: 'partial_listing',
+            detail: { reason: 'page_cap' },
+          },
+          ctx.now(),
+        );
+        break;
+      }
+      branchPages++;
       branches.push(...page.items);
       if (page.partial !== undefined) {
         listingComplete = false;
@@ -779,7 +945,7 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
     }
     if (!listingComplete) result = 'partial';
     // A complete listing drops the checkpoints of branches it no longer contains; an incomplete one drops nothing.
-    if (listingComplete) dropStaleBranchCheckpoints(ctx, repo.id, new Set(branches.map((b) => b.name)));
+    const droppedCursor = listingComplete && dropStaleBranchCheckpoints(ctx, repo.id, new Set(branches.map((b) => b.name)));
     branches.sort((a, b) =>
       a.name === repo.default_branch ? -1 : b.name === repo.default_branch ? 1 : a.name.localeCompare(b.name),
     );
@@ -798,8 +964,15 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
         exitFilteredMode(store, conn.id, repo.id, ctx.now());
       }
     }
-    // The run's page budget (§9.5): graph walks first, then the observation pass gets what is left (F2).
-    const budget = filtered ? undefined : pageBudget(ctx);
+    // The run's page budget (§9.5): graph walks (or the filtered walk) first, then the observation pass gets what is
+    // left (F2). A switch to filtered mode within the run keeps the same budget.
+    const cappedBefore = getCheckpoint(store, conn.id, repo.id, 'commits')?.incompleteRuns ?? 0;
+    const budget = pageBudget(ctx, cappedBefore, spentKey === undefined ? 0 : (spentInRun.get(spentKey) ?? 0));
+    spent = budget;
+    cappedAtStart = cappedBefore;
+    const usedAtStart = budget.used;
+    let capped = false;
+    let walksComplete = true;
     if (!filtered) {
       const walks = await graphWalks(ctx, repo, ref, branches, main, listingComplete, oldBefore, filter, budget);
       if (walks.switched && filter !== undefined) {
@@ -808,9 +981,11 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
       } else if (!walks.complete) {
         result = 'partial';
       }
+      capped = walks.capped;
+      walksComplete = walks.complete;
     }
     if (filtered && filter !== undefined) {
-      await filteredWalk(ctx, {
+      const walk = await filteredWalk(ctx, {
         repoId: repo.id,
         ref,
         branches,
@@ -818,11 +993,30 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
         listingComplete,
         rangeStart,
         filter,
+        budget,
       });
-      // Graph walks (and their page budget) are not used while filtered.
-      resolveIssues(store, { connectionId: conn.id, repositoryId: repo.id, stream: 'commits', codes: ['heuristic_stop'] }, ctx.now());
+      walksComplete = !walk.capped;
+      if (walk.capped) {
+        capped = true;
+        result = 'partial';
+        recordIssue(
+          store,
+          {
+            connectionId: conn.id,
+            repositoryId: repo.id,
+            runId: ctx.runId,
+            stream: 'commits',
+            code: 'heuristic_stop',
+            detail: { pagesUsed: budget.used },
+          },
+          ctx.now(),
+        );
+      } else {
+        resolveIssues(store, { connectionId: conn.id, repositoryId: repo.id, stream: 'commits', codes: ['heuristic_stop'] }, ctx.now());
+      }
       recordFilteredMode(ctx, repo.id);
     }
+    const walkPages = budget.used - usedAtStart;
     if (listingComplete) {
       resolveIssues(
         store,
@@ -849,7 +1043,7 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
             wanted.delete(c.sha);
           }
         });
-        if (budget !== undefined) budget.used++;
+        budget.used++;
         if (wanted.size === 0) break;
         if (exhausted(budget) && page.next !== undefined) {
           starved = true;
@@ -857,6 +1051,10 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
         }
       }
     }
+    // Counted after the observation pass, whose pages are charged to the same budget.
+    const outcome = runOutcome(ctx, repo.id, budget, { capped, walkPages, walksComplete, listingComplete, droppedCursor });
+    recordCappedRuns(ctx, repo.id, rangeStart, cappedBefore, outcome, budget);
+    counted = true;
     // Own commits the budget-bound pass did not reach are promoted from their graph rows; `commit.detail` (enqueued
     // below) fills their message. A row without any date cannot be promoted and stays observation_unavailable.
     if (starved && wanted.size > 0) {
@@ -928,13 +1126,23 @@ export async function repoCommits(ctx: HandlerContext, payload: { repositoryId: 
       ctx.now(),
     );
   } catch (e) {
+    if (spentKey !== undefined) spentInRun.delete(spentKey);
     if (isProviderFailure(e) && e.error.kind === 'NotFound' && e.error.resource === 'repository') {
       // §12.7: "Repo no longer accessible. Data kept." Losing access is repository state (lost + access_lost +
       // unreachable coverage), not a failed item, so the job and the run stay clean.
       markLost(ctx, repo);
       return 'succeeded';
     }
+    // A failure that ends the job for this run (not retried within it) still moves the capped-run counter when the
+    // run spent most of its budget or left a cursor behind: otherwise a stream that fails just before the cap (a
+    // Forbidden page, a listing error) would grow storage on every scheduled run without ever halting.
+    if (!counted && spent !== undefined && !ctx.signal.aborted && !retriedWithinRun(e)) {
+      if (failedRunHeavy(ctx, repo.id, spent)) recordCappedRuns(ctx, repo.id, rangeStart, cappedAtStart, 'heavy', spent);
+    }
+    // A retried attempt of this job in the same run continues with what is left of this budget.
+    if (spentKey !== undefined && spent !== undefined) rememberSpent(spentKey, spent.used);
     throw e;
   }
+  if (spentKey !== undefined) spentInRun.delete(spentKey);
   return result;
 }
