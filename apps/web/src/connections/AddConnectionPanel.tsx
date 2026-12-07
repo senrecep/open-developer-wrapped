@@ -306,10 +306,13 @@ function ReplaceQuestion({ prompt, busy, onAnswer }: {
   onAnswer: (confirm: "replace" | "add" | null) => void;
 }) {
   const textId = useId();
+  const boxRef = useRef<HTMLDivElement>(null);
+  // Connect is disabled while the question is open, so move focus to it and let screen readers announce it.
+  useEffect(() => boxRef.current?.focus(), []);
   const name = prompt.label?.trim() || prompt.login;
   const legacy = prompt.kind === "legacy_owner_choice";
   return (
-    <div className="stack" role="alertdialog" aria-labelledby={textId}>
+    <div ref={boxRef} tabIndex={-1} className="stack" role="alertdialog" aria-labelledby={textId}>
       <p id={textId}>
         {legacy
           ? `${name} is already connected with a fine-grained token that has no resource owner on record. Replace that token with this one (its synced data stays), or add this token as a new connection?`

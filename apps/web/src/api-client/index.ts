@@ -458,7 +458,10 @@ export const api = {
 
   providers: () => request<ProvidersResponse>("GET", "/api/providers"),
   connections: () => request<ConnectionsResponse>("GET", "/api/connections"),
-  /** The token travels only in this request body; callers must not keep it after the promise settles. */
+  /**
+   * The token travels only in this request body. Callers must not keep it after the promise settles, except to resubmit
+   * the same body with `confirm` while a 409 replace question is on screen.
+   */
   connectToken: (b: TokenConnectRequest) => request<{ connection: ConnectionView }>("POST", "/api/connections/token", b),
   deviceStart: (b: { provider: string; authMethodId: string; instanceBaseUrl?: string }) => request<DeviceStartResponse>("POST", "/api/connections/device/start", b),
   devicePoll: (flowId: string) => request<DevicePollResponse>("POST", "/api/connections/device/poll", { flowId }),
