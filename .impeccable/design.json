@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-07T15:30:35Z",
+  "generatedAt": "2026-12-07T19:32:21Z",
   "title": "Design System: Open Developer Wrapped (Climate Record)",
   "extensions": {
     "colorMeta": {
@@ -141,6 +141,10 @@
       "label": {
         "displayName": "Label",
         "purpose": "Reading labels, table heads, rail groups, badges (11px uppercase)."
+      },
+      "figure": {
+        "displayName": "Figure",
+        "purpose": "The one large Wrapped reading, Plex Mono 500, clamp(64px,14vw,168px), tracking -0.04em."
       }
     },
     "shadows": [
@@ -153,6 +157,11 @@
         "name": "card-preview-hairline",
         "value": "0 1px 0 var(--rule-soft)",
         "purpose": "Only shadow in the app, under a share-card preview."
+      },
+      {
+        "name": "more-below-fade",
+        "value": "linear-gradient(to bottom, transparent, var(--paper-solid) 65%)",
+        "purpose": "Scroll cue fade at the foot of a scrolling Wrapped sheet; a fade, not a shadow."
       }
     ],
     "motion": [
@@ -175,6 +184,11 @@
         "name": "dur-3",
         "value": "480ms",
         "purpose": "Wrapped sheet entrance, NumberFlow count-in. All durations are 0 under prefers-reduced-motion."
+      },
+      {
+        "name": "odw-spin",
+        "value": "rotate 360deg linear infinite at dur-3",
+        "purpose": "Busy-button ring only; off under prefers-reduced-motion."
       }
     ],
     "breakpoints": [
@@ -268,11 +282,43 @@
       "description": "Reconciling stacked bar with a visible sum.",
       "html": "<figure class=\"ds-band\"><svg viewBox=\"0 0 100 24\" width=\"100%\" height=\"24\" preserveAspectRatio=\"none\"><rect width=\"60\" height=\"24\" fill=\"var(--cat-1)\"/><rect x=\"60\" width=\"28\" height=\"24\" fill=\"var(--cat-2)\"/><rect x=\"88\" width=\"12\" height=\"24\" fill=\"var(--other)\"/></svg><figcaption>60 + 28 + 12 = 100</figcaption></figure>",
       "css": ".ds-band{margin:0;display:grid;gap:8px}.ds-band svg{display:block}.ds-band figcaption{font:13px var(--font-sans);color:var(--ink-2)}"
+    },
+    {
+      "name": "Wrapped Month Ticks",
+      "kind": "custom",
+      "refersTo": "reading",
+      "description": "Quiet month scale under the Wrapped heat grid: a hairline tick and 11px mono label at each month start.",
+      "html": "<ol class=\"ds-months\"><li class=\"ds-month\"><span class=\"ds-month-label\">Jan</span></li><li></li><li></li><li class=\"ds-month\"><span class=\"ds-month-label\">Feb</span></li><li></li><li></li></ol>",
+      "css": ".ds-months{list-style:none;margin:0;padding:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);height:14px;width:16rem;overflow-x:clip}.ds-months>li{position:relative;min-width:0}.ds-month{border-left:1px solid var(--rule-soft)}.ds-month-label{position:absolute;left:3px;top:0;white-space:nowrap;line-height:1;font-family:var(--font-mono);font-size:11px;color:var(--ink-2)}"
+    },
+    {
+      "name": "More Below Cue",
+      "kind": "custom",
+      "refersTo": "instrument-panel",
+      "description": "Scroll hint at the foot of a scrolling Wrapped sheet; fades to paper-solid and is non-interactive.",
+      "html": "<div class=\"ds-sheet\"><p>Sheet content scrolls inside its frame.</p><div class=\"ds-more\"><span class=\"ds-more-label\">More below</span></div></div>",
+      "css": ".ds-sheet{position:relative;width:16rem;height:6rem;overflow:hidden;border:1px solid var(--rule);background:var(--paper-solid);color:var(--ink);padding:8px 16px;border-radius:2px}.ds-more{position:absolute;left:0;right:0;bottom:0;height:3.5rem;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;background:linear-gradient(to bottom,transparent,var(--paper-solid) 65%);color:var(--ink-2);pointer-events:none}.ds-more-label{font-family:var(--font-mono);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}"
+    },
+    {
+      "name": "Loading State",
+      "kind": "custom",
+      "refersTo": "instrument-panel",
+      "description": "Status line plus skeleton rules (12px ramp-0, last at 60%) and the busy-button ring.",
+      "html": "<p class=\"ds-loading\" role=\"status\">Loading your overview...</p><div class=\"ds-skeleton\" aria-hidden=\"true\"><span class=\"ds-skel-line\"></span><span class=\"ds-skel-line\"></span><span class=\"ds-skel-line\"></span></div>",
+      "css": ".ds-loading{color:var(--ink-2);margin:0 0 8px;font-size:15px}.ds-skeleton{display:grid;gap:8px;width:16rem}.ds-skel-line{display:block;height:12px;background:var(--ramp-0);border-radius:2px}.ds-skel-line:last-child{width:60%}"
+    },
+    {
+      "name": "Favicon Mark",
+      "kind": "custom",
+      "refersTo": "record-stamp",
+      "description": "Cream square, navy hairline frame, three navy bars and one tall record-red bar; dark swaps ground to ink and bars to rail-ink-2.",
+      "html": "<svg class=\"ds-mark\" viewBox=\"0 0 32 32\" width=\"48\" height=\"48\" aria-hidden=\"true\"><rect class=\"ds-g\" x=\"1\" y=\"1\" width=\"30\" height=\"30\" rx=\"2\"/><rect class=\"ds-f\" x=\"1\" y=\"1\" width=\"30\" height=\"30\" rx=\"2\"/><rect class=\"ds-b\" x=\"6\" y=\"19\" width=\"4\" height=\"7\"/><rect class=\"ds-b\" x=\"12\" y=\"14\" width=\"4\" height=\"12\"/><rect class=\"ds-b\" x=\"18\" y=\"17\" width=\"4\" height=\"9\"/><rect class=\"ds-r\" x=\"24\" y=\"6\" width=\"3\" height=\"20\"/></svg>",
+      "css": ".ds-g{fill:#f4f1e8}.ds-f{fill:none;stroke:#1d3557;stroke-width:2}.ds-b{fill:#1d3557}.ds-r{fill:#d1495b}@media (prefers-color-scheme:dark){.ds-g{fill:#0f1a2b}.ds-f{stroke:#b9c4d3}.ds-b{fill:#b9c4d3}}"
     }
   ],
   "narrative": {
     "northStar": "The Climate Record",
-    "overview": "The year is a record of observations, not a slideshow of KPI cards. The interface reads like an instrument log: figures on graph paper, ruled tables, hairline instrument frames, footnoted caveats. Every number is a reading taken from the owner's own repositories, and every split reconciles to its total. Nothing is ranked against other people. Colour carries meaning first and decoration never.",
+    "overview": "The year is a record of observations, not a slideshow of KPI cards. The interface reads like an instrument log: figures on graph paper, ruled tables, hairline instrument frames, footnoted caveats. Every number is a reading taken from the owner's own repositories, and every split reconciles to its total. Nothing is ranked against other people. Colour carries meaning first and decoration never.\n\nLight is a cream survey sheet with a faint blue grid and ink-navy text. Dark is a night chart: navy ground with a cyan grid. The shell is a navy rail beside paper pages. The Wrapped story, share cards and public page use the same world at larger scale: one huge mono figure per sheet, Fraunces for titles, the same hairlines.",
     "keyCharacteristics": [
       "Graph-paper ground on a 20px step; flat, no shadows, no glass.",
       "Hairline (1px) frames with 2px corners.",

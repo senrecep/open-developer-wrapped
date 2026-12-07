@@ -248,11 +248,19 @@ Rail items are 44px, rail-ink on navy, hover shows a `rail-ink-2` hairline, the 
 ### Wrapped Player
 A sheet: graph-paper ground behind a 1px `rule` frame, `space-5` padding (24/16 on phones). One Fraunces title, one large mono figure, a ruled list of supporting readings, footnote-style notes under a short rule. Controls are 44px: previous and next, and a row of 44px progress cells with 4px bars (seen in `survey`, current 8px in `ink`). The controls never leave the screen and never cover the sheet: on screens at least 32rem tall the stage shell is bounded to the viewport, the sheet scrolls inside its frame and the controls are the column's last row. Figures are Plex Mono; a unit after a figure ("days", "PRs") is set in Plex Sans. Insights sit under a hairline rule, never beside a stripe. The welcome sheet is text only: title, name and "From" the providers, with no avatar or chips. Top repositories are one ruled row each: rank, mono name, share bar and mono count on one line on desktop; on phones a long name wraps onto a second line (break opportunity after the slash) while rank, bar and count stay in their columns. Summary and archetype sheets use ruled lists.
 
+The heat grid under the year carries a quiet month scale: one hairline `rule-soft` tick at each month start with a 11px mono label beside it (on phones the alternate labels drop). When the sheet has more content below its visible end, a "More below" cue (11px mono uppercase label on a short fade to `paper-solid`, non-interactive, `aria-hidden`) shows at the foot of the scrolling sheet and disappears at the end.
+
 ### Share Card
 Drawn by `@odw/reports/share` as pure SVG with fixed palettes, never reading the page theme. Formats: story 1080x1920, square 1080x1080, landscape 1200x630. Themes: `paper` (cream, ink-navy), `night` (navy, cyan grid), `survey` (navy sheet, paper-colour rules). Fonts are the same three Plex and Fraunces files in `apps/server/assets/fonts` for the server raster. The web preview and the SVG download embed the latin woff2 subsets as data URIs in an inner `<style>` (`apps/web/src/share/card-fonts.ts`, a lazy chunk), so the card renders in its own type without a network request. Layout: the supporting readings are one ruled five-cell row on square and landscape (uniform label and figure size) and a ruled label/value list on story; the language and provider legends are ruled tables with the percentage set right after the name; leftover height is spread evenly over the gaps (at most 72px each). Colours are plain `#rrggbb` with the grid pre-blended. Every PNG goes through `renderCardPng`, which writes tEXt chunks recording Software, Source, Creation Time and Period.
 
 ### Public Page
 `/p/:slug` is a Fraunces name, a mono lede, a 3-column grid of letterboxed card images with captions, three ruled tables and a footer rule. A lower-bound figure ("≥ 64") carries a numbered footnote in the readings panel and in the record table. It only sees the allow-list projection from `packages/reports/src/share/build.ts`. The embed snippet is a code block with a copy action.
+
+### Loading State
+A one-line `loading-state` status message in `ink-2` (role `status`) is the announcement; `Skeleton` placeholders are 12px `ramp-0` rules with 2px corners, the last at 60% width, `aria-hidden`, shown only where the shape of the content is known. A busy button shows a 14px stroked ring with one open quarter, spinning at `--dur-3` only when motion is welcome. No shimmer, no pulsing blocks.
+
+### Favicon
+`apps/web/public/favicon.svg` (plus a 32px `.ico`) is a 32px cream square with a 2px navy hairline frame and 2px corners holding three navy bars and one tall `record` red bar, the same mark language as the charts. In dark it switches ground to `ink` and frame and bars to `rail-ink-2`; the red bar stays.
 
 ### Icons
 22 stroked SVG icons, 24px grid, 2px stroke, round joins, `currentColor`, `aria-hidden`.
