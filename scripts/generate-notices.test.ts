@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildNotices, collectPackages, compareVersions, normalizeText, pickLicenseFile, pickNoticeFile } from './lib/notices.mjs';
+import { buildNotices, collectPackages, compareVersions, isPlatformSpecific, normalizeText, pickLicenseFile, pickNoticeFile } from './lib/notices.mjs';
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'odw-notices-')));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -123,6 +123,24 @@ describe('helpers', () => {
   it('collectPackages falls back to the path at the same index when no package.json matches', () => {
     const pkgs = collectPackages({ MIT: [{ name: 'ghost-synthetic', versions: ['1.0.0', '2.0.0'], paths: [join(tmp, 'missing-a'), join(tmp, 'missing-b')], license: 'MIT' }] });
     expect(pkgs.map((p: { dir: string }) => p.dir)).toEqual([join(tmp, 'missing-a'), join(tmp, 'missing-b')]);
+  });
+
+  it('collectPackages skips platform-specific builds so every platform writes the same file', () => {
+    const native = join(tmp, 'native-synthetic-linux-x64');
+    const portable = join(tmp, 'native-synthetic');
+    mkdirSync(native, { recursive: true });
+    mkdirSync(portable, { recursive: true });
+    writeFileSync(join(native, 'package.json'), JSON.stringify({ name: 'native-synthetic-linux-x64', version: '1.0.0', os: ['linux'], cpu: ['x64'] }));
+    writeFileSync(join(portable, 'package.json'), JSON.stringify({ name: 'native-synthetic', version: '1.0.0' }));
+    const pkgs = collectPackages({
+      MIT: [
+        { name: 'native-synthetic', versions: ['1.0.0'], paths: [portable], license: 'MIT' },
+        { name: 'native-synthetic-linux-x64', versions: ['1.0.0'], paths: [native], license: 'MIT' },
+      ],
+    });
+    expect(pkgs.map((p: { name: string }) => p.name)).toEqual(['native-synthetic']);
+    expect(isPlatformSpecific({ libc: ['glibc'] })).toBe(true);
+    expect(isPlatformSpecific({ os: [] })).toBe(false);
   });
 });
 

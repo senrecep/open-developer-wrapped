@@ -64,7 +64,6 @@ Packages:
   @pinojs/redact@0.4.0  MIT
   @remix-run/route-pattern@0.22.1  MIT
   @resvg/resvg-js@2.6.2  MPL-2.0
-  @resvg/resvg-js-darwin-arm64@2.6.2  MPL-2.0
   @simplewebauthn/browser@13.3.0  MIT
   @simplewebauthn/server@13.3.3  MIT
   @standard-schema/spec@1.1.0  MIT
@@ -1760,12 +1759,6 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
-
-------------------------------------------------------------------------------
-
-@resvg/resvg-js-darwin-arm64@2.6.2 — MPL-2.0
-
-No licence file is shipped in this package. Its declared licence is MPL-2.0; the standard text of that licence applies.
 
 ------------------------------------------------------------------------------
 

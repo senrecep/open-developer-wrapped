@@ -89,13 +89,28 @@ export function pickNoticeFile(files) {
   return [...files].sort(cmp).find((f) => NOTICE_RE.test(f));
 }
 
-function readVersion(dir) {
+function readManifest(dir) {
   try {
-    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    return typeof pkg.version === "string" ? pkg.version : undefined;
+    return JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
   } catch {
     return undefined;
   }
+}
+
+function readVersion(dir) {
+  const pkg = readManifest(dir);
+  return pkg !== undefined && typeof pkg.version === "string" ? pkg.version : undefined;
+}
+
+/**
+ * A package that declares `os`, `cpu` or `libc` is a platform-specific build (for example a prebuilt native binary
+ * such as `@resvg/resvg-js-darwin-arm64`). Only the build for the current machine is installed, so listing it would
+ * make the file differ between macOS, Linux x64 and Linux arm64. Such builds ship under the licence of the package
+ * that depends on them, which stays listed.
+ */
+export function isPlatformSpecific(pkg) {
+  if (pkg === undefined || pkg === null || typeof pkg !== "object") return false;
+  return ["os", "cpu", "libc"].some((field) => Array.isArray(pkg[field]) && pkg[field].length > 0);
 }
 
 /**
@@ -114,6 +129,7 @@ export function collectPackages(prodJson) {
       const license = typeof entry.license === "string" && entry.license !== "" ? entry.license : key;
       const paths = Array.isArray(entry.paths) ? entry.paths.filter((p) => typeof p === "string") : [];
       const versions = Array.isArray(entry.versions) && entry.versions.length > 0 ? entry.versions.map(String) : ["unknown"];
+      if (paths.length > 0 && paths.every((p) => isPlatformSpecific(readManifest(p)))) continue;
       const pathVersions = paths.map((p) => [p, readVersion(p)]);
       versions.forEach((version, index) => {
         const id = `${entry.name}@${version}`;
