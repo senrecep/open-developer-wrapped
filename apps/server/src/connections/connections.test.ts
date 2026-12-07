@@ -237,7 +237,7 @@ describe('POST /api/connections/token', () => {
     c.hub.grant(first, OCTOCAT);
     const asked = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: first }, c.cookie);
     expect(asked.status).toBe(409);
-    expect(await json(asked)).toEqual({ error: 'would_replace', connectionId: conn.id, label: null, login: 'octocat' });
+    expect(await json(asked)).toEqual({ error: 'would_replace', connectionId: conn.id, label: null, login: 'octocat', resourceOwner: null });
     expect(credentialRows(c.h)).toHaveLength(1);
     expect(c.h.engine.calls.requestSync.length).toBe(before);
     const { conn: again, token: newToken } = await connectFineGrained(c, OCTOCAT, { confirm: 'replace' });

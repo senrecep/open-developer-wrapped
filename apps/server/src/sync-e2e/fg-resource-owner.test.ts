@@ -18,12 +18,16 @@ const ORG = { login: 'example-org', id: 2, node_id: 'O_kgDOAAAAAg', type: 'Organ
 /** Distinct synthetic fine-grained token values (the fixtures' synthetic token with a numbered body). */
 const token = (n: number) => syntheticToken().replace('0'.repeat(20), String(n).padStart(20, '0'));
 
+/** GET /users/{login} requests: one per connect with an organization owner. */
+let ownerLookups = 0;
+
 const handlers = [
   http.get(`${API}/user`, () => HttpResponse.json(VIEWER, { headers: { 'x-github-api-version-selected': '2022-11-28' } })),
   // Logins are case-insensitive on GitHub.
-  http.get(`${API}/users/:login`, ({ params }) =>
-    String(params['login']).toLowerCase() === ORG.login ? HttpResponse.json(ORG) : HttpResponse.json({ message: 'Not Found' }, { status: 404 }),
-  ),
+  http.get(`${API}/users/:login`, ({ params }) => {
+    ownerLookups += 1;
+    return String(params['login']).toLowerCase() === ORG.login ? HttpResponse.json(ORG) : HttpResponse.json({ message: 'Not Found' }, { status: 404 });
+  }),
 ];
 
 let h: E2eHarness | undefined;
@@ -93,7 +97,7 @@ describe('several fine-grained tokens per GitHub account', () => {
 
     // The personal token, owner octocat: the legacy connection is offered, nothing is written yet.
     const asked = await post(h, cookie, body(1, 'octocat'));
-    expect(asked).toEqual({ status: 409, json: { error: 'legacy_owner_choice', connectionId: legacy, label: null, login: 'octocat' } });
+    expect(asked).toEqual({ status: 409, json: { error: 'legacy_owner_choice', connectionId: legacy, label: null, login: 'octocat', resourceOwner: null } });
     expect(keys(h)).toEqual([{ id: legacy, key: 'fg:octocat', owner: null }]);
 
     // "Replace": the same connection, re-keyed for its owner, its synced data kept.
@@ -103,9 +107,11 @@ describe('several fine-grained tokens per GitHub account', () => {
     expect(keys(h)).toEqual([{ id: legacy, key: 'fg:octocat:octocat', owner: 'octocat' }]);
     expect(coverageRows(h, legacy)).toBe(1);
 
-    // The organization token: a second connection, no prompt.
+    // The organization token: a second connection, no prompt. The owner is looked up once.
+    ownerLookups = 0;
     const org = await post(h, cookie, body(2, 'example-org'));
     expect(org.status).toBe(201);
+    expect(ownerLookups).toBe(1);
     const orgId = connectionOf(org).id;
     expect(orgId).not.toBe(legacy);
     expect(keys(h)).toEqual([
@@ -115,7 +121,7 @@ describe('several fine-grained tokens per GitHub account', () => {
 
     // Renewing the organization token (owner in any case) while it holds a credential asks first, then re-authorizes the same row.
     const renew = await post(h, cookie, body(3, 'Example-Org'));
-    expect(renew).toEqual({ status: 409, json: { error: 'would_replace', connectionId: orgId, label: null, login: 'octocat' } });
+    expect(renew).toEqual({ status: 409, json: { error: 'would_replace', connectionId: orgId, label: null, login: 'octocat', resourceOwner: 'example-org' } });
     const renewed = await post(h, cookie, body(3, 'Example-Org', 'replace'));
     expect(renewed.status).toBe(201);
     expect(connectionOf(renewed).id).toBe(orgId);

@@ -103,7 +103,7 @@ when it does not**. The extra values are part of the credential: they are stored
 it in `AuthValidation.resourceOwner`, and the server stores it in `provider_connection.resource_owner`.
 
 A token connect that would replace the credential of a live connection with the same natural key answers
-`409 would_replace` with `{ connectionId, label, login }`. If the validation returns a `legacyCredentialScopeKey` and
+`409 would_replace` with `{ connectionId, label, login, resourceOwner }`. If the validation returns a `legacyCredentialScopeKey` and
 only a connection with that key exists, it answers `409 legacy_owner_choice`. The client resubmits with
 `confirm: "replace"` (re-key and replace the token, keeping the connection's data) or `confirm: "add"` (a new
 connection). Connections in `needs_reauth` or `disabled` are repaired without asking.

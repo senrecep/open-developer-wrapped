@@ -270,6 +270,7 @@ function toConnectError(err: unknown): unknown {
     if (e.kind === 'AuthExpired') return new ConnectionError(422, 'auth_expired');
     if (e.kind === 'Forbidden') {
       if (e.cause === 'pending_approval' || e.cause === 'missing_scope') return new ConnectionError(422, e.cause);
+      if (e.detail !== undefined && KNOWN_CHECK_CODES.has(e.detail)) return new ConnectionError(422, e.detail);
       return new ConnectionError(422, 'connection_check_failed');
     }
     return new ConnectionError(502, 'provider_unavailable');
@@ -277,6 +278,11 @@ function toConnectError(err: unknown): unknown {
   // Route guard denials, DNS and socket errors: the provider could not be reached as configured.
   if (err instanceof Error && (err.name === 'RouteDeniedError' || 'code' in err)) return new ConnectionError(502, 'provider_unavailable');
   return err;
+}
+
+function withoutOwner(creds: Extract<Credentials, { kind: 'token' }>): Credentials {
+  const { resourceOwner: _owner, ...rest } = creds;
+  return rest;
 }
 
 const randomToken = () => randomBytes(32).toString('base64url');
@@ -426,7 +432,8 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     const sameAccount = o.connections
       .list()
       .filter((c) => c.provider === fields.provider && c.instanceBaseUrl === fields.instanceBaseUrl && c.externalAccountId === fields.externalAccountId);
-    const about = (c: ConnectionRecord) => ({ connectionId: c.id, label: c.label ?? null, login: c.login });
+    // The owner tells two fine-grained connections of one login apart in the question (null for a legacy one).
+    const about = (c: ConnectionRecord) => ({ connectionId: c.id, label: c.label ?? null, login: c.login, resourceOwner: c.resourceOwner ?? null });
     const same = sameAccount.find((c) => c.credentialScopeKey === fields.credentialScopeKey);
     if (same !== undefined) {
       if (!REPAIR_STATUSES.has(same.status) && confirm !== 'replace') throw new ConnectionError(409, 'would_replace', about(same));
@@ -459,7 +466,9 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     let validation: Awaited<ReturnType<AuthStrategy['validate']>>;
     let checkScopes: string[] | undefined;
     try {
-      adapter = await o.factory.adapterFor(target, inMemoryCredentials(target.id, creds), signal);
+      // The resource owner is looked up once, by the validate below: the check runs without it.
+      const checkCreds: Credentials = creds.kind === 'token' && creds.resourceOwner !== undefined ? withoutOwner(creds) : creds;
+      adapter = await o.factory.adapterFor(target, inMemoryCredentials(target.id, checkCreds), signal);
       const check = await adapter.validateConnection(signal);
       if (!check.ok) throw new ConnectionError(422, KNOWN_CHECK_CODES.has(check.code) ? check.code : 'connection_check_failed');
       checkScopes = check.scopes;
