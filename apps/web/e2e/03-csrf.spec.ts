@@ -14,3 +14,15 @@ test("healthz is reachable without auth", async ({ request }) => {
   expect(res.status()).toBe(200);
   expect(await res.json()).toEqual({ status: "ok" });
 });
+
+for (const method of ["PUT", "DELETE"] as const) {
+  test(`${method} /api/publications with a foreign Origin is rejected before any session check`, async ({ request }) => {
+    const res = await request.fetch("/api/publications/report-x", {
+      method,
+      headers: { Origin: "http://evil.example" },
+      ...(method === "PUT" ? { data: { options: {} } } : {}),
+    });
+    expect(res.status()).toBe(403);
+    expect(await res.json()).toEqual({ error: "csrf" });
+  });
+}

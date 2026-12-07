@@ -19,8 +19,8 @@ const tileOf = (page: Page, kind: string): Locator => page.locator(`.tile[data-s
 async function openDashboard(page: Page, mock: MockApi, model: unknown = mixed()) {
   mock.dashboard = model;
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Open Developer Wrapped", level: 1 })).toBeVisible();
-  await expect(page.locator(".tile")).toHaveCount(8);
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await expect(page.locator(".tiles > .tile")).toHaveCount(9);
 }
 
 test("fixture has one tile of every state", () => {
@@ -39,8 +39,11 @@ test("each tile state says what it is in words", async ({ page, mock }) => {
   await expect(zero).toContainText("None in this period");
 
   const partial = tileOf(page, "partial");
-  await expect(partial.locator(".tile-value")).toHaveText("≥ 12");
-  await expect(partial.locator(".tile-corner")).toHaveText("Partial");
+  // A lower bound: the ochre mark, "≥" and the number; screen readers hear "at least 12".
+  await expect(partial.locator(".tile-value .num")).toHaveText("12");
+  await expect(partial.locator(".tile-value")).toContainText("≥");
+  await expect(partial.locator(".tile-value .sr-only")).toHaveText("at least ");
+  await expect(partial.locator(".partial-mark")).toHaveCount(1);
   await expect(partial.getByText("octo-org/legacy-tools")).toBeHidden();
   await partial.getByText("2 repositories missing").click();
   await expect(partial.getByText("octo-org/legacy-tools")).toBeVisible();
@@ -114,20 +117,20 @@ test("the six tile states stay visually distinct without colour", async ({ page,
   expectPairwiseDistinct(await tileShots(page), "in grayscale with labels hidden");
 });
 
-test("the calendar toggle is hidden without contributions and switches locally with them", async ({ page, mock }) => {
+test("the calendar tabs are hidden without contributions and switch locally with them", async ({ page, mock }) => {
   await openDashboard(page, mock);
-  await expect(page.getByRole("group", { name: "Calendar source" })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Activity calendar" })).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "Calendar source" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: /^Daily observations/ })).toContainText("Activity calendar");
 
   const model = mixed();
   model.heatmap.contributions = readFixture("dashboard-contributions");
   await openDashboard(page, mock, model);
-  const toggle = page.getByRole("group", { name: "Calendar source" });
-  await expect(toggle).toBeVisible();
+  const tabs = page.getByRole("tablist", { name: "Calendar source" });
+  await expect(tabs).toBeVisible();
   const before = mock.callsTo("GET", "/api/dashboard").length;
-  await toggle.getByRole("button", { name: "Contribution calendar" }).click();
-  await expect(toggle.getByRole("button", { name: "Contribution calendar" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("heading", { name: "Contribution calendar" })).toBeVisible();
+  await tabs.getByRole("tab", { name: "Contribution calendar" }).click();
+  await expect(tabs.getByRole("tab", { name: "Contribution calendar" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "Contribution calendar" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Why the two calendars differ" })).toHaveAttribute("href", "/about-data#contributions");
   // The calendar source is a client-side switch: no new dashboard request.
   expect(mock.callsTo("GET", "/api/dashboard")).toHaveLength(before);

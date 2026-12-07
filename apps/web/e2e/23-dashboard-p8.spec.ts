@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, initialConnections, readFixture, stamp, test, type MockApi } from "./mock-api";
 
-// P8 dashboard additions: the co-authored commits tile beside the eight KPIs (never one of them), the filtered-mode
+// P8 dashboard additions: the co-authored commits tile beside the nine readings (never one of them), the filtered-mode
 // coverage caveat, and the cost-cap stop as a coverage reason. Synthetic data only.
 
 interface MixedFixture {
@@ -29,11 +29,11 @@ function p8Dashboard(coAuthoredState: Record<string, unknown> = { kind: "value",
 async function openDashboard(page: Page, mock: MockApi, model: unknown) {
   mock.dashboard = model;
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Open Developer Wrapped", level: 1 })).toBeVisible();
-  await expect(page.locator(".tiles > .tile")).toHaveCount(8);
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await expect(page.locator(".tiles > .tile")).toHaveCount(9);
 }
 
-test("the co-authored tile sits beside the eight KPIs with its note and trailer coverage", async ({ page, mock }) => {
+test("the co-authored tile sits beside the nine readings with its note and trailer coverage", async ({ page, mock }) => {
   await openDashboard(page, mock, p8Dashboard());
   const aside = page.locator('[data-aside="co_authored"] .tile');
   await expect(aside).toHaveCount(1);
@@ -81,7 +81,8 @@ test("a dashboard with only filtered repositories still shows the caveat", async
   const d = p8Dashboard();
   d.coverage.failingRepos = [];
   await openDashboard(page, mock, d);
-  await expect(page.locator(".banner.warning")).toHaveCount(0);
+  // No coverage problem line (a stale sync may still show its own status line).
+  await expect(page.locator("[data-coverage-problems]")).toHaveCount(0);
   await expect(page.locator("[data-coverage-caveats]")).toContainText("octo-org/monorepo");
 });
 
@@ -143,7 +144,7 @@ test("first sync in progress replaces the not-synced-yet text, the stale badge a
   await expect(aside).toContainText("Sync in progress.");
   await expect(aside).not.toContainText("Not synced yet.");
   await expect(aside.getByRole("link", { name: "Run a sync" })).toHaveCount(0);
-  const monthly = page.getByRole("heading", { name: "Commits by month" }).locator("..");
+  const monthly = page.getByRole("region", { name: "Monthly commits vs. normal" });
   await expect(monthly).toContainText("Sync in progress.");
   await expect(monthly.getByRole("link", { name: "Run a sync" })).toHaveCount(0);
 });
@@ -175,5 +176,5 @@ test("the dashboard leaves first-sync and loads the numbers when the run ends", 
   mock.dashboard = stamp(readFixture("dashboard-mixed"));
   await expect(page.getByText(FIRST_SYNC_TEXT)).toHaveCount(0, { timeout: 15_000 });
   await expect(page.getByText(/Last synced/)).toBeVisible();
-  await expect(page.locator(".tiles > .tile")).toHaveCount(8);
+  await expect(page.locator(".tiles > .tile")).toHaveCount(9);
 });

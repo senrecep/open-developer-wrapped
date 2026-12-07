@@ -133,3 +133,31 @@ test("the summary screen offers Replay, Print and a Share link to the composer, 
   await expect(screenHeading(page)).toHaveText(titles[0] ?? "");
   await expect(screenHeading(page)).toBeFocused();
 });
+
+// Record stamps mark personal records only, on exactly three screens; the other eight carry none.
+const STAMPED = ["busiest_day", "longest_streak", "busiest_month"];
+
+for (const persona of ["full", "partial"] as const) {
+  test(`${persona}: a record stamp appears only on the busiest day, longest streak and busiest month`, async ({ page, mock }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const view = await openPersona(page, mock, persona);
+    const stamped: string[] = [];
+    let screens = 0;
+    for (let i = 0; i < shownTitles(view).length; i += 1) {
+      if (i > 0) await page.keyboard.press("ArrowRight");
+      await expect(screenHeading(page)).toHaveText(shownTitles(view)[i] ?? "");
+      screens += 1;
+      const id = (await page.locator("[data-wrapped] [data-screen]").getAttribute("data-screen")) ?? "";
+      const stamp = page.locator("[data-wrapped] [data-record-stamp]");
+      if ((await stamp.count()) > 0) {
+        stamped.push(id);
+        await expect(stamp).toHaveCount(1);
+        await expect(stamp).toHaveText(/^RECORD · /);
+        // Personal records only: no ranking against other people, no percentiles.
+        await expect(stamp).not.toHaveText(/top|rank|%|percentile/i);
+      }
+    }
+    expect(screens).toBe(persona === "full" ? 11 : shownTitles(view).length);
+    expect([...stamped].sort()).toEqual([...STAMPED].sort());
+  });
+}

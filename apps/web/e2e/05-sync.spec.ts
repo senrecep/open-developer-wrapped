@@ -135,8 +135,8 @@ test("polls every 2 s while a run is active and stops on leaving", async ({ page
   await page.waitForTimeout(4_500);
   expect(gets()).toHaveLength(idle);
 
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Dashboard" }).click();
-  await expect(page.getByRole("heading", { name: "Open Developer Wrapped", level: 1 })).toBeVisible();
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Overview" }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
   const left = gets().length;
   await page.waitForTimeout(2_500);
   expect(gets()).toHaveLength(left);

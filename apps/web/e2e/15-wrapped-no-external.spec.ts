@@ -1,4 +1,4 @@
-import { expect, test } from "./mock-api";
+import { documentFontFamilies, expect, SELF_HOSTED_FONT_FAMILIES, test } from "./mock-api";
 import { forEachScreen, openPersona, PERSONAS, storeReport } from "./wrapped-helpers";
 
 // Privacy (§13.8): Wrapped loads nothing from another origin (no fonts, avatars, logos or analytics) and breaks no
@@ -13,7 +13,10 @@ test("every Wrapped request goes to the app's own origin and nothing violates th
   for (const persona of ["full", "partial", "quiet"] as const) {
     const view = await openPersona(page, mock, persona);
     await forEachScreen(page, view, async () => {
-      expect(await page.locator("[data-wrapped] [style]").count()).toBe(0);
+      // No inline style attribute in the app's own markup. (Playwright locators pierce shadow roots, so this uses
+      // querySelectorAll: NumberFlow sets custom properties on its shadow nodes through the CSSOM, which the CSP
+      // allows; a blocked style would show up in mock.consoleProblems below.)
+      expect(await page.evaluate(() => document.querySelectorAll("[data-wrapped] [style]").length)).toBe(0);
     });
   }
   await page.goto(storeReport(mock, "none", PERSONAS.no_data));
@@ -25,6 +28,6 @@ test("every Wrapped request goes to the app's own origin and nothing violates th
   expect([...new Set(mock.seen.map((r) => new URL(r.url).origin))]).toEqual([origin]);
   expect(mock.foreign).toEqual([]);
   expect(mock.consoleProblems).toEqual([]);
-  // No web font is loaded: the system font stack only.
-  expect(await page.evaluate(() => [...document.fonts].length)).toBe(0);
+  // Only the self-hosted families (same-origin files); no third-party web font.
+  expect(await documentFontFamilies(page)).toEqual([...SELF_HOSTED_FONT_FAMILIES]);
 });

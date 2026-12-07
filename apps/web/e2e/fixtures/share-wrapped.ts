@@ -129,3 +129,13 @@ export const SHARE_RESPONSES: Record<string, ShareResponse> = {
   "activity=show": response({ ...NONE, activity: "show" }),
   "activity=hide": response({ ...NONE, activity: "hide" }),
 };
+
+const SVG_DATA_URI_PREFIX = "data:image/svg+xml;charset=utf-8,";
+
+/** The SVG markup inside a preview <img> src (a percent-encoded SVG data URI). Throws on any other kind of src. */
+export function cardSvgFromSrc(src: string): string {
+  if (!src.startsWith(SVG_DATA_URI_PREFIX)) throw new Error(`the card preview is not an SVG data URI: ${src.slice(0, 40)}`);
+  const svg = decodeURIComponent(src.slice(SVG_DATA_URI_PREFIX.length));
+  if (!svg.startsWith("<svg ")) throw new Error("the card preview data URI does not hold an SVG document");
+  return svg;
+}

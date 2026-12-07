@@ -109,14 +109,16 @@ export interface MockRequest {
  * A mock answer: JSON by default; `raw` sends a body with its own content type instead (a file download), and
  * `headers` adds response headers (Retry-After, Content-Disposition).
  */
-export interface MockReply { status?: number; json: unknown; headers?: Record<string, string>; raw?: { contentType: string; body: string } }
+export interface MockReply { status?: number; json: unknown; headers?: Record<string, string>; raw?: { contentType: string; body: string | Buffer } }
 /** Return a reply to answer, or `undefined` to fall through to the next handler / the default behaviour. */
 export type MockHandler = (req: MockRequest) => MockReply | undefined;
 
 export interface SeenRequest { method: string; url: string; body: string | null }
 
 /** Paths owned by the P2-P6 screens. Everything under them is answered here; nothing reaches the real server. */
-const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos|wrapped|reports|share|account)(\/|$)/;
+const MOCKED_PATH = /^\/api\/(providers|connections|sync|identity|dashboard|repos|wrapped|reports|share|account|publications|public)(\/|$)/;
+/** A 1x1 transparent PNG: the default answer for the share card image, enough for an <img> to load. */
+const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
 /** The confirmation phrase of POST /api/account/delete-everything. */
 export const DELETE_PHRASE = "DELETE EVERYTHING";
 /** The instance a disconnected connection belonged to (documentation domain; the server reports it on DELETE). */
@@ -216,6 +218,13 @@ export class MockApi {
       if (m.type() === "error" && /Content Security Policy|Refused to/i.test(m.text())) this.consoleProblems.push(m.text());
     });
     page.on("pageerror", (e) => this.consoleProblems.push(`pageerror: ${e.message}`));
+    // Some CSP refusals (a blocked inline style set through the CSSOM, a font) never reach the console in every engine;
+    // the securitypolicyviolation event always fires, so it is reported as a console error the listener above catches.
+    await page.addInitScript(() => {
+      document.addEventListener("securitypolicyviolation", (e) => {
+        console.error(`Refused by Content Security Policy: ${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`);
+      });
+    });
   }
 
   private async handle(route: Route): Promise<void> {
@@ -258,6 +267,13 @@ export class MockApi {
     const wrapped = this.wrappedReply(req);
     if (wrapped) return wrapped;
     if (method === "GET" && (m = /^\/api\/share\/([^/]+)$/.exec(path))) return this.shareReply(decodeURIComponent(m[1] ?? ""), req);
+    if (method === "GET" && /^\/api\/share\/[^/]+\/card\.png$/.test(path)) {
+      return { json: null, headers: { "Cache-Control": "no-store" }, raw: { contentType: "image/png", body: TINY_PNG } };
+    }
+    // Publishing (a later slice): nothing is published unless a test overrides these.
+    if (method === "GET" && /^\/api\/publications\/[^/]+$/.test(path)) return { json: { publication: null } };
+    if ((method === "PUT" || method === "DELETE") && /^\/api\/publications\/[^/]+$/.test(path)) return err(404, "not_found");
+    if (method === "GET" && /^\/api\/public\/[^/]+$/.test(path)) return err(404, "not_found");
     if (method === "POST" && path === "/api/account/export") return this.exportReply(req.body);
     if (method === "POST" && path === "/api/account/delete-everything") return this.deleteEverythingReply(req.body);
     if (method === "GET" && (m = /^\/api\/connections\/([^/]+)\/opt-ins$/.exec(path))) {
@@ -621,3 +637,15 @@ export const test = base.extend<{ mock: MockApi }, { authState: Awaited<ReturnTy
 });
 
 export { expect };
+
+/**
+ * The only web fonts the app may register: the three self-hosted families of src/ui/fonts.css. They are served
+ * from the app's own origin (font-src 'self'; any foreign request already fails the `mock` fixture).
+ */
+export const SELF_HOSTED_FONT_FAMILIES = ["Fraunces", "IBM Plex Mono", "IBM Plex Sans"] as const;
+
+/** The distinct font families registered in document.fonts, sorted, quotes stripped. */
+export async function documentFontFamilies(page: Page): Promise<string[]> {
+  const families = await page.evaluate(() => [...document.fonts].map((f) => f.family.replace(/^["']|["']$/g, "")));
+  return [...new Set(families)].sort();
+}

@@ -27,9 +27,9 @@ async function serveEmptyInstance(page: Page): Promise<void> {
 
 test("the nav links to data settings and the screen has no WCAG 2.1 AA violations", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Data settings" }).click();
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Data", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/data$/);
-  await expect(page.getByRole("link", { name: "Data settings" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Data", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(exportSection(page).getByRole("heading", { level: 2, name: "Export my data" })).toBeVisible();
   await expect(deleteSection(page).getByRole("heading", { level: 2, name: "Delete everything" })).toBeVisible();
   await expect(exportSection(page)).toContainText("never contains passwords, sign-in sessions, passkeys or provider tokens");

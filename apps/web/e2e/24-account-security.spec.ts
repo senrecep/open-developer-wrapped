@@ -30,7 +30,7 @@ async function logOut(p: Page): Promise<void> {
 }
 
 async function openSecurity(p: Page): Promise<void> {
-  await p.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Security" }).click();
+  await p.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Security" }).click();
   await expect(p).toHaveURL(/\/settings\/security$/);
   await expect(p.getByRole("heading", { level: 1, name: "Security" })).toBeVisible();
   await expect(p.locator("[data-other-session-count]")).toBeVisible();

@@ -37,7 +37,7 @@ async function expectTokenNowhere(page: Page, mock: MockApi, token: string) {
 
 test("dashboard links to connections and sync", async ({ page, mock }) => {
   await page.goto("/");
-  const nav = page.getByRole("navigation", { name: "Main" });
+  const nav = page.getByRole("navigation", { name: "Primary" });
   await expect(nav.getByRole("link", { name: "Connections" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Sync" })).toBeVisible();
   await page.getByRole("link", { name: "Connect a code host" }).click();
@@ -230,7 +230,7 @@ test("device flow stops when the code expires and when the page is left", async 
   await card.getByRole("button", { name: "Start again with a device code" }).click();
   await expect(card.getByLabel("Device code")).toBeVisible();
   await expect.poll(() => mock.callsTo("POST", "/api/connections/device/poll").length).toBeGreaterThanOrEqual(2);
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Sync" }).click();
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Sync" }).click();
   await expect(page.getByRole("heading", { name: "Sync", level: 1 })).toBeVisible();
   const after = mock.callsTo("POST", "/api/connections/device/poll").length;
   await page.waitForTimeout(2_500);
@@ -435,8 +435,8 @@ test("polls every 2 s while a run is active, slows down when idle, stops on leav
   // Active again, then leave the page: the connections poll stops with the unmount.
   await connectionCard(page, idleConn.id).getByRole("button", { name: "Sync now" }).click();
   await expect(connectionCard(page, idleConn.id).getByRole("button", { name: "Cancel" })).toBeVisible();
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Dashboard" }).click();
-  await expect(page.getByRole("heading", { name: "Open Developer Wrapped", level: 1 })).toBeVisible();
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Overview" }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
   const leftAt = gets().length;
   await page.waitForTimeout(4_500);
   expect(gets()).toHaveLength(leftAt);

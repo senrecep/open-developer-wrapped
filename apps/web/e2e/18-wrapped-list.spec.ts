@@ -52,3 +52,19 @@ test("the {provider} token is resolved through capability-presentation", async (
   await expect(insight).not.toContainText("{provider}");
   await expect(insight).toContainText(/Most of your commits were on \S+/);
 });
+
+test("the list is a ruled table with Play, Share and Delete per snapshot, and a chosen scope is sent", async ({ page, mock }) => {
+  mock.wrappedList = { ...mock.wrappedList, reports: [{ id: "wr-old", kind: "wrapped", periodLabel: "2024", periodStart: "2024-01-01", periodEnd: "2024-12-31", createdAt: "2025-01-05T09:00:00.000Z" }] };
+  await page.goto("/wrapped");
+  const table = page.getByRole("table", { name: "Saved Wrapped snapshots" });
+  await expect(table.getByRole("columnheader")).toHaveCount(4);
+  await expect(table.getByRole("link", { name: "2024", exact: true })).toHaveAttribute("href", "/wrapped/wr-old");
+  await expect(table.getByRole("link", { name: "Play Wrapped 2024" })).toHaveAttribute("href", "/wrapped/wr-old");
+  await expect(table.getByRole("link", { name: "Share Wrapped 2024" })).toHaveAttribute("href", "/wrapped/wr-old/share");
+  await expect(table.getByRole("button", { name: "Delete Wrapped 2024" })).toBeVisible();
+
+  await page.getByLabel("Scope").selectOption("default_branch");
+  await page.getByRole("button", { name: "Create Wrapped" }).click();
+  await expect(page).toHaveURL(/\/wrapped\/wr-new-1$/);
+  expect(mock.callsTo("POST", "/api/wrapped").map((c) => c.body)).toEqual([{ year: 2025, scope: "default_branch" }]);
+});

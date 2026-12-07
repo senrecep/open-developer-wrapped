@@ -29,6 +29,7 @@ export default defineConfig({
       APP_ENCRYPTION_KEY_FILE: join(e2eDir, "secrets", "odw.key"),
       ODW_WEB_DIST: join(repoRoot, "apps/web/dist"),
       ODW_LOG_LEVEL: "warn",
+      ODW_E2E_GATE: "1",
       BETTER_AUTH_TELEMETRY: "0",
     },
   },
