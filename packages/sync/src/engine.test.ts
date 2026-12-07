@@ -492,6 +492,22 @@ describe('coverage report across repository renames (§12.6)', () => {
     expect(h.newEngine().coverage('k1')).toMatchObject({ reachableCount: 2, excludedCount: 0, unreachable: [] });
   });
 
+  it('does not report a repository as unreachable when a sibling connection of the same account reaches it', () => {
+    h = createHarness({ repos: [] });
+    h.addConnection('k1');
+    h.addConnection('k2', { externalAccountId: 'ext-k1', credentialScopeKey: 'fg:octocat:example-org' });
+    h.addConnection('k3', { externalAccountId: 'someone-else' });
+    const row = h.handle.sqlite.prepare(
+      `insert into coverage_item (connection_id, full_name, source, status, reason, last_checked_at) values (?, ?, 'membership', ?, ?, '2026-01-01T00:00:00.000Z')`,
+    );
+    row.run('k1', 'example-org/app', 'unreachable', 'not_found_or_no_access');
+    row.run('k1', 'example-org/lost', 'unreachable', 'not_found_or_no_access');
+    row.run('k2', 'example-org/app', 'reachable', null);
+    // Another account reaching a repository does not cover it.
+    row.run('k3', 'example-org/lost', 'reachable', null);
+    expect(h.engine.coverage('k1').unreachable.map((u) => u.fullName)).toEqual(['example-org/lost']);
+  });
+
   it('a renamed repository that is then lost reports only its new name as unreachable', async () => {
     h = createHarness({ repos: [repo(1), repo(2)] });
     await syncTwice(h, () => {

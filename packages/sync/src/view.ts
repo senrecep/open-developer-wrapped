@@ -175,7 +175,18 @@ export function buildCoverage(store: Store, registry: ProviderRegistry, connecti
         reason: CoverageReason;
         source: CoverageSource;
       }>(
-        "SELECT full_name, reason, source FROM coverage_item WHERE connection_id = ? AND status = 'unreachable' ORDER BY full_name",
+        // A repository this connection cannot reach is not a gap when another connection of the same account (for
+        // example a second fine-grained token for another resource owner) reaches it.
+        `SELECT ci.full_name, ci.reason, ci.source FROM coverage_item ci
+         WHERE ci.connection_id = ? AND ci.status = 'unreachable'
+           AND NOT EXISTS (
+             SELECT 1 FROM coverage_item other
+             JOIN provider_connection sib ON sib.id = other.connection_id
+             JOIN provider_connection me ON me.id = ci.connection_id
+             WHERE other.full_name = ci.full_name AND other.status = 'reachable' AND sib.id <> me.id
+               AND sib.provider = me.provider AND sib.instance_base_url = me.instance_base_url
+               AND sib.external_account_id = me.external_account_id)
+         ORDER BY ci.full_name`,
         connectionId,
       )
       .map((u) => ({
