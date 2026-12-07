@@ -10,21 +10,71 @@ export type TileState =
   | { kind: 'unavailable'; reason: string; providerIds: ProviderId[]; caveat: string | null; aboutHref: string }
   | { kind: 'not_collected'; reason: NotCollectedReason; cta: { label: string; href: string } }
   | { kind: 'identity_unresolved'; cta: { label: string; href: '/identity' } };
-export interface TileModel { id: KpiId; label: string; state: TileState; detail: string | null; aboutHref: string }
+/**
+ * Dashboard reading ids: the Wrapped/share KPI ids plus `prs_opened`. KpiId itself stays pinned because the Wrapped
+ * summary and share card map over it exhaustively.
+ */
+export type DashboardKpiId = KpiId | 'prs_opened';
+export interface TileModel {
+  id: DashboardKpiId; label: string; state: TileState; detail: string | null; aboutHref: string;
+  /** Additive: short unit beside the value ('days', 'PRs reviewed'). */
+  unit?: string | null;
+  /** Additive: methodology footnote shown under the reading row. */
+  footnote?: string | null;
+}
+/** One calendar month of the period. Months after the period end are present with `elapsed: false` and value 0. */
+export interface MonthlyPoint { month: string /* YYYY-MM */; label: string; value: number; elapsed: boolean; record: boolean }
+export interface MonthlyModel {
+  points: MonthlyPoint[];
+  total: number;
+  /** total / elapsedMonths (mean of observed months). */
+  normal: number;
+  normalLabel: 'mean of observed months';
+  elapsedMonths: number;
+}
+export interface LanguageRow { language: string; /** fraction of detected activity, 0..1 */ share: number; /** whole percent; rows sum to exactly 100 */ percent: number }
+export interface LanguagesModel {
+  /** Top six detected languages plus 'Other' (the rest), sorted by share; percents sum to 100; no zero rows. */
+  shares: LanguageRow[];
+  approximate: boolean;
+  caption: string;
+  /** Activity in repositories without any language data, kept out of the band. Null when there is none. */
+  notDetected: { share: number; percent: number; repoCount: number; reason: string } | null;
+}
+export interface RecordsModel {
+  busiestDay: { date: CivilDate; count: number } | null;
+  longestStreak: { days: number; start: CivilDate; end: CivilDate } | null;
+  busiestMonth: { month: string; count: number } | null;
+  busiestWeek: { start: CivilDate; count: number } | null;
+  currentStreak: { days: number; start: CivilDate } | null;
+}
+export interface ProviderBandModel {
+  /** Partition of the counted commits by the set of providers that saw each commit (overlap cells have 2+ ids). */
+  segments: Array<{ providerIds: ProviderId[]; commits: number }>;
+  total: number;
+}
+export interface TopRepoRow { label: string; fullNames: string[]; commits: number; prs: number; /** commits / commits KPI */ share: number; primaryLanguage: string | null; activeDays: number }
 export interface ChartPoint { key: string; label: string; value: number }
 export interface HeatmapModel { source: 'activity' | 'contributions'; calendarLabel: string; caveat: string | null; weeks: Array<Array<{ date: CivilDate; count: number; level: 0 | 1 | 2 | 3 | 4 } | null>> }
 export type Section<T> = { state: 'ready'; data: T } | { state: 'empty'; message: string } | { state: 'unavailable'; reason: string; caveat: string | null } | { state: 'not_collected'; reason: NotCollectedReason; cta: { label: string; href: string } };
 export interface DashboardViewModel {
   schemaVersion: 1; configHash: string; state: 'empty' | 'ready';
   header: { period: { kind: 'year' | 'month' | 'custom'; start: CivilDate; endExclusive: CivilDate; label: string }; availableYears: number[]; scope: RepoScope | 'mixed'; providers: Array<{ connectionId: ConnectionId; providerId: ProviderId; selected: boolean }>; lastSyncAt: InstantUtc | null; stale: boolean };
-  kpis: TileModel[]; // exactly 8, in KpiId order
+  kpis: TileModel[]; // exactly 9, in DASHBOARD_KPI_ORDER
+  /** The six readings of the headline row, in display order. */
+  headline: DashboardKpiId[];
   heatmap: { activity: HeatmapModel; contributions: HeatmapModel | null };
-  monthly: Section<ChartPoint[]>; punchCard: Section<{ weekdays: string[]; cells: number[][]; max: number }>;
-  topRepos: Section<Array<{ label: string; fullNames: string[]; commits: number; prs: number }>>;
-  languages: Section<{ shares: Array<{ language: string; share: number }>; approximate: boolean; caption: string }>;
+  monthly: Section<MonthlyModel>; punchCard: Section<{ weekdays: string[]; cells: number[][]; max: number }>;
+  topRepos: Section<{ rows: TopRepoRow[]; /** active repositories in the period */ totalRepos: number }>;
+  languages: Section<LanguagesModel>;
+  records: Section<RecordsModel>;
   prFunnel: Section<{ opened: number; merged: number; closed: number; open: number; draft: number; mergedDateUnknown: number }>;
   prLifetime: Section<{ medianHours: number; p90Hours: number }>;
-  reviewDonut: Section<Array<{ state: string; count: number }>>;
+  /** byState sums to `total` (review submissions); `prsReviewed` is the distinct pull requests they were on. */
+  reviewDonut: Section<{ byState: Array<{ state: string; count: number }>; total: number; prsReviewed: number | null }>;
+  /** Null when commits are unavailable. Sums to the commits reading. */
+  providerBand: ProviderBandModel | null;
+  /** Per connection; a commit seen by two connections counts in both. */
   providerSplit: Array<{ connectionId: ConnectionId; providerId: ProviderId; commits: number | null; prsMerged: number | null; reviewsGiven: number | null }>;
   coverage: {
     ratio: number | null; blocking: boolean; failingRepos: Array<{ fullName: string; reason: string }>;

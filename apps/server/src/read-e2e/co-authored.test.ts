@@ -7,6 +7,7 @@ import { capabilities } from '@odw/analytics/test-support';
 import { analyticsSettings, type AnalyticsScope } from '@odw/db';
 import type { BranchDTO, CommitDTO } from '@odw/provider-sdk';
 import { commit, createHarness, repo, sha, type Harness } from '@odw/sync/test-support';
+import { DASHBOARD_KPI_ORDER } from '@odw/reports';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createP2Harness, type P2Harness } from '../test-support/p2-harness.js';
 
@@ -154,7 +155,7 @@ describe.each(['all_branches', 'default_branch'] as const)('co-authored commits 
       detail: 'trailers read in 1 of 2 repositories',
       aboutHref: '/about-data#co-authored',
     });
-    expect(view.kpis).toHaveLength(8);
+    expect(view.kpis).toHaveLength(DASHBOARD_KPI_ORDER.length);
     expect(view.kpis.find((k) => k.id === 'commits')?.state).toEqual({ kind: 'value', value: OWN_2026, display: String(OWN_2026) });
 
     // The same world without any co-author information: identical KPIs, and the tile is not collected.

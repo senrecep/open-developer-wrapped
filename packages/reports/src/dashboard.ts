@@ -9,9 +9,25 @@ import {
   type AnalyticsParams,
   type AnalyticsResult,
   type ConnectionInfo,
+  OTHER_NONE,
+  monthsIn,
   type StreakResult,
 } from '@odw/analytics';
-import type { ChartPoint, CoAuthoredTile, DashboardViewModel, HeatmapModel, KpiId, Section, TileModel, TileState } from './types.js';
+import { buildRecords, recordsEmpty } from './dashboard-records.js';
+import type {
+  CoAuthoredTile,
+  DashboardKpiId,
+  DashboardViewModel,
+  HeatmapModel,
+  KpiId,
+  LanguageRow,
+  LanguagesModel,
+  MonthlyModel,
+  ProviderBandModel,
+  Section,
+  TileModel,
+  TileState,
+} from './types.js';
 
 export const KPI_ORDER: readonly KpiId[] = ['commits', 'active_days', 'current_streak', 'longest_streak', 'active_repos', 'prs_merged', 'reviews_given', 'lines_changed'];
 
@@ -36,6 +52,34 @@ export const KPI_CAPABILITY: Readonly<Record<KpiId, CapabilityKey>> = {
   prs_merged: 'pullRequests',
   reviews_given: 'reviews',
   lines_changed: 'commitStats',
+};
+
+/** Dashboard readings: KPI_ORDER plus `prs_opened` (Wrapped and the share card keep KPI_ORDER). */
+export const DASHBOARD_KPI_ORDER: readonly DashboardKpiId[] = [
+  'commits',
+  'active_days',
+  'current_streak',
+  'longest_streak',
+  'active_repos',
+  'prs_opened',
+  'prs_merged',
+  'reviews_given',
+  'lines_changed',
+];
+/** The six readings of the headline row. */
+export const HEADLINE_KPIS: readonly DashboardKpiId[] = ['commits', 'active_days', 'longest_streak', 'prs_opened', 'prs_merged', 'reviews_given'];
+export const DASHBOARD_KPI_LABELS: Readonly<Record<DashboardKpiId, string>> = { ...KPI_LABELS, prs_opened: 'Pull requests opened' };
+const DASHBOARD_KPI_CAPABILITY: Readonly<Record<DashboardKpiId, CapabilityKey>> = { ...KPI_CAPABILITY, prs_opened: 'pullRequests' };
+const KPI_UNITS: Readonly<Record<DashboardKpiId, string | null>> = {
+  commits: null,
+  active_days: 'days',
+  current_streak: 'days',
+  longest_streak: 'days',
+  active_repos: null,
+  prs_opened: null,
+  prs_merged: null,
+  reviews_given: 'PRs reviewed',
+  lines_changed: null,
 };
 
 /** KPIs that are lower bounds when sync coverage has gaps. */
@@ -103,23 +147,23 @@ function unsupportedBy(ctx: Ctx, cap: CapabilityKey): { providerIds: string[]; c
   return { providerIds, caveat };
 }
 
-function failureTile(ctx: Ctx, id: KpiId, f: Failure): TileState {
+function failureTile(ctx: Ctx, id: DashboardKpiId, f: Failure): TileState {
   if (f.status === 'not_collected') {
     const reason = f.reason ?? 'not_synced_yet';
     return { kind: 'not_collected', reason, cta: notCollectedCta(reason) };
   }
   if (f.reason === 'identity_unresolved') return { kind: 'identity_unresolved', cta: { ...IDENTITY_CTA } };
   if (f.reason === 'zero_denominator') return { kind: 'value', value: 0, display: '0' };
-  const { providerIds, caveat } = unsupportedBy(ctx, KPI_CAPABILITY[id]);
+  const { providerIds, caveat } = unsupportedBy(ctx, DASHBOARD_KPI_CAPABILITY[id]);
   return { kind: 'unavailable', reason: f.reason, providerIds, caveat, aboutHref: aboutHref(id) };
 }
 
-function tileState(ctx: Ctx, id: KpiId, a: Availability<number>, r: AnalyticsResult): TileState {
+function tileState(ctx: Ctx, id: DashboardKpiId, a: Availability<number>, r: AnalyticsResult): TileState {
   if (a.status !== 'available') return failureTile(ctx, id, a);
   if (a.value === 0) return { kind: 'zero' };
   const ratio = r.coverage.ratio.status === 'available' ? r.coverage.ratio.value : null;
   const gap = r.coverage.blocking || (ratio !== null && ratio < 1);
-  if (PARTIAL_KPIS.has(id) && gap) {
+  if (id !== 'prs_opened' && PARTIAL_KPIS.has(id) && gap) {
     return {
       kind: 'partial',
       lowerBound: a.value,
@@ -153,39 +197,69 @@ export function staleDetail(lastSyncAt: InstantUtc | null): string {
 }
 
 /**
- * Detail for a lines total that covers only some commits (for example a connection whose line stats are opt-in and
- * off): 'line stats for 120 of 150 commits'. Null when every eligible commit has stats or the value is unavailable.
+ * Detail for a lines total measured on fewer commits than the commits reading: 'Line stats for 8,375 of 8,398
+ * commits'. `available` = commits with line stats, `eligible` = commits with a parent to diff against (root commits
+ * have none), `commitsTotal` = the commits reading. Null when every counted commit has stats.
  */
-export function linesCoverageDetail(added: Availability<Measured<number>>): string | null {
-  if (added.status !== 'available') return null;
-  const { available: n, total } = added.value.coverage;
-  if (total === 0 || n >= total) return null;
-  return `line stats for ${formatNumber(n)} of ${formatNumber(total)} commits`;
+export function linesCoverageDetail(available: number, eligible: number, commitsTotal: number): string | null {
+  if (commitsTotal === 0 || available >= commitsTotal) return null;
+  void eligible;
+  return `Line stats for ${formatNumber(available)} of ${formatNumber(commitsTotal)} commits`;
+}
+
+/** Why the lines total covers fewer commits than the commits reading; null when nothing is missing. */
+export function linesCoverageFootnote(available: number, eligible: number, commitsTotal: number): string | null {
+  const parts: string[] = [];
+  const roots = commitsTotal - eligible;
+  const withoutStats = eligible - available;
+  if (roots > 0) parts.push(`${formatNumber(roots)} initial ${roots === 1 ? 'commit has' : 'commits have'} no parent to diff`);
+  if (withoutStats > 0) parts.push(`${formatNumber(withoutStats)} ${withoutStats === 1 ? 'commit' : 'commits'} without stats`);
+  return parts.length === 0 ? null : `${parts.join('; ')}.`;
+}
+
+function linesCoverage(r: AnalyticsResult): { available: number; eligible: number; commitsTotal: number } | null {
+  const a = r.lines.added;
+  const t = r.commits.total;
+  if (a.status !== 'available' || t.status !== 'available') return null;
+  return { available: a.value.coverage.available, eligible: a.value.coverage.total, commitsTotal: t.value.value };
 }
 
 function kpis(ctx: Ctx, r: AnalyticsResult): TileModel[] {
-  const values: Record<KpiId, Availability<number>> = {
+  const values: Record<DashboardKpiId, Availability<number>> = {
     commits: map(r.commits.total, (m) => m.value),
     active_days: r.activity.activeDays,
     current_streak: map(r.activity.currentStreak, (s) => s.length),
     longest_streak: map(r.activity.longestStreak, (s) => s.length),
     active_repos: r.repos.active,
+    prs_opened: r.pullRequests.authored,
     prs_merged: r.pullRequests.merged,
     reviews_given: r.reviews.prsReviewed,
     lines_changed: sumLines(r.lines.added, r.lines.deleted),
   };
   const current = r.activity.currentStreak;
-  const details: Record<KpiId, string | null> = {
+  const lines = linesCoverage(r);
+  const events = r.reviews.reviewEvents;
+  const details: Record<DashboardKpiId, string | null> = {
     commits: null,
-    active_days: null,
+    active_days: r.activity.activeDays.status === 'available' ? `of ${formatNumber(r.period.elapsedDays)} days` : null,
     current_streak: current.status === 'available' && current.value.stale ? staleDetail(current.value.lastSyncAt) : null,
     longest_streak: longestStreakDetail(r.activity.longestStreak),
     active_repos: null,
+    prs_opened: null,
     prs_merged: null,
-    reviews_given: null,
-    lines_changed: linesCoverageDetail(r.lines.added),
+    reviews_given: events.status === 'available' ? `${formatNumber(events.value)} review ${events.value === 1 ? 'submission' : 'submissions'}` : null,
+    lines_changed: lines === null ? null : linesCoverageDetail(lines.available, lines.eligible, lines.commitsTotal),
   };
-  return KPI_ORDER.map((id) => ({ id, label: KPI_LABELS[id], state: tileState(ctx, id, values[id], r), detail: details[id], aboutHref: aboutHref(id) }));
+  const linesFootnote = lines === null ? null : linesCoverageFootnote(lines.available, lines.eligible, lines.commitsTotal);
+  return DASHBOARD_KPI_ORDER.map((id) => ({
+    id,
+    label: DASHBOARD_KPI_LABELS[id],
+    state: tileState(ctx, id, values[id], r),
+    detail: details[id],
+    aboutHref: aboutHref(id),
+    unit: KPI_UNITS[id],
+    footnote: id === 'lines_changed' ? linesFootnote : null,
+  }));
 }
 
 export const CO_AUTHORED_LABEL = 'Co-authored commits';
@@ -350,6 +424,88 @@ function lastSync(selected: readonly ConnectionInfo[]): InstantUtc | null {
   return best;
 }
 
+const MONTH_SHORT = MONTH_NAMES.map((m) => m.slice(0, 3));
+
+/**
+ * Every calendar month of the period (a year always has 12). Months starting on or after the period end are not
+ * elapsed and carry 0. normal = total / elapsed months; the record is the largest elapsed month (ties: earliest),
+ * only when the total is above 0.
+ */
+export function monthlyModel(byMonth: ReadonlyArray<{ month: string; count: number }>, start: CivilDate, endExclusive: CivilDate, periodEnd: CivilDate): MonthlyModel {
+  const counts = new Map(byMonth.map((m) => [m.month, m.count]));
+  const months = monthsIn(start, endExclusive);
+  const points = months.map((month) => {
+    const elapsed = `${month}-01` < periodEnd;
+    return { month, label: MONTH_SHORT[Number(month.slice(5, 7)) - 1] ?? month, value: elapsed ? (counts.get(month) ?? 0) : 0, elapsed, record: false };
+  });
+  const total = points.reduce((s, p) => s + p.value, 0);
+  const elapsedMonths = points.filter((p) => p.elapsed).length;
+  if (total > 0) {
+    let best = -1;
+    points.forEach((p, i) => {
+      if (p.elapsed && (best < 0 || p.value > (points[best]?.value ?? 0))) best = i;
+    });
+    const rec = points[best];
+    if (rec !== undefined) rec.record = true;
+  }
+  return { points, total, normal: elapsedMonths === 0 ? 0 : total / elapsedMonths, normalLabel: 'mean of observed months', elapsedMonths };
+}
+
+/**
+ * Largest-remainder rounding of non-negative weights to integer parts summing to exactly `units` (ties: the earlier
+ * index). Returns all zeros when the weights sum to 0.
+ */
+export function largestRemainder(weights: readonly number[], units: number): number[] {
+  const sum = weights.reduce((s, w) => s + w, 0);
+  if (!(sum > 0)) return weights.map(() => 0);
+  const exact = weights.map((w) => (w / sum) * units);
+  const out = exact.map((x) => Math.floor(x));
+  let left = units - out.reduce((s, x) => s + x, 0);
+  const order = exact.map((x, i) => ({ i, rem: x - Math.floor(x) })).sort((a, b) => b.rem - a.rem || a.i - b.i);
+  for (const { i } of order) {
+    if (left <= 0) break;
+    out[i] = (out[i] ?? 0) + 1;
+    left -= 1;
+  }
+  return out;
+}
+
+export const LANGUAGE_TOP_N = 6;
+export const OTHER_LANGUAGES = 'Other';
+export const NOT_DETECTED_REASON = 'These repositories carry no language data (some providers only report a language the owner set, and none was set).';
+export const ALL_NOT_DETECTED_MESSAGE = `No language detected for this period. ${NOT_DETECTED_REASON}`;
+
+/**
+ * Detected languages, top six plus 'Other', as shares of detected activity whose whole percents sum to exactly 100
+ * (largest remainder); zero rows dropped. Activity in repositories without language data is reported apart.
+ */
+export function languagesModel(shares: ReadonlyArray<{ language: string; share: number }>, meta: { approximate: boolean; caption: string; noneRepoCount: number }): LanguagesModel {
+  const none = shares.find((s) => s.language === OTHER_NONE)?.share ?? 0;
+  const detected = shares.filter((s) => s.language !== OTHER_NONE && s.share > 0).sort((a, b) => b.share - a.share || (a.language < b.language ? -1 : a.language > b.language ? 1 : 0));
+  const detectedSum = detected.reduce((s, x) => s + x.share, 0);
+  const top = detected.slice(0, LANGUAGE_TOP_N);
+  const rest = detected.slice(LANGUAGE_TOP_N).reduce((s, x) => s + x.share, 0);
+  const rows = [...top.map((x) => ({ language: x.language, w: x.share })), ...(rest > 0 ? [{ language: OTHER_LANGUAGES, w: rest }] : [])];
+  const pct = largestRemainder(rows.map((x) => x.w), 100);
+  const out: LanguageRow[] = rows
+    .map((x, i) => ({ language: x.language, share: detectedSum > 0 ? x.w / detectedSum : 0, percent: pct[i] ?? 0 }))
+    .filter((x) => x.percent > 0);
+  return {
+    shares: out,
+    approximate: meta.approximate,
+    caption: meta.caption,
+    notDetected: none > 0 ? { share: none, percent: Math.round(none * 1000) / 10, repoCount: meta.noneRepoCount, reason: NOT_DETECTED_REASON } : null,
+  };
+}
+
+/** Commits partitioned by the providers that saw them; segments sum to the commits reading. */
+export function providerBand(r: AnalyticsResult): ProviderBandModel | null {
+  const v = r.commits.venn;
+  if (v.status !== 'available') return null;
+  const segments = v.value.filter((c) => c.count > 0).map((c) => ({ providerIds: [...c.providers], commits: c.count }));
+  return { segments, total: segments.reduce((s, x) => s + x.commits, 0) };
+}
+
 export function buildDashboard(
   input: AnalyticsInput,
   params: AnalyticsParams,
@@ -379,6 +535,7 @@ export function buildDashboard(
       stale: syncAt === null || Date.parse(params.now) - Date.parse(syncAt) > STALE_MS,
     },
     kpis: kpis(c, r),
+    headline: [...HEADLINE_KPIS],
     // The provider's own contribution calendar is not built from commit dates, so only the activity heatmap gets the
     // date-kind caveat.
     heatmap: { activity, contributions: contributionsHeatmap(c, r, params) },
@@ -388,7 +545,7 @@ export function buildDashboard(
       r.commits.byMonth,
       (ms) => ms.every((m) => m.count === 0),
       'No commits in this period.',
-      (ms): ChartPoint[] => ms.map((m) => ({ key: m.month, label: (MONTH_NAMES[Number(m.month.slice(5, 7)) - 1] ?? m.month).slice(0, 3), value: m.count })),
+      (ms) => monthlyModel(ms, r.period.start, r.period.endExclusive, r.period.periodEnd),
     ),
     punchCard: withCaveat(section(
       c,
@@ -408,16 +565,25 @@ export function buildDashboard(
       r.repos.top,
       (ls) => ls.length === 0,
       'No repository activity in this period.',
-      (ls) => ls.map((l) => ({ label: l.label, fullNames: [...l.fullNames], commits: l.commits, prs: l.prs })),
+      (ls) => {
+        const details = new Map(value(r.repos.details ?? { status: 'available', value: [] }, []).map((d) => [d.lineageId, d]));
+        const commitsTotal = r.commits.total.status === 'available' ? r.commits.total.value.value : 0;
+        return {
+          rows: ls.map((l) => ({
+            label: l.label,
+            fullNames: [...l.fullNames],
+            commits: l.commits,
+            prs: l.prs,
+            share: commitsTotal > 0 ? l.commits / commitsTotal : 0,
+            primaryLanguage: details.get(l.lineageId)?.primaryLanguage ?? null,
+            activeDays: details.get(l.lineageId)?.activeDays ?? 0,
+          })),
+          totalRepos: value(r.repos.active, ls.length),
+        };
+      },
     ),
-    languages: section(
-      c,
-      'languages',
-      r.languages,
-      (m) => m.value.shares.length === 0,
-      'No language data for this period.',
-      (m) => ({ shares: m.value.shares.map((s) => ({ language: s.language, share: s.share })), approximate: m.value.approximate, caption: m.value.caption }),
-    ),
+    languages: languagesSection(c, r),
+    records: section(c, 'commits', buildRecords(r.activity), recordsEmpty, 'No records yet for this period.', (x) => x),
     prFunnel: section(
       c,
       'pullRequests',
@@ -450,8 +616,13 @@ export function buildDashboard(
       r.reviews.byState,
       (xs) => xs.length === 0,
       'No reviews in this period.',
-      (xs) => xs.map((x) => ({ state: x.state, count: x.count })),
+      (xs) => ({
+        byState: xs.map((x) => ({ state: x.state, count: x.count })),
+        total: value(r.reviews.reviewEvents, xs.reduce((s, x) => s + x.count, 0)),
+        prsReviewed: orNull(r.reviews.prsReviewed),
+      }),
     ),
+    providerBand: providerBand(r),
     providerSplit: r.perConnection.map((p) => ({
       connectionId: p.connectionId,
       providerId: p.providerId,
@@ -469,4 +640,14 @@ export function buildDashboard(
     dateKindCaveat: dateCaveat,
     coAuthored: coAuthoredTile(c, r),
   };
+}
+
+function languagesSection(c: Ctx, r: AnalyticsResult): Section<LanguagesModel> {
+  const a = r.languages;
+  if (a.status !== 'available') return failureSection(c, 'languages', a);
+  const m = a.value.value;
+  if (m.shares.length === 0) return { state: 'empty', message: 'No language data for this period.' };
+  const model = languagesModel(m.shares, { approximate: m.approximate, caption: m.caption, noneRepoCount: m.noneRepoCount ?? 0 });
+  if (model.shares.length === 0) return { state: 'empty', message: ALL_NOT_DETECTED_MESSAGE };
+  return { state: 'ready', data: model };
 }

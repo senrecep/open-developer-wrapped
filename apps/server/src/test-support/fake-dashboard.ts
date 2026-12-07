@@ -10,7 +10,8 @@ export interface FakeDashboard {
   state?: 'empty' | 'ready';
 }
 
-const KPI_IDS = ['commits', 'active_days', 'current_streak', 'longest_streak', 'active_repos', 'prs_merged', 'reviews_given', 'lines_changed'] as const;
+const KPI_IDS = ['commits', 'active_days', 'current_streak', 'longest_streak', 'active_repos', 'prs_opened', 'prs_merged', 'reviews_given', 'lines_changed'] as const;
+const HEADLINE = ['commits', 'active_days', 'longest_streak', 'prs_opened', 'prs_merged', 'reviews_given'] as const;
 
 const EMPTY_SECTION = { state: 'empty', message: 'No data' } as const;
 
@@ -37,14 +38,17 @@ export function createFakeDashboard(): FakeDashboard {
           stale: false,
         },
         kpis: KPI_IDS.map((id) => ({ id, label: id, state: { kind: 'zero' as const }, detail: null, aboutHref: `/about#${id}` })),
+        headline: [...HEADLINE],
         heatmap: { activity: heatmap, contributions: null },
         monthly: EMPTY_SECTION,
         punchCard: EMPTY_SECTION,
         topRepos: EMPTY_SECTION,
         languages: EMPTY_SECTION,
+        records: EMPTY_SECTION,
         prFunnel: EMPTY_SECTION,
         prLifetime: EMPTY_SECTION,
         reviewDonut: EMPTY_SECTION,
+        providerBand: null,
         providerSplit: [],
         coverage: { ratio: null, blocking: false, failingRepos: [] },
         syncIssues: ctx.syncIssues,

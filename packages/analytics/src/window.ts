@@ -5,6 +5,20 @@ import { isCounted, type CommitFact, type Facts } from './facts.js';
 import type { Lineage } from './selection.js';
 import type { AnalyticsParams, LineageCount } from './types.js';
 
+/** Distinct local commit dates per lineage in the window (counted commits credited to the lineage). */
+export function lineageActiveDays(facts: Facts, w: Window): Map<string, number> {
+  const days = new Map<string, Set<string>>();
+  for (const c of countedIn(facts, w)) {
+    for (const r of c.creditedRepos) {
+      const id = facts.selection.lineageOf(r).id;
+      let set = days.get(id);
+      if (set === undefined) days.set(id, (set = new Set()));
+      set.add(c.date);
+    }
+  }
+  return new Map([...days].map(([id, set]) => [id, set.size]));
+}
+
 export interface Window {
   start: CivilDate;
   endExclusive: CivilDate;

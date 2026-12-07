@@ -22,7 +22,7 @@ import { coAuthoredCommits } from './co-authored.js';
 import { computeCoverage } from './coverage.js';
 import { buildFacts, type CommitFact, type Facts } from './facts.js';
 import { buildGate, gated, isIdentityUnresolved, type Gate } from './gates.js';
-import { computeLanguages } from './languages.js';
+import { computeLanguages, primaryLanguageOf } from './languages.js';
 import { currentRun, longestStreak, runsOf } from './streaks.js';
 import type {
   ActivityMetrics,
@@ -46,6 +46,7 @@ import {
   activeDaysIn,
   countedIn,
   inWindow,
+  lineageActiveDays,
   lineageRanking,
   makeWindow,
   mergedIn,
@@ -544,6 +545,12 @@ export function computeWithFacts(input: AnalyticsInput, params: AnalyticsParams)
     repos: {
       active: gated(commitGate, () => available(ranking.filter((l) => l.commits > 0 || l.prs > 0).length)),
       top: gated(commitGate, () => available(ranking.slice(0, 10))),
+      details: gated(commitGate, () => {
+        const days = lineageActiveDays(facts, w);
+        return available(
+          ranking.slice(0, 10).map((l) => ({ lineageId: l.lineageId, activeDays: days.get(l.lineageId) ?? 0, primaryLanguage: primaryLanguageOf(input, l.repositoryIds, w.periodEnd) })),
+        );
+      }),
     },
     languages: gated(gate.check('languages'), () => computeLanguages(input, facts, w)),
     contributions: contributions(input, gate, w),

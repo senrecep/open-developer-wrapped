@@ -1,6 +1,6 @@
 // GET /api/dashboard over the real app: session-guarded, query-validated, built from the database only.
 import { user } from '@odw/db';
-import { KPI_ORDER } from '@odw/reports';
+import { DASHBOARD_KPI_ORDER } from '@odw/reports';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createFakeDashboard } from '../../test-support/fake-dashboard.js';
 import { createP2Harness, type P2Harness, type P2HarnessOptions } from '../../test-support/p2-harness.js';
@@ -26,14 +26,14 @@ interface ViewJson {
 }
 
 describe('GET /api/dashboard', () => {
-  it('returns the eight KPIs for the seeded database', async () => {
+  it('returns the nine readings for the seeded database', async () => {
     const { h, cookie } = await setup();
     const res = await h.get('/api/dashboard?year=2026', cookie);
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('no-store');
     const view = (await res.json()) as ViewJson;
     expect(view.state).toBe('ready');
-    expect(view.kpis.map((k) => k.id)).toEqual([...KPI_ORDER]);
+    expect(view.kpis.map((k) => k.id)).toEqual([...DASHBOARD_KPI_ORDER]);
     expect(view.kpis.find((k) => k.id === 'commits')?.state).toMatchObject({ kind: 'value', value: 5 });
     expect(view.header.availableYears).toEqual([2025, 2026]);
     expect(h.engine.calls).toEqual({ requestSync: [], cancelConnection: [], cancelRun: [], reattribute: [] });
@@ -43,7 +43,7 @@ describe('GET /api/dashboard', () => {
     const { h, cookie } = await setup({ seed: false });
     const view = (await (await h.get('/api/dashboard', cookie)).json()) as ViewJson;
     expect(view.state).toBe('empty');
-    expect(view.kpis).toHaveLength(8);
+    expect(view.kpis).toHaveLength(9);
     expect(view.header.period).toMatchObject({ start: '2026-01-01', endExclusive: '2027-01-01' });
   });
 

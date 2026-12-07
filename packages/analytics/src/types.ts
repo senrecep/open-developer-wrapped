@@ -213,6 +213,20 @@ export interface LanguageMetrics {
   basisMix: { bytes: number; percentage: number; label: number; none: number };
   approximate: boolean;
   caption: string;
+  /**
+   * Additive (dashboard): weighted repositories whose connection supports languages but which carry no language data
+   * at all (their activity is the `Other/none` share). Optional so older consumers and goldens are unaffected.
+   */
+  noneRepoCount?: number;
+}
+
+/** Additive (dashboard): per-lineage facts beside the ranking; never part of LineageCount so goldens stay pinned. */
+export interface LineageDetail {
+  lineageId: string;
+  /** Distinct local dates in the window with a counted commit credited to the lineage. */
+  activeDays: number;
+  /** Largest language of the lineage's repositories (snapshot closest to the period end); null without language data. */
+  primaryLanguage: string | null;
 }
 
 export interface ContributionMetrics {
@@ -266,7 +280,7 @@ export interface AnalyticsResult {
   pullRequests: PullRequestMetrics;
   reviews: ReviewMetrics;
   lines: { added: Availability<Measured<number>>; deleted: Availability<Measured<number>> };
-  repos: { active: Availability<number>; top: Availability<LineageCount[]> };
+  repos: { active: Availability<number>; top: Availability<LineageCount[]>; details?: Availability<LineageDetail[]> };
   languages: Availability<Measured<LanguageMetrics>>;
   contributions: Availability<ContributionMetrics>;
   verifiedShare: Availability<Measured<number>>;

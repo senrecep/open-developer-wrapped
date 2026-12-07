@@ -159,7 +159,7 @@ describe('POST /api/connections/token', () => {
     // Connected but nothing synced yet: the dashboard lists the connection and has no data to show.
     expect(dash.state).toBe('empty');
     expect(dash.header.providers.map((p) => p.connectionId)).toEqual([conn.id]);
-    expect(dash.kpis).toHaveLength(8);
+    expect(dash.kpis).toHaveLength(9); // the nine dashboard readings (R11: connections code does not import @odw/reports)
   });
 
   it('records the connected account as a confirmed identity alias', async () => {

@@ -2,13 +2,33 @@
 import { describe, expect, it } from 'vitest';
 import { DEV_EMAIL, FixtureBuilder, PROV_ALPHA, PROV_BETA, instant, makeParams, sha, yearParams } from '@odw/analytics/test-support';
 import type { AnalyticsInput, CoAuthorRow } from '@odw/analytics';
-import { CO_AUTHORED_LABEL, CO_AUTHORED_NOTE, GENERIC_DATE_KIND_CAVEAT, KPI_ORDER, buildDashboard, coAuthoredCoverageDetail, formatNumber, linesCoverageDetail, notCollectedCta, periodLabel, staleDetail, type DashboardViewModel, type KpiId, type TileModel } from './index.js';
+import {
+  CO_AUTHORED_LABEL,
+  CO_AUTHORED_NOTE,
+  DASHBOARD_KPI_ORDER,
+  GENERIC_DATE_KIND_CAVEAT,
+  HEADLINE_KPIS,
+  KPI_ORDER,
+  buildDashboard,
+  coAuthoredCoverageDetail,
+  formatNumber,
+  linesCoverageDetail,
+  linesCoverageFootnote,
+  largestRemainder,
+  notCollectedCta,
+  periodLabel,
+  staleDetail,
+  type DashboardKpiId,
+  type DashboardViewModel,
+  type TileModel,
+} from './index.js';
+import { ALL_NOT_DETECTED_MESSAGE, NOT_DETECTED_REASON, OTHER_LANGUAGES, languagesModel, monthlyModel } from './dashboard.js';
 import { asConnectionId, type CapabilitySemantics } from '@odw/domain';
 
 const CTX = { syncIssues: [], availableYears: [2025, 2026] };
 const NOW = '2026-12-05T12:00:00Z';
 
-function tile(vm: DashboardViewModel, id: KpiId): TileModel {
+function tile(vm: DashboardViewModel, id: DashboardKpiId): TileModel {
   const t = vm.kpis.find((k) => k.id === id);
   if (t === undefined) throw new Error(`missing tile ${id}`);
   return t;
@@ -25,10 +45,14 @@ function basic(): FixtureBuilder {
 }
 
 describe('kpi tiles', () => {
-  it('has exactly eight tiles in KpiId order with about-data anchors', () => {
+  it('has exactly nine readings in dashboard order with about-data anchors; Wrapped keeps its eight KPI ids', () => {
     const vm = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
-    expect(vm.kpis.map((k) => k.id)).toEqual(['commits', 'active_days', 'current_streak', 'longest_streak', 'active_repos', 'prs_merged', 'reviews_given', 'lines_changed']);
-    expect(vm.kpis.map((k) => k.id)).toEqual([...KPI_ORDER]);
+    expect(vm.kpis.map((k) => k.id)).toEqual(['commits', 'active_days', 'current_streak', 'longest_streak', 'active_repos', 'prs_opened', 'prs_merged', 'reviews_given', 'lines_changed']);
+    expect(vm.kpis.map((k) => k.id)).toEqual([...DASHBOARD_KPI_ORDER]);
+    expect(KPI_ORDER).toHaveLength(8);
+    expect(vm.headline).toEqual(['commits', 'active_days', 'longest_streak', 'prs_opened', 'prs_merged', 'reviews_given']);
+    expect(vm.headline).toEqual([...HEADLINE_KPIS]);
+    expect(tile(vm, 'prs_opened').aboutHref).toBe('/about-data#prs-opened');
     expect(tile(vm, 'active_days').aboutHref).toBe('/about-data#active-days');
     expect(vm.schemaVersion).toBe(1);
     expect(vm.state).toBe('ready');
@@ -47,6 +71,14 @@ describe('kpi tiles', () => {
     const vm = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
     expect(tile(vm, 'prs_merged').state).toEqual({ kind: 'zero' });
     expect(tile(vm, 'reviews_given').state).toEqual({ kind: 'zero' });
+    expect(tile(vm, 'prs_opened').state).toEqual({ kind: 'zero' });
+  });
+
+  it("active days reads 'of <days in period>'", () => {
+    const vm = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
+    // 2026-01-01 .. 2026-12-05 inclusive = 339 elapsed days.
+    expect(tile(vm, 'active_days').detail).toBe('of 339 days');
+    expect(tile(vm, 'active_days').unit).toBe('days');
   });
 
   it('partial: a failing month with commits makes the commit count a lower bound', () => {
@@ -194,8 +226,8 @@ describe('sections', () => {
   it('ready: monthly commits and the punch card in weekStartsOn order', () => {
     const vm = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
     if (vm.monthly.state !== 'ready') throw new Error('monthly should be ready');
-    expect(vm.monthly.data).toHaveLength(12);
-    expect(vm.monthly.data[2]).toEqual({ key: '2026-03', label: 'Mar', value: 3 });
+    expect(vm.monthly.data.points).toHaveLength(12);
+    expect(vm.monthly.data.points[2]).toEqual({ month: '2026-03', label: 'Mar', value: 3, elapsed: true, record: true });
     if (vm.punchCard.state !== 'ready') throw new Error('punch card should be ready');
     expect(vm.punchCard.data.weekdays).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
     // 2026-03-02 Mon, 03 Tue, 04 Wed, each at 10:00.
@@ -203,7 +235,10 @@ describe('sections', () => {
     expect(vm.punchCard.data.cells[1]?.[10]).toBe(1);
     expect(vm.punchCard.data.cells[2]?.[10]).toBe(1);
     expect(vm.punchCard.data.max).toBe(1);
-    expect(vm.topRepos).toEqual({ state: 'ready', data: [{ label: 'octo-org/r1', fullNames: ['octo-org/r1'], commits: 3, prs: 0 }] });
+    expect(vm.topRepos).toEqual({
+      state: 'ready',
+      data: { rows: [{ label: 'octo-org/r1', fullNames: ['octo-org/r1'], commits: 3, prs: 0, share: 1, primaryLanguage: null, activeDays: 3 }], totalRepos: 1 },
+    });
   });
 
   it('empty: no pull requests or reviews in the period', () => {
@@ -241,15 +276,18 @@ describe('sections', () => {
     expect(vm.prFunnel).toEqual({ state: 'ready', data: { opened: 2, merged: 1, closed: 0, open: 1, draft: 1, mergedDateUnknown: 0 } });
     // One merged PR, 10 h from creation to merge.
     expect(vm.prLifetime).toEqual({ state: 'ready', data: { medianHours: 10, p90Hours: 10 } });
-    expect(vm.reviewDonut).toEqual({ state: 'ready', data: [{ state: 'approved', count: 1 }] });
+    expect(vm.reviewDonut).toEqual({ state: 'ready', data: { byState: [{ state: 'approved', count: 1 }], total: 1, prsReviewed: 1 } });
     expect(tile(vm, 'reviews_given').state).toEqual({ kind: 'value', value: 1, display: '1' });
     expect(tile(vm, 'prs_merged').state).toEqual({ kind: 'value', value: 1, display: '1' });
     if (vm.languages.state !== 'ready') throw new Error('languages should be ready');
     // r1 bytes 300/100 → TypeScript 0.75, CSS 0.25 (r2 only has a PR by someone else, so no weight).
     expect(vm.languages.data.shares).toEqual([
-      { language: 'TypeScript', share: 0.75 },
-      { language: 'CSS', share: 0.25 },
+      { language: 'TypeScript', share: 0.75, percent: 75 },
+      { language: 'CSS', share: 0.25, percent: 25 },
     ]);
+    expect(vm.languages.data.notDetected).toBeNull();
+    if (vm.topRepos.state !== 'ready') throw new Error('top repos should be ready');
+    expect(vm.topRepos.data.rows[0]?.primaryLanguage).toBe('TypeScript');
     expect(vm.languages.data.approximate).toBe(false);
   });
 });
@@ -482,15 +520,23 @@ describe('opt-in line stats', () => {
     f.cells('r1', ALL_MONTHS_2026, 'synced').cells('r2', ALL_MONTHS_2026, 'synced');
     const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
     expect(tile(vm, 'lines_changed').state).toEqual({ kind: 'value', value: 5, display: '5' });
-    expect(tile(vm, 'lines_changed').detail).toBe('line stats for 1 of 2 commits');
+    expect(tile(vm, 'lines_changed').detail).toBe('Line stats for 1 of 2 commits');
+    expect(tile(vm, 'lines_changed').footnote).toBe('1 commit without stats.');
     // Full coverage gives no detail.
     expect(tile(buildDashboard(basic().build(), yearParams(2026, NOW), CTX), 'lines_changed').detail).toBeNull();
   });
 
-  it('linesCoverageDetail formats large counts and ignores missing values', () => {
-    expect(linesCoverageDetail({ status: 'available', value: { value: 10, coverage: { available: 1200, total: 4500 } } })).toBe('line stats for 1,200 of 4,500 commits');
-    expect(linesCoverageDetail({ status: 'available', value: { value: 0, coverage: { available: 0, total: 0 } } })).toBeNull();
-    expect(linesCoverageDetail({ status: 'not_collected', reason: 'expensive_opt_in' })).toBeNull();
+  it('linesCoverageDetail measures against the commits reading; the footnote explains the gap', () => {
+    // 8,398 counted commits, 23 of them initial (no parent): 8,375 eligible, all with stats.
+    expect(linesCoverageDetail(8375, 8375, 8398)).toBe('Line stats for 8,375 of 8,398 commits');
+    expect(linesCoverageFootnote(8375, 8375, 8398)).toBe('23 initial commits have no parent to diff.');
+    // 40 more eligible commits without stats.
+    expect(linesCoverageDetail(8335, 8375, 8398)).toBe('Line stats for 8,335 of 8,398 commits');
+    expect(linesCoverageFootnote(8335, 8375, 8398)).toBe('23 initial commits have no parent to diff; 40 commits without stats.');
+    expect(linesCoverageFootnote(4, 4, 5)).toBe('1 initial commit has no parent to diff.');
+    expect(linesCoverageDetail(0, 0, 0)).toBeNull();
+    expect(linesCoverageDetail(10, 10, 10)).toBeNull();
+    expect(linesCoverageFootnote(10, 10, 10)).toBeNull();
   });
 });
 
@@ -504,7 +550,7 @@ describe('co-authored tile (P8, beside the KPIs, never in a total)', () => {
   });
   const withRows = (f: FixtureBuilder, rows: CoAuthorRow[] | undefined): AnalyticsInput => ({ ...f.build(), ...(rows === undefined ? {} : { coAuthorRows: rows }) });
 
-  it('is labelled, noted and kept out of the eight KPIs; totals are unchanged by the co-author rows', () => {
+  it('is labelled, noted and kept out of the nine readings; totals are unchanged by the co-author rows', () => {
     const rows = [row('r1', 101, '2026-03-05T10:00:00Z', [{ email: DEV_EMAIL, externalUserId: null }]), row('r1', 102, '2026-03-06T10:00:00Z', [{ email: 'pair@example.com', externalUserId: null }])];
     const vm = buildDashboard(withRows(basic(), rows), yearParams(2026, NOW), CTX);
     expect(vm.coAuthored).toEqual({
@@ -517,7 +563,7 @@ describe('co-authored tile (P8, beside the KPIs, never in a total)', () => {
     });
     expect(CO_AUTHORED_LABEL).toBe('Co-authored commits');
     expect(CO_AUTHORED_NOTE).toBe('not included in totals');
-    expect(vm.kpis).toHaveLength(8);
+    expect(vm.kpis).toHaveLength(9);
     const without = buildDashboard(withRows(basic(), undefined), yearParams(2026, NOW), CTX);
     expect(vm.kpis).toEqual(without.kpis);
     expect(tile(vm, 'commits').state).toEqual({ kind: 'value', value: 3, display: '3' });
@@ -566,5 +612,205 @@ describe('coverage caveats and partial cells (P8)', () => {
       caveatRepos: [{ fullName: 'octo-org/alpha', caveat: 'filtered_mode' }],
     });
     expect(tile(vm, 'commits').state).toEqual({ kind: 'partial', lowerBound: 2, display: '≥ 2', missingRepos: [{ fullName: 'octo-org/beta', reason: 'heuristic_stop' }] });
+  });
+});
+
+const ALL_MONTHS_2025 = Array.from({ length: 12 }, (_, i) => `2025-${String(i + 1).padStart(2, '0')}`);
+
+function commitsReading(vm: DashboardViewModel): number {
+  const s = tile(vm, 'commits').state;
+  if (s.kind === 'value' || s.kind === 'partial') return s.kind === 'value' ? s.value : s.lowerBound;
+  return 0;
+}
+
+describe('monthly: every month of the year, normal and record', () => {
+  it('a full past year has 12 points that sum to the commits reading', () => {
+    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('r1', 'c1');
+    ALL_MONTHS_2025.forEach((m, i) => {
+      for (let k = 0; k <= i % 4; k += 1) f.commit('r1', `${m}-1${k}T10:00:00Z`);
+    });
+    f.cells('r1', ALL_MONTHS_2025, 'synced');
+    const vm = buildDashboard(f.build(), yearParams(2025, NOW), CTX);
+    if (vm.monthly.state !== 'ready') throw new Error('monthly should be ready');
+    const { points, total, normal, elapsedMonths, normalLabel } = vm.monthly.data;
+    expect(points.map((p) => p.label)).toEqual(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+    expect(points.every((p) => p.elapsed)).toBe(true);
+    expect(points.reduce((s, p) => s + p.value, 0)).toBe(total);
+    expect(total).toBe(commitsReading(vm));
+    expect(elapsedMonths).toBe(12);
+    expect(normal).toBe(total / 12);
+    expect(normalLabel).toBe('mean of observed months');
+    // Apr, Aug and Dec tie at 4 commits; the earliest wins.
+    expect(points.filter((p) => p.record).map((p) => p.month)).toEqual(['2025-04']);
+  });
+
+  it('mid-year still has 12 points; months after today are not elapsed and read 0', () => {
+    const f = basic();
+    const vm = buildDashboard(f.build(), yearParams(2026, '2026-06-15T12:00:00Z'), CTX);
+    if (vm.monthly.state !== 'ready') throw new Error('monthly should be ready');
+    const { points, elapsedMonths, normal, total } = vm.monthly.data;
+    expect(points).toHaveLength(12);
+    expect(points.slice(0, 6).every((p) => p.elapsed)).toBe(true);
+    expect(points.slice(6).every((p) => !p.elapsed && p.value === 0 && !p.record)).toBe(true);
+    expect(elapsedMonths).toBe(6);
+    expect(normal).toBe(total / 6);
+  });
+
+  it('December is present for a window ending on 2026-12-08', () => {
+    const f = basic();
+    f.commit('r1', '2026-12-07T10:00:00Z');
+    const vm = buildDashboard(f.build(), yearParams(2026, '2026-12-08T12:00:00Z'), CTX);
+    if (vm.monthly.state !== 'ready') throw new Error('monthly should be ready');
+    expect(vm.monthly.data.points[11]).toEqual({ month: '2026-12', label: 'Dec', value: 1, elapsed: true, record: false });
+    expect(vm.monthly.data.total).toBe(commitsReading(vm));
+  });
+
+  it('monthlyModel: no record when nothing was committed; ties go to the earliest month', () => {
+    const zero = monthlyModel([], '2026-01-01' as never, '2027-01-01' as never, '2026-03-10' as never);
+    expect(zero.points.some((p) => p.record)).toBe(false);
+    expect(zero.elapsedMonths).toBe(3);
+    const tie = monthlyModel([{ month: '2026-02', count: 5 }, { month: '2026-03', count: 5 }], '2026-01-01' as never, '2027-01-01' as never, '2027-01-01' as never);
+    expect(tie.points.filter((p) => p.record).map((p) => p.month)).toEqual(['2026-02']);
+  });
+});
+
+describe('reviews: pull requests reviewed vs review submissions', () => {
+  it('the donut sums to the submissions; the reading counts pull requests and names both numbers', () => {
+    const f = basic().repo('r2', 'c1');
+    f.pr('r2', { number: 7, createdAt: '2026-03-06T00:00:00Z', authorEmail: 'hubot@example.com', authorAccount: 'hubot-id' });
+    f.pr('r2', { number: 8, createdAt: '2026-03-07T00:00:00Z', authorEmail: 'hubot@example.com', authorAccount: 'hubot-id' });
+    f.review('c1', { canonicalPr: 'cpr-canon-r2-7', at: '2026-03-06T12:00:00Z', state: 'changes_requested' });
+    f.review('c1', { canonicalPr: 'cpr-canon-r2-7', at: '2026-03-06T15:00:00Z', state: 'commented' });
+    f.review('c1', { canonicalPr: 'cpr-canon-r2-7', at: '2026-03-07T09:00:00Z', state: 'approved' });
+    f.review('c1', { canonicalPr: 'cpr-canon-r2-8', at: '2026-03-08T09:00:00Z', state: 'approved' });
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    if (vm.reviewDonut.state !== 'ready') throw new Error('donut should be ready');
+    const { byState, total, prsReviewed } = vm.reviewDonut.data;
+    expect(byState.reduce((s, x) => s + x.count, 0)).toBe(total);
+    expect(total).toBe(4);
+    expect(prsReviewed).toBe(2);
+    const reading = tile(vm, 'reviews_given');
+    expect(reading.state).toEqual({ kind: 'value', value: 2, display: '2' });
+    expect(reading.unit).toBe('PRs reviewed');
+    expect(reading.detail).toBe('4 review submissions');
+  });
+});
+
+describe('languages: top six plus other, summing to 100', () => {
+  const twenty = Array.from({ length: 20 }, (_, i) => ({ language: `Lang${String(i + 1).padStart(2, '0')}`, share: (21 - i) / 400 }));
+
+  it('20 languages give 6 + Other = 7 rows whose percents sum to exactly 100, without zero rows', () => {
+    const m = languagesModel(twenty, { approximate: false, caption: 'c', noneRepoCount: 0 });
+    expect(m.shares).toHaveLength(7);
+    expect(m.shares.map((x) => x.language).slice(0, 6)).toEqual(['Lang01', 'Lang02', 'Lang03', 'Lang04', 'Lang05', 'Lang06']);
+    expect(m.shares[6]?.language).toBe(OTHER_LANGUAGES);
+    expect(m.shares.reduce((s, x) => s + x.percent, 0)).toBe(100);
+    expect(m.shares.every((x) => x.percent > 0)).toBe(true);
+    expect(m.shares.reduce((s, x) => s + x.share, 0)).toBeCloseTo(1, 10);
+    expect(m.notDetected).toBeNull();
+  });
+
+  it('drops rows that round to 0% and still sums to 100', () => {
+    const m = languagesModel(
+      [
+        { language: 'A', share: 0.996 },
+        { language: 'B', share: 0.002 },
+        { language: 'C', share: 0.002 },
+      ],
+      { approximate: false, caption: 'c', noneRepoCount: 0 },
+    );
+    expect(m.shares).toEqual([{ language: 'A', share: 0.996, percent: 100 }]);
+  });
+
+  it('separates activity in repositories without language data', () => {
+    const m = languagesModel([{ language: 'Other/none', share: 0.53 }, { language: 'Go', share: 0.3 }, { language: 'Rust', share: 0.17 }], { approximate: false, caption: 'c', noneRepoCount: 4 });
+    expect(m.shares.map((x) => [x.language, x.percent])).toEqual([
+      ['Go', 64],
+      ['Rust', 36],
+    ]);
+    expect(m.notDetected).toEqual({ share: 0.53, percent: 53, repoCount: 4, reason: NOT_DETECTED_REASON });
+  });
+
+  it('end to end: a repository without language data is counted apart; all-not-detected is an empty section with the reason', () => {
+    const f = basic().repo('r2', 'c1');
+    f.cells('r2', ['2026-03'], 'synced');
+    f.commit('r2', '2026-03-09T10:00:00Z');
+    f.language('r1', 'TypeScript', 'bytes', 100);
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    if (vm.languages.state !== 'ready') throw new Error('languages should be ready');
+    expect(vm.languages.data.shares).toEqual([{ language: 'TypeScript', share: 1, percent: 100 }]);
+    expect(vm.languages.data.notDetected).toMatchObject({ repoCount: 1, percent: 25 });
+    const none = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
+    expect(none.languages).toEqual({ state: 'empty', message: ALL_NOT_DETECTED_MESSAGE });
+    expect(ALL_NOT_DETECTED_MESSAGE).toContain(NOT_DETECTED_REASON);
+  });
+
+  it('largestRemainder sums to the unit count', () => {
+    expect(largestRemainder([1, 1, 1], 100)).toEqual([34, 33, 33]);
+    expect(largestRemainder([0, 0], 100)).toEqual([0, 0]);
+    expect(largestRemainder([2, 1], 1000).reduce((s, x) => s + x, 0)).toBe(1000);
+  });
+});
+
+describe('provider band: commits partitioned by provider', () => {
+  it('sums to the commits reading; a commit seen by both providers is one overlap segment', () => {
+    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).connection('c2', PROV_BETA).repo('a1', 'c1').repo('b1', 'c2');
+    f.cells('a1', ALL_MONTHS_2026, 'synced').cells('b1', ALL_MONTHS_2026, 'synced');
+    f.commit('a1', '2026-03-02T10:00:00Z');
+    f.commit('a1', '2026-03-03T10:00:00Z');
+    f.commit('b1', '2026-03-04T10:00:00Z');
+    const both = f.commit('a1', '2026-03-05T10:00:00Z');
+    f.commit('b1', '2026-03-05T10:00:00Z', {}, both);
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    expect(vm.providerBand).not.toBeNull();
+    const band = vm.providerBand!;
+    expect(band.total).toBe(commitsReading(vm));
+    expect(band.total).toBe(4);
+    expect(band.segments.reduce((s, x) => s + x.commits, 0)).toBe(band.total);
+    expect(band.segments).toContainEqual({ providerIds: [PROV_ALPHA, PROV_BETA], commits: 1 });
+    expect(band.segments).toContainEqual({ providerIds: [PROV_ALPHA], commits: 2 });
+    // Per connection, the shared commit counts in both.
+    expect(vm.providerSplit.map((p) => p.commits)).toEqual([3, 2]);
+  });
+});
+
+describe('top repositories roster', () => {
+  it('rows carry share of the commits reading, primary language and active days; totalRepos counts active repositories', () => {
+    const f = basic().repo('r2', 'c1');
+    f.cells('r2', ALL_MONTHS_2026, 'synced');
+    f.commit('r2', '2026-04-01T10:00:00Z');
+    f.language('r2', 'Go', 'bytes', 70).language('r2', 'Shell', 'bytes', 30);
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    if (vm.topRepos.state !== 'ready') throw new Error('top repos should be ready');
+    expect(vm.topRepos.data.totalRepos).toBe(2);
+    expect(vm.topRepos.data.rows.map((r) => [r.label, r.commits, r.share, r.primaryLanguage, r.activeDays])).toEqual([
+      ['octo-org/r1', 3, 0.75, null, 3],
+      ['octo-org/r2', 1, 0.25, 'Go', 1],
+    ]);
+  });
+});
+
+describe('records section', () => {
+  it('is built from the developer’s own activity: busiest day and longest streak', () => {
+    const f = basic();
+    f.commit('r1', '2026-03-03T11:00:00Z');
+    const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
+    if (vm.records.state !== 'ready') throw new Error('records should be ready');
+    expect(vm.records.data.busiestDay).toEqual({ date: '2026-03-03', count: 2 });
+    expect(vm.records.data.longestStreak).toEqual({ days: 3, start: '2026-03-02', end: '2026-03-04' });
+    expect(vm.records.data.currentStreak).toBeNull();
+  });
+
+  it('is empty with no commits', () => {
+    const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('r1', 'c1');
+    f.cells('r1', ALL_MONTHS_2026, 'synced');
+    expect(buildDashboard(f.build(), yearParams(2026, NOW), CTX).records).toEqual({ state: 'empty', message: 'No records yet for this period.' });
+  });
+});
+
+describe('no rankings in the dashboard text', () => {
+  it('never claims a percentile or a rank against others', () => {
+    const vm = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
+    expect(JSON.stringify(vm)).not.toMatch(/top \d+%|percentile|rank(ed|ing)? /i);
   });
 });

@@ -5,6 +5,7 @@
 import { computeAnalytics, type AnalyticsResult } from '@odw/analytics';
 import { capabilities } from '@odw/analytics/test-support';
 import { analyticsSettings } from '@odw/db';
+import { buildDashboard } from '@odw/reports';
 import { toInstantUtc, type InstantUtc } from '@odw/domain';
 import type { PullRequestDTO, ReviewCommentDTO, ReviewDTO } from '@odw/provider-sdk';
 import { BASE_URL, PROVIDER, createHarness, pullRequest, repo, sha, type Harness } from '@odw/sync/test-support';
@@ -92,6 +93,14 @@ function analytics(x: Harness): AnalyticsResult {
   return computeAnalytics(input, buildParams(parsed.query, input, analyticsSettings.get(x.db), now));
 }
 
+function dashboard(x: Harness) {
+  const now = toInstantUtc(x.clock.now());
+  const parsed = parseDashboardQuery(new URLSearchParams('year=2026'), { timezone: developerTimezone(x.db), now });
+  if (!parsed.ok) throw new Error('query did not parse');
+  const input = loadAnalyticsInput(x.db, { now: x.clock.now() });
+  return buildDashboard(input, buildParams(parsed.query, input, analyticsSettings.get(x.db), now), { syncIssues: [], availableYears: [2026] });
+}
+
 const rows = <T>(x: Harness, sql: string): T[] => x.handle.sqlite.prepare(sql).all() as T[];
 
 describe('reviews given on pull requests opened by others', () => {
@@ -108,6 +117,20 @@ describe('reviews given on pull requests opened by others', () => {
     // Others' pull requests are stored, but only the developer's own count as authored or merged.
     expect(r.pullRequests.authored).toMatchObject({ status: 'available', value: 1 });
     expect(r.pullRequests.merged).toEqual({ status: 'available', value: 1 });
+  });
+
+  it('reconciles the dashboard: the reading counts pull requests, the donut counts review submissions', async () => {
+    h = world();
+    await sync(h);
+    const vm = dashboard(h);
+    const reading = vm.kpis.find((k) => k.id === 'reviews_given');
+    expect(reading?.state).toMatchObject({ kind: 'value', value: 2 });
+    expect(reading?.unit).toBe('PRs reviewed');
+    expect(reading?.detail).toBe('3 review submissions');
+    if (vm.reviewDonut.state !== 'ready') throw new Error('expected a review donut');
+    expect(vm.reviewDonut.data.total).toBe(3);
+    expect(vm.reviewDonut.data.prsReviewed).toBe(2);
+    expect(vm.reviewDonut.data.byState.reduce((s, x) => s + x.count, 0)).toBe(vm.reviewDonut.data.total);
   });
 
   it("stores only the developer's own reviews and comments on others' pull requests, and no commit list", async () => {

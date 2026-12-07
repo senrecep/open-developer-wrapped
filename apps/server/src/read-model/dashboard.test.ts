@@ -1,4 +1,4 @@
-import { KPI_ORDER } from '@odw/reports';
+import { DASHBOARD_KPI_ORDER, HEADLINE_KPIS } from '@odw/reports';
 import { analyticsSettings, setupState } from '@odw/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createFakeDashboard } from '../test-support/fake-dashboard.js';
@@ -106,16 +106,20 @@ describe('readDashboard with a recording builder', () => {
 });
 
 describe('readDashboard with the report builder', () => {
-  it('returns the eight KPIs for the seeded dataset', () => {
+  it('returns the nine readings for the seeded dataset', () => {
     seedDataset(h);
     const result = readDashboard(h.db, new URLSearchParams('year=2026'), { now: NOW });
     if (!result.ok) throw new Error('expected a view');
     const { view } = result;
     expect(view.state).toBe('ready');
-    expect(view.kpis.map((k) => k.id)).toEqual([...KPI_ORDER]);
-    expect(view.kpis).toHaveLength(8);
+    expect(view.kpis.map((k) => k.id)).toEqual([...DASHBOARD_KPI_ORDER]);
+    expect(view.kpis).toHaveLength(9);
     const values = Object.fromEntries(view.kpis.map((k) => [k.id, k.state.kind === 'value' ? k.state.value : k.state.kind]));
-    expect(values).toEqual({ commits: 5, active_days: 9, current_streak: 'zero', longest_streak: 4, active_repos: 1, prs_merged: 1, reviews_given: 1, lines_changed: 160 });
+    expect(values).toEqual({ commits: 5, active_days: 9, current_streak: 'zero', longest_streak: 4, active_repos: 1, prs_opened: 2, prs_merged: 1, reviews_given: 1, lines_changed: 160 });
+    expect(view.headline).toEqual([...HEADLINE_KPIS]);
+    // The provider band partitions the counted commits, so it sums to the commits reading.
+    expect(view.providerBand?.total).toBe(5);
+    expect(view.monthly.state === 'ready' && view.monthly.data.points).toHaveLength(12);
     expect(view.header).toMatchObject({ availableYears: [2025, 2026], providers: [{ connectionId: 'conn-a', providerId: FAKE_PROVIDER_ID, selected: true }], lastSyncAt: '2026-12-01T06:00:00.000Z' });
     expect(view.syncIssues).toEqual([{ code: 'missing_parent', fullName: 'octocat/app', count: 1 }]);
   });
@@ -127,11 +131,11 @@ describe('readDashboard with the report builder', () => {
     expect(result.ok && result.view.kpis.find((k) => k.id === 'commits')?.state).toEqual({ kind: 'partial', lowerBound: 2, display: '≥ 2', missingRepos: [{ fullName: 'octocat/gone', reason: 'access_lost' }] });
   });
 
-  it("is 'empty' with eight KPIs when nothing is connected", () => {
+  it("is 'empty' with nine readings when nothing is connected", () => {
     const result = readDashboard(h.db, new URLSearchParams(), { now: NOW });
     if (!result.ok) throw new Error('expected a view');
     expect(result.view.state).toBe('empty');
-    expect(result.view.kpis).toHaveLength(8);
+    expect(result.view.kpis).toHaveLength(9);
     expect(result.view.header.providers).toEqual([]);
   });
 });

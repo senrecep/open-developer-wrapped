@@ -47,7 +47,7 @@ export function normalizeLanguage(name: string): string {
 type Basis = 'bytes' | 'percentage' | 'label' | 'none';
 
 /** Snapshot closest to periodEnd (ties: the earlier capture), as shares summing to 1. */
-function repoShares(rows: readonly LanguageStat[], periodEnd: CivilDate): { basis: Basis; shares: Map<string, number> } {
+export function repoShares(rows: readonly LanguageStat[], periodEnd: CivilDate): { basis: Basis; shares: Map<string, number> } {
   const target = epochDay(periodEnd);
   let best: CivilDate | null = null;
   for (const r of rows) {
@@ -95,6 +95,7 @@ export function computeLanguages(input: AnalyticsInput, facts: Facts, w: Window)
   const totals = new Map<string, number>();
   const mix = { bytes: 0, percentage: 0, label: 0, none: 0 };
   let included = 0;
+  const noneLineages = new Set<string>();
   let weightSum = 0;
   for (const repositoryId of [...weights.keys()].sort()) {
     const weight = weights.get(repositoryId) ?? 0;
@@ -104,6 +105,7 @@ export function computeLanguages(input: AnalyticsInput, facts: Facts, w: Window)
     weightSum += weight;
     const { basis, shares } = repoShares(rowsByRepo.get(repositoryId) ?? [], w.periodEnd);
     mix[basis] += weight;
+    if (basis === 'none' && weight > 0) noneLineages.add(facts.selection.lineageOf(repositoryId).id);
     if (basis === 'none') totals.set(OTHER_NONE, (totals.get(OTHER_NONE) ?? 0) + weight);
     for (const [lang, share] of shares) totals.set(lang, (totals.get(lang) ?? 0) + weight * share);
   }
@@ -115,7 +117,28 @@ export function computeLanguages(input: AnalyticsInput, facts: Facts, w: Window)
       : { bytes: mix.bytes / weightSum, percentage: mix.percentage / weightSum, label: mix.label / weightSum, none: mix.none / weightSum };
   const approximate = basisMix.label > 0.3;
   return available({
-    value: { shares, basisMix, approximate, caption: approximate ? `${LANGUAGE_CAPTION} ${APPROXIMATE_CAPTION}` : LANGUAGE_CAPTION },
+    value: { shares, basisMix, approximate, caption: approximate ? `${LANGUAGE_CAPTION} ${APPROXIMATE_CAPTION}` : LANGUAGE_CAPTION, noneRepoCount: noneLineages.size },
     coverage: { available: included, total: weights.size },
   });
+}
+
+/**
+ * Primary language of a set of repositories: each repository's composition (snapshot closest to periodEnd) weighted
+ * equally; the largest language wins (ties: alphabetical). Null when none of them carries language data.
+ */
+export function primaryLanguageOf(input: AnalyticsInput, repositoryIds: readonly string[], periodEnd: CivilDate): string | null {
+  const totals = new Map<string, number>();
+  for (const repositoryId of repositoryIds) {
+    const rows = input.languages.filter((r) => r.repositoryId === repositoryId);
+    for (const [lang, share] of repoShares(rows, periodEnd).shares) totals.set(lang, (totals.get(lang) ?? 0) + share);
+  }
+  let best: string | null = null;
+  let bestShare = 0;
+  for (const [lang, t] of [...totals].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (t > bestShare) {
+      best = lang;
+      bestShare = t;
+    }
+  }
+  return best;
 }
