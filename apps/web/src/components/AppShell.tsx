@@ -1,10 +1,28 @@
 import type { ReactNode } from "react";
-import { Navigate, NavLink, useNavigate } from "react-router";
-import { api, ApiError, authClient, type Me } from "../api-client";
+import { createContext, useContext } from "react";
+import { Navigate } from "react-router";
+import { api, ApiError, type Me } from "../api-client";
+import { LoadingState } from "../ui/primitives";
 import { useAsync } from "./useAsync";
 
-/** Redirects to /setup or /login when needed, then renders `children(me)`. */
+/** The signed-in user, provided by the outermost SessionGate so nested gates do not fetch /api/me again. */
+const SessionContext = createContext<Me | null>(null);
+
+export function useSession(): Me | null {
+  return useContext(SessionContext);
+}
+
+/**
+ * Redirects to /setup or /login when needed, then renders `children(me)`. Inside another gate (the layout's), it
+ * reuses that gate's `me` and renders at once.
+ */
 export function SessionGate({ children }: { children: (me: Me) => ReactNode }) {
+  const outer = useContext(SessionContext);
+  if (outer) return <>{children(outer)}</>;
+  return <SessionLoader>{children}</SessionLoader>;
+}
+
+function SessionLoader({ children }: { children: (me: Me) => ReactNode }) {
   const state = useAsync(async () => {
     const status = await api.setupStatus();
     if (!status.setupComplete) return { redirect: "/setup" as const };
@@ -15,38 +33,19 @@ export function SessionGate({ children }: { children: (me: Me) => ReactNode }) {
       throw e;
     }
   }, []);
-  if (state.status === "loading") return <p role="status">Loading...</p>;
+  if (state.status === "loading") return <LoadingState />;
   if (state.status === "error") return <p role="alert" className="error">Could not load your session.</p>;
   if ("redirect" in state.value) return <Navigate to={state.value.redirect} replace />;
-  return <>{children(state.value.me)}</>;
+  const me = state.value.me;
+  return <SessionContext.Provider value={me}>{children(me)}</SessionContext.Provider>;
 }
 
-/** Top bar shared by the signed-in screens: main navigation, the signed-in email and Log out. */
-export function AppHeader({ me }: { me: Me }) {
-  const navigate = useNavigate();
-  async function logout() {
-    await authClient.signOut();
-    navigate("/login", { replace: true });
-  }
-  return (
-    <header className="row topbar">
-      <nav aria-label="Main" className="nav">
-        <NavLink to="/" end>Dashboard</NavLink>
-        <NavLink to="/connections">Connections</NavLink>
-        <NavLink to="/sync">Sync</NavLink>
-        <NavLink to="/repos">Repositories</NavLink>
-        <NavLink to="/identity">Identity</NavLink>
-        <NavLink to="/wrapped">Wrapped</NavLink>
-        <NavLink to="/about-data">About data</NavLink>
-        <NavLink to="/settings/data">Data settings</NavLink>
-        <NavLink to="/settings/security">Security</NavLink>
-      </nav>
-      <div className="row">
-        <span className="muted">{me.user.email}</span>
-        <button type="button" className="btn secondary" onClick={() => void logout()}>Log out</button>
-      </div>
-    </header>
-  );
+/**
+ * @deprecated The shell (components/shell) now draws navigation, identity and Log out. Kept as a no-op so screens
+ * that still render it keep compiling; remove it from a screen when that screen is restyled.
+ */
+export function AppHeader(_props: { me: Me }): null {
+  return null;
 }
 
 /** True when a request failed because the session ended; screens send the user back to /login. */

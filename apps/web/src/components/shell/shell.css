@@ -1,0 +1,111 @@
+/* App shell: rail (>= 1024px) or top bar + drawer, stage bar, auth sheet. Tokens from ui/tokens.css. */
+
+.skip-link {
+  position: absolute; left: var(--space-2); top: var(--space-2); z-index: 100; transform: translateY(-200%);
+  background: var(--paper-solid); color: var(--blue); border: var(--hairline) solid var(--rule); border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3); min-height: var(--touch); display: inline-flex; align-items: center;
+}
+.skip-link:focus, .skip-link:focus-visible { transform: none; }
+main:focus { outline: none; }
+
+/* Wordmark */
+.wordmark, .wordmark-static { display: inline-flex; flex-direction: column; gap: 2px; text-decoration: none; color: inherit; min-height: var(--touch); justify-content: center; }
+.wordmark-mark { font-family: var(--font-display); font-weight: 600; font-size: 26px; line-height: 1; letter-spacing: 0.01em; }
+.wordmark-name { font-family: var(--font-sans); font-size: 12px; line-height: 1.2; }
+
+/* Operate layout */
+.operate { min-height: 100vh; }
+.app-rail {
+  position: fixed; inset: 0 auto 0 0; width: 208px; z-index: 20; overflow-y: auto;
+  background: var(--navy); color: var(--rail-ink);
+}
+.rail-inner { display: flex; flex-direction: column; gap: var(--space-4); min-height: 100%; padding: var(--space-4) var(--space-3); }
+.app-rail .wordmark, .drawer .wordmark { color: var(--rail-ink); }
+.app-rail .wordmark-name, .drawer .wordmark-name { color: var(--rail-ink-2); }
+.operate-main { margin-left: 208px; min-width: 0; }
+.operate-main > .shell { max-width: 1200px; margin: 0; padding: var(--space-4) var(--space-5) var(--space-6); }
+.app-topbar { display: none; }
+
+.rail-nav ul { list-style: none; margin: 0; padding: 0; }
+.rail-nav > ul { display: grid; gap: 2px; }
+.rail-nav a {
+  display: flex; align-items: center; min-height: var(--touch); padding: 0 var(--space-2);
+  color: var(--rail-ink); text-decoration: none; border: var(--hairline) solid transparent; border-radius: var(--radius);
+}
+.rail-nav a:hover { border-color: var(--rail-ink-2); }
+/* Active item is inverted: paper on navy becomes navy on paper. */
+.rail-nav a[aria-current="page"] { background: var(--rail-ink); color: var(--navy); font-weight: 600; }
+.rail-group {
+  display: flex; align-items: center; min-height: 32px; padding: var(--space-3) var(--space-2) 0;
+  font-size: var(--text-label); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--rail-ink-2); font-weight: 600;
+}
+.rail-subs { padding-left: var(--space-2) !important; display: grid; gap: 2px; }
+.rail-foot { margin-top: auto; display: grid; gap: var(--space-1); border-top: var(--hairline) solid var(--rail-ink-2); padding-top: var(--space-3); }
+.rail-identity { margin: 0 0 var(--space-1); display: grid; min-width: 0; }
+.rail-identity-name { font-weight: 600; overflow-wrap: anywhere; }
+.rail-identity-email { font-size: var(--text-small); color: var(--rail-ink-2); overflow-wrap: anywhere; }
+/* .btn.quiet.rail-btn outranks ui.css's .btn.quiet (blue ink), which loads later and would put blue on navy. */
+.btn.quiet.rail-btn { color: var(--rail-ink); justify-content: flex-start; width: 100%; }
+.btn.quiet.rail-btn:hover:not(:disabled) { border-color: var(--rail-ink-2); background: transparent; }
+
+@media (max-width: 1023.98px) {
+  .app-rail { display: none; }
+  .operate-main { margin-left: 0; }
+  .operate-main > .shell { padding: var(--space-3) var(--space-3) var(--space-5); }
+  .app-topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); position: sticky; top: 0; z-index: 20;
+    height: 56px; padding: 0 var(--space-3); background: var(--navy); color: var(--rail-ink);
+  }
+  .app-topbar .wordmark { color: var(--rail-ink); }
+  .btn.quiet.topbar-menu { color: var(--rail-ink); }
+  .btn.quiet.topbar-menu:hover:not(:disabled) { border-color: var(--rail-ink-2); background: transparent; }
+}
+
+/* Drawer (native dialog) */
+.drawer {
+  margin: 0 auto 0 0; height: 100%; max-height: 100%; width: min(300px, 86vw); max-width: none; padding: 0; border: 0;
+  border-right: var(--hairline) solid var(--rule); background: var(--navy); color: var(--rail-ink);
+}
+.drawer::backdrop { background: rgb(15 26 43 / 0.55); }
+.drawer-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.drawer-head .rail-btn { width: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .drawer[open] { animation: odw-drawer-in var(--dur-2) var(--ease-out-expo); }
+}
+@keyframes odw-drawer-in { from { transform: translateX(-24px); opacity: 0; } }
+
+/* Stage layout */
+.stage { min-height: 100vh; display: flex; flex-direction: column; }
+.stage-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 48px;
+  padding: 0 var(--space-3); border-bottom: var(--hairline) solid var(--rule-soft); background: var(--paper-solid);
+}
+.stage-bar .wordmark { color: var(--ink); }
+.stage-main { flex: 1; min-width: 0; padding: var(--space-3); }
+
+/* Auth layout */
+.auth { min-height: 100vh; display: grid; align-content: start; justify-items: center; gap: var(--space-4); padding: var(--space-6) var(--space-3); }
+.auth-head { color: var(--ink); }
+.auth-sheet {
+  width: min(560px, 100%); background: var(--paper-solid); border: var(--hairline) solid var(--rule); border-radius: var(--radius);
+  padding: var(--space-4);
+}
+
+/* Public layout */
+.public-main { max-width: 1200px; margin: 0 auto; padding: var(--space-4) var(--space-3); }
+
+/* Page header */
+.page-header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: 60px;
+  border-bottom: var(--hairline) solid var(--rule); margin-bottom: var(--space-4); padding-bottom: var(--space-2);
+}
+.page-header-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); flex: 1 1 auto; min-width: 0; }
+.page-header h1 { font-family: var(--font-display); font-size: var(--text-title); font-weight: 600; }
+.page-header-meta { color: var(--ink-2); font-size: var(--text-small); }
+.page-header-controls, .page-header-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-end; }
+
+@media print {
+  .app-rail, .app-topbar, .stage-bar, .skip-link, .auth-head { display: none !important; }
+  .operate-main { margin-left: 0; }
+  .operate-main > .shell { padding: 0; }
+}

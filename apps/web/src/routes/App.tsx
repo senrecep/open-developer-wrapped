@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from "react-router";
+import { AuthLayout, OperateLayout, PublicLayout, StageLayout } from "../components/shell";
 import { AboutDataScreen } from "../screens/AboutDataScreen";
 import { ConnectionsScreen } from "../screens/ConnectionsScreen";
 import { DataSettingsScreen } from "../screens/DataSettingsScreen";
@@ -12,13 +13,15 @@ import { SyncScreen } from "../screens/SyncScreen";
 import { ShareScreen } from "../share/ShareScreen";
 import { MonthlyReportScreen, WrappedListScreen, WrappedReportScreen } from "../wrapped/WrappedRoutes";
 
+/**
+ * Four layouts: Operate (rail + main column), Stage (full-bleed Wrapped story and monthly report), Auth (setup and
+ * sign-in sheet) and Public (/p/:slug, no session). Paths and screen props are unchanged.
+ */
 export function App() {
   return (
-    <main className="shell">
-      <Routes>
+    <Routes>
+      <Route element={<OperateLayout />}>
         <Route path="/" element={<DashboardScreen />} />
-        <Route path="/setup" element={<SetupScreen />} />
-        <Route path="/login" element={<LoginScreen />} />
         <Route path="/connections" element={<ConnectionsScreen />} />
         <Route path="/sync" element={<SyncScreen />} />
         <Route path="/repos" element={<ReposScreen />} />
@@ -27,11 +30,18 @@ export function App() {
         <Route path="/settings/data" element={<DataSettingsScreen />} />
         <Route path="/settings/security" element={<SecuritySettingsScreen />} />
         <Route path="/wrapped" element={<WrappedListScreen />} />
-        <Route path="/wrapped/:reportId" element={<WrappedReportScreen />} />
         <Route path="/wrapped/:reportId/share" element={<ShareScreen />} />
+      </Route>
+      <Route element={<StageLayout />}>
+        <Route path="/wrapped/:reportId" element={<WrappedReportScreen />} />
         <Route path="/reports/monthly/:yyyyMm" element={<MonthlyReportScreen />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </main>
+      </Route>
+      <Route element={<AuthLayout />}>
+        <Route path="/setup" element={<SetupScreen />} />
+        <Route path="/login" element={<LoginScreen />} />
+      </Route>
+      <Route path="/p/:slug" element={<PublicLayout />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }

@@ -26,26 +26,60 @@ export function contrastRatio(a: string, b: string): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
+/** Custom properties of one theme, with `var(--x)` references resolved against that theme. */
+export type ThemeTokens = Record<string, string>;
+
 /**
- * Custom properties of the light (`:root`) and dark (`@media (prefers-color-scheme: dark) { :root }`) themes.
- * Dark inherits every light value it does not override, as in the browser.
+ * Custom properties of the three theme blocks in tokens.css:
+ * - `light`: the first plain `:root { ... }` block (the default);
+ * - `dark`: `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ... } }` over light;
+ * - `darkForced`: `:root[data-theme="dark"] { ... }` over light.
+ * A theme inherits every light value it does not override, as in the browser, and aliases such as
+ * `--bg: var(--paper)` resolve against the theme they are read in.
  */
-export function themeTokens(css: string): { light: Record<string, string>; dark: Record<string, string> } {
+export function themeTokens(css: string): { light: ThemeTokens; dark: ThemeTokens; darkForced: ThemeTokens } {
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  const darkStart = noComments.search(/@media\s*\(prefers-color-scheme:\s*dark\)/);
-  const lightPart = darkStart >= 0 ? noComments.slice(0, darkStart) : noComments;
-  const darkPart = darkStart >= 0 ? noComments.slice(darkStart) : "";
-  const light = declarations(firstRootBlock(lightPart));
-  const dark = { ...light, ...declarations(firstRootBlock(darkPart)) };
-  return { light, dark };
+  const raw = { light: {} as ThemeTokens, dark: {} as ThemeTokens, darkForced: {} as ThemeTokens };
+  for (const { selector, body } of ruleBlocks(noComments)) {
+    const sel = selector.replace(/\s+/g, "").replace(/'/g, '"');
+    const key =
+      sel === ":root" ? "light"
+      : sel === ':root:not([data-theme="light"])' || sel === ":root:not([data-theme=light])" ? "dark"
+      : sel === ':root[data-theme="dark"]' || sel === ":root[data-theme=dark]" ? "darkForced"
+      : null;
+    if (key === "light" && Object.keys(raw.light).length > 0) continue; // only the first plain :root is the theme
+    if (key) Object.assign(raw[key], declarations(body));
+  }
+  return {
+    light: resolveVars(raw.light),
+    dark: resolveVars({ ...raw.light, ...raw.dark }),
+    darkForced: resolveVars({ ...raw.light, ...raw.darkForced }),
+  };
 }
 
-function firstRootBlock(css: string): string {
-  const start = css.indexOf(":root");
-  if (start < 0) return "";
-  const open = css.indexOf("{", start);
-  const close = css.indexOf("}", open);
-  return open >= 0 && close > open ? css.slice(open + 1, close) : "";
+/** Innermost `selector { declarations }` blocks, ignoring the at-rules that wrap them. */
+function ruleBlocks(css: string): { selector: string; body: string }[] {
+  const out: { selector: string; body: string }[] = [];
+  for (const m of css.matchAll(/([^{};]+)\{([^{}]*)\}/g)) {
+    if (m[1] !== undefined && m[2] !== undefined) out.push({ selector: m[1].trim(), body: m[2] });
+  }
+  return out;
+}
+
+function resolveVars(tokens: ThemeTokens): ThemeTokens {
+  const out: ThemeTokens = {};
+  const resolve = (name: string, seen: Set<string>): string | undefined => {
+    const value = tokens[name];
+    if (value === undefined || seen.has(name)) return undefined;
+    const ref = /^var\(\s*(--[\w-]+)\s*\)$/.exec(value);
+    if (!ref || !ref[1]) return value;
+    return resolve(ref[1], new Set([...seen, name]));
+  };
+  for (const name of Object.keys(tokens)) {
+    const v = resolve(name, new Set());
+    if (v !== undefined) out[name] = v;
+  }
+  return out;
 }
 
 function declarations(block: string): Record<string, string> {

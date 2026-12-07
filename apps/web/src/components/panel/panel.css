@@ -1,0 +1,13 @@
+/* Operate-mode panels on the settings, connections, sync, repositories and identity screens: instrument frames with a
+   ruled body instead of cards. Theme values come from tokens.css (Climate Record). */
+.panel-section { padding: var(--space-3) var(--space-4); }
+.panel-section > h2, .panel-section > header > h2, .panel-section h2:first-child {
+  font-family: var(--font-sans); font-size: var(--text-body); font-weight: 600; margin: 0;
+  padding-bottom: var(--space-2); border-bottom: var(--hairline) solid var(--rule);
+}
+.panel-section table.ruled { margin-top: var(--space-1); }
+.panel-section .ruled td, .panel-section .ruled th { padding: var(--space-2); }
+.auth-step { gap: var(--space-3); }
+@media (max-width: 639.98px) {
+  .panel-section { padding: var(--space-2) var(--space-3); }
+}

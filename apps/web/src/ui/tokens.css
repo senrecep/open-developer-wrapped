@@ -1,81 +1,201 @@
+/*
+ * Climate Record tokens. Light is the default; dark applies when the OS asks for it (unless the user pinned light)
+ * or when the user pinned dark. Both dark blocks must stay identical (tokens.test.ts checks it). Every text and
+ * mark pairing is contrast-checked in both themes by tokens.test.ts; see DESIGN.md for the rules behind them.
+ */
 :root {
-  color-scheme: light dark;
-  --bg: #f7f7f5;
-  --surface: #ffffff;
-  --text: #1a1b1e;
-  --muted: #5b5f66;
-  --border: #d4d6da;
-  --accent: #3b5bdb;
-  --accent-contrast: #ffffff;
-  --danger: #b42318;
-  --ok: #237a35;
-  --warn: #a15c00;
-  --warn-bg: #fff4e0;
-  --focus: #1c7ed6;
-  --radius: 8px;
+  color-scheme: light;
+
+  /* Ground */
+  --paper: #f4f1e8;
+  --paper-solid: #f7f5ee;
+  --grid: rgba(91, 127, 166, 0.13);
+  --other: #e6e2d8;
+
+  /* Ink and rules */
+  --ink: #0f1a2b;
+  --ink-2: #3f4c5e;
+  --rule: #1d3557;
+  --rule-soft: #c9cfd6;
+
+  /* Survey blues */
+  --navy: #1d3557;
+  --blue: #2f5486;
+  --survey: #5b7fa6;
+
+  /* Rail (text on --navy) */
+  --rail-ink: #f4f1e8;
+  --rail-ink-2: #b9c4d3;
+
+  /* Sequential ramp, empty to most */
+  --ramp-0: #dfe3e6;
+  --ramp-1: #b6c6da;
+  --ramp-2: #8fa9c6;
+  --ramp-3: #2f5486;
+  --ramp-4: #0f1a2b;
+
+  /* Categorical series, survey-blue family. Category 8+ folds into --other. */
+  --cat-1: #2f5486;
+  --cat-2: #5b7fa6;
+  --cat-3: #1d3557;
+  --cat-4: #3c7684;
+  --cat-5: #6a6890;
+  --cat-6: #52704a;
+  --cat-7: #7a6650;
+
+  /* Semantics. Red is reserved for records; ochre marks partial coverage. */
+  --record: #d1495b;
+  --record-ink: #a8323f;
+  --partial: #a87512;
+  --partial-ink: #7a5410;
+  --partial-bg: #f3e8cc;
+  --danger-ink: #8c3418;
+  --ok-ink: #2c6a3f;
+  --focus: #2f5486;
+  --focus-on-navy: #f4f1e8;
+
+  /* Legacy aliases (resolved against the active theme, since they are declared on :root) */
+  --bg: var(--paper);
+  --surface: var(--paper-solid);
+  --text: var(--ink);
+  --muted: var(--ink-2);
+  --border: var(--rule-soft);
+  --accent: var(--blue);
+  --accent-contrast: var(--paper-solid);
+  --danger: var(--danger-ink);
+  --ok: var(--ok-ink);
+  --warn: var(--partial-ink);
+  --warn-bg: var(--partial-bg);
+  --heat-0: var(--ramp-0);
+  --heat-1: var(--ramp-1);
+  --heat-2: var(--ramp-2);
+  --heat-3: var(--ramp-3);
+  --heat-4: var(--ramp-4);
+  --hatch-a: var(--paper-solid);
+  --hatch-b: var(--other);
+  --chart-bar: var(--blue);
+  --chart-grid: var(--rule-soft);
+
+  /* Type */
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --font: var(--font-sans);
+  --text-label: 11px;
+  --tracking-label: 0.06em;
+  --text-body: 15px;
+  --text-small: 13px;
+  --text-title: 22px;
+  --text-reading: 32px;
+  --text-display: clamp(40px, 6vw, 72px);
+
+  /* Shape and space */
+  --radius: 2px;
+  --hairline: 1px;
+  --grid-step: 20px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 16px;
   --space-4: 24px;
   --space-5: 40px;
-  /* P3 dashboard. Heat levels 1-4 keep >= 3:1 against --surface and --heat-0 (checked by tokens.test.ts). */
-  --heat-0: #ebedf0;
-  --heat-1: #657dd0;
-  --heat-2: #4a64c8;
-  --heat-3: #2f449a;
-  --heat-4: #1b2a66;
-  --hatch-a: #ffffff;
-  --hatch-b: #e3e5e8;
-  --chart-bar: #3b5bdb;
-  --chart-grid: #d4d6da;
-  --cat-1: #3b5bdb;
-  --cat-2: #b35c00;
-  --cat-3: #5b5f66;
-  --cat-4: #b42318;
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --space-6: 64px;
+  --touch: 44px;
+
+  /* Motion */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-1: 120ms;
+  --dur-2: 240ms;
+  --dur-3: 480ms;
 }
+
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #121316;
-    --surface: #1c1e23;
-    --text: #ececee;
-    --muted: #a0a4ab;
-    --border: #35383f;
-    --accent: #748ffc;
-    --accent-contrast: #101114;
-    --danger: #ff8a80;
-    --ok: #69db7c;
-    --warn: #ffc078;
-    --warn-bg: #2b2112;
-    --focus: #74c0fc;
-    --heat-0: #2a2d34;
-    --heat-1: #5872c9;
-    --heat-2: #7d95e6;
-    --heat-3: #a9baf2;
-    --heat-4: #dbe3ff;
-    --hatch-a: #1c1e23;
-    --hatch-b: #2b2e35;
-    --chart-bar: #748ffc;
-    --chart-grid: #35383f;
-    --cat-1: #748ffc;
-    --cat-2: #ffc078;
-    --cat-3: #a0a4ab;
-    --cat-4: #ff8a80;
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #0d1726;
+    --paper-solid: #111d30;
+    --grid: rgba(94, 200, 229, 0.1);
+    --other: #24324a;
+    --ink: #e7edf5;
+    --ink-2: #a9b6c8;
+    --rule: #5e7a99;
+    --rule-soft: #2a3a52;
+    --navy: #14223a;
+    --blue: #7fb2e5;
+    --survey: #5ec8e5;
+    --rail-ink: #e7edf5;
+    --rail-ink-2: #a9b6c8;
+    --ramp-0: #1a2638;
+    --ramp-1: #1d4a63;
+    --ramp-2: #2a7896;
+    --ramp-3: #4fb0d0;
+    --ramp-4: #a6ecf8;
+    --cat-1: #7fb2e5;
+    --cat-2: #5ec8e5;
+    --cat-3: #b5c8e8;
+    --cat-4: #6fd0b8;
+    --cat-5: #a9a3e0;
+    --cat-6: #9fc98f;
+    --cat-7: #d6b98a;
+    --record: #ff6b7d;
+    --record-ink: #ff8592;
+    --partial: #d9a441;
+    --partial-ink: #e3b965;
+    --partial-bg: #2a2110;
+    --danger-ink: #f2a58e;
+    --ok-ink: #8fd19e;
+    --focus: #7fb2e5;
+    --focus-on-navy: #7fb2e5;
   }
 }
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font);
-  line-height: 1.5;
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0d1726;
+  --paper-solid: #111d30;
+  --grid: rgba(94, 200, 229, 0.1);
+  --other: #24324a;
+  --ink: #e7edf5;
+  --ink-2: #a9b6c8;
+  --rule: #5e7a99;
+  --rule-soft: #2a3a52;
+  --navy: #14223a;
+  --blue: #7fb2e5;
+  --survey: #5ec8e5;
+  --rail-ink: #e7edf5;
+  --rail-ink-2: #a9b6c8;
+  --ramp-0: #1a2638;
+  --ramp-1: #1d4a63;
+  --ramp-2: #2a7896;
+  --ramp-3: #4fb0d0;
+  --ramp-4: #a6ecf8;
+  --cat-1: #7fb2e5;
+  --cat-2: #5ec8e5;
+  --cat-3: #b5c8e8;
+  --cat-4: #6fd0b8;
+  --cat-5: #a9a3e0;
+  --cat-6: #9fc98f;
+  --cat-7: #d6b98a;
+  --record: #ff6b7d;
+  --record-ink: #ff8592;
+  --partial: #d9a441;
+  --partial-ink: #e3b965;
+  --partial-bg: #2a2110;
+  --danger-ink: #f2a58e;
+  --ok-ink: #8fd19e;
+  --focus: #7fb2e5;
+  --focus-on-navy: #7fb2e5;
 }
-a { color: var(--accent); }
-:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-@media (prefers-reduced-motion: no-preference) {
-  button, input, select, a { transition: background-color 120ms, border-color 120ms; }
-}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+  }
+  *, *::before, *::after {
+    animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 }
