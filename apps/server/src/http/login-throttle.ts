@@ -17,6 +17,11 @@
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 export const LOGIN_MAX_CLIENTS = 10_000;
+/**
+ * Tracked clients examined per insert while the map is over {@link LOGIN_MAX_CLIENTS}: eviction is amortized O(1) per
+ * new client instead of a full scan, so a flood of new addresses against a map full of active clients stays cheap.
+ */
+export const LOGIN_EVICT_BATCH = 64;
 
 export type SignInOutcome = 'success' | 'failure' | 'neutral';
 
@@ -45,12 +50,18 @@ export type ThrottleDecision = { allowed: true; finish(outcome: SignInOutcome): 
 
 export class LoginThrottle {
   readonly #clients = new Map<string, ClientState>();
+  #evictVisits = 0;
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** Number of clients currently tracked (bounded by {@link LOGIN_MAX_CLIENTS} unless all are locked or in flight). */
+  /** Number of clients currently tracked (bounded by {@link LOGIN_MAX_CLIENTS} unless all hold in-window failures or in-flight requests). */
   get size(): number {
     return this.#clients.size;
+  }
+
+  /** Tracked clients examined by eviction so far (diagnostics and tests: bounded by {@link LOGIN_EVICT_BATCH} per insert). */
+  get evictVisits(): number {
+    return this.#evictVisits;
   }
 
   /** Seconds until `client` may try again, or 0 when it is not locked out. */
@@ -108,7 +119,7 @@ export class LoginThrottle {
     }
     state = { failures: [], inFlight: 0 };
     this.#clients.set(client, state);
-    if (this.#clients.size > LOGIN_MAX_CLIENTS) this.#evict(t);
+    if (this.#clients.size > LOGIN_MAX_CLIENTS) this.#evict(t, client);
     return state;
   }
 
@@ -116,16 +127,26 @@ export class LoginThrottle {
     while (state.failures.length > 0 && t - (state.failures[0] ?? t) >= LOGIN_WINDOW_MS) state.failures.shift();
   }
 
-  #evict(t: number): void {
-    for (const [key, s] of this.#clients) {
-      if (this.#clients.size <= LOGIN_MAX_CLIENTS) return;
+  /**
+   * Drops only clients that hold nothing: no failure inside the window and no request in flight. The client being
+   * inserted is never dropped. When every tracked client is active the map is allowed to grow past the cap rather
+   * than evicting someone's failures (which would let a key-cycling attacker reset its own count) or refusing new
+   * clients (which would let an attacker lock the sole admin out); expiry pruning shrinks it again.
+   *
+   * Amortized: each call examines at most {@link LOGIN_EVICT_BATCH} of the least recently seen clients (the front of
+   * the Map's insertion order). An active one is moved to the back, so the next call looks at different clients and
+   * the sweep cycles through the whole map instead of rescanning the same active front.
+   */
+  #evict(t: number, keep: string): void {
+    for (let i = 0; i < LOGIN_EVICT_BATCH && this.#clients.size > LOGIN_MAX_CLIENTS; i++) {
+      const first = this.#clients.entries().next();
+      if (first.done === true) return;
+      const [key, s] = first.value;
+      if (key === keep) return;
+      this.#evictVisits += 1;
+      this.#clients.delete(key);
       this.#prune(s, t);
-      if (s.inFlight === 0 && s.failures.length === 0) this.#clients.delete(key);
-    }
-    // Still full of active clients: drop the least recently seen ones that are not locked out or in flight.
-    for (const [key, s] of this.#clients) {
-      if (this.#clients.size <= LOGIN_MAX_CLIENTS) return;
-      if (s.inFlight === 0 && this.#lockSeconds(s, t) === 0) this.#clients.delete(key);
+      if (s.inFlight > 0 || s.failures.length > 0) this.#clients.set(key, s);
     }
   }
 }
