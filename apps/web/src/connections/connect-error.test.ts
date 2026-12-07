@@ -25,13 +25,16 @@ describe("connectErrorMessage", () => {
 
 describe("replacePrompt", () => {
   it("reads the connection a 409 token connect would replace", () => {
-    const details = { connectionId: "c1", label: null, login: "octocat" };
+    const details = { connectionId: "c1", label: null, login: "octocat", resourceOwner: "example-org" };
     expect(replacePrompt(new ApiError(409, "would_replace", null, details))).toEqual({ kind: "would_replace", ...details });
-    expect(replacePrompt(new ApiError(409, "legacy_owner_choice", null, { ...details, label: "Mine" }))).toEqual({
+    expect(replacePrompt(new ApiError(409, "legacy_owner_choice", null, { ...details, label: "Mine", resourceOwner: null }))).toEqual({
       kind: "legacy_owner_choice",
       ...details,
       label: "Mine",
+      resourceOwner: null,
     });
+    // An older server sends no owner.
+    expect(replacePrompt(new ApiError(409, "would_replace", null, { connectionId: "c1", login: "octocat" }))?.resourceOwner).toBeNull();
   });
 
   it("is null for other errors and for answers without the connection", () => {

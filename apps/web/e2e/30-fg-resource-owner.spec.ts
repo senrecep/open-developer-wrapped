@@ -51,7 +51,7 @@ test("upgrades a legacy fine-grained connection, adds an organization token besi
   // 1. The account's own token: the legacy connection is upgraded in place after the user picks "replace".
   const own = makeToken();
   await connect(page, legacy.login, own);
-  const question = form.getByRole("alertdialog");
+  const question = form.getByRole("dialog");
   await expect(question).toContainText(`${legacy.login} is already connected with a fine-grained token`);
   await question.getByRole("button", { name: `Replace ${legacy.login}'s token` }).click();
   await expect(question).toHaveCount(0);
@@ -68,22 +68,35 @@ test("upgrades a legacy fine-grained connection, adds an organization token besi
   // 3. Another token for the same owner would replace a live credential: cancel sends nothing, replace confirms.
   const again = makeToken();
   await connect(page, ORG, again);
-  await expect(form.getByRole("alertdialog")).toContainText(`This token replaces the credential of ${legacy.login}. Its synced data stays.`);
+  // The question names the organization connection, not the personal one of the same login.
+  await expect(form.getByRole("dialog")).toContainText(`This token replaces the credential of ${legacy.login} (${ORG}). Its synced data stays.`);
+  // A modal dialog: the form behind it is inert, so the owner field cannot change under the pending answer.
+  expect(await form.getByRole("dialog").evaluate((d) => d.matches(":modal"))).toBe(true);
   const before = mock.callsTo("POST", "/api/connections/token").length;
-  await form.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
-  await expect(form.getByRole("alertdialog")).toHaveCount(0);
+  await form.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(form.getByRole("dialog")).toHaveCount(0);
+  await expect(form.getByLabel("Access token")).toBeFocused();
   expect(mock.callsTo("POST", "/api/connections/token")).toHaveLength(before);
+
+  // Escape cancels too and sends nothing.
+  await connect(page, ORG, makeToken());
+  await expect(form.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(form.getByRole("dialog")).toHaveCount(0);
+  await expect(form.getByLabel("Access token")).toBeFocused();
+  expect(mock.callsTo("POST", "/api/connections/token")).toHaveLength(before + 1);
 
   const confirmed = makeToken();
   await connect(page, ORG, confirmed);
-  await form.getByRole("alertdialog").getByRole("button", { name: "Replace token" }).click();
-  await expect(form.getByRole("alertdialog")).toHaveCount(0);
+  await form.getByRole("dialog").getByRole("button", { name: "Replace token" }).click();
+  await expect(form.getByRole("dialog")).toHaveCount(0);
   expect(mock.connections.filter((c) => c.login === legacy.login)).toHaveLength(2);
 
   const sent = mock.callsTo("POST", "/api/connections/token").map((r) => r.body as Record<string, unknown>);
   expect(sent.map((b) => [b["resourceOwner"], b["confirm"] ?? null])).toEqual([
     [legacy.login, null],
     [legacy.login, "replace"],
+    [ORG, null],
     [ORG, null],
     [ORG, null],
     [ORG, null],
@@ -98,7 +111,7 @@ test("keeps a legacy fine-grained connection and adds the new token as its own c
   await expect(connectionCard(page, legacy.id)).toBeVisible();
 
   await connect(page, ORG, makeToken());
-  const question = methodCard(page, readOnlyToken.id).getByRole("alertdialog");
+  const question = methodCard(page, readOnlyToken.id).getByRole("dialog");
   await question.getByRole("button", { name: "Add as a new connection" }).click();
   await expect(question).toHaveCount(0);
   await expect(connectionCard(page, "conn-fine")).toContainText(ORG);

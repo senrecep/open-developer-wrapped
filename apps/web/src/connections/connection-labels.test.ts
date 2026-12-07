@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionDetail, connectionLabels, multiInstanceProviders, ownLabel, renameBody, sharedLoginOwners } from "./connection-labels";
+import { connectionDetail, connectionLabels, multiInstanceProviders, ownLabel, renameBody, replacePromptName, sharedLoginOwners } from "./connection-labels";
 
 // Synthetic provider ids and instances: the helper names nothing concrete.
 const NAMES: Record<string, string> = { "prov-alpha": "Alpha", "prov-beta": "Beta" };
@@ -105,6 +105,15 @@ describe("connectionDetail", () => {
     const ghes = { id: "c", provider: "prov-alpha", login: "octo", label: null, ...SELF };
     expect(connectionDetail(ghes, [plain, ghes])).toBe(" on code.corp.example");
     expect(connectionDetail({ ...ghes, label: "Corp" }, [plain, ghes])).toBe(' "Corp" on code.corp.example');
+  });
+});
+
+describe("replacePromptName", () => {
+  it("names the connection like its card: own name, else login with the resource owner", () => {
+    expect(replacePromptName({ label: null, login: "octocat", resourceOwner: "example-org" })).toBe("octocat (example-org)");
+    expect(replacePromptName({ label: "  ", login: "octocat", resourceOwner: "octocat" })).toBe("octocat (octocat)");
+    expect(replacePromptName({ label: "Work", login: "octocat", resourceOwner: "example-org" })).toBe("Work");
+    expect(replacePromptName({ label: null, login: "octocat", resourceOwner: null })).toBe("octocat");
   });
 });
 

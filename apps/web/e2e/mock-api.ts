@@ -526,7 +526,7 @@ export class MockApi {
     // Like the server: a token for an account that already has a connection with the same credential scope (same
     // resource owner) replaces that connection's token only after a confirm; a fine-grained connection from before
     // resource owners were recorded is either upgraded (replace) or kept beside a new one (add).
-    const ask = (code: string, c: ConnectionView) => err(409, code, { connectionId: c.id, label: c.label ?? null, login: c.login });
+    const ask = (code: string, c: ConnectionView) => err(409, code, { connectionId: c.id, label: c.label ?? null, login: c.login, resourceOwner: c.resourceOwner ?? null });
     const sameAccount = this.connections.filter((c) => c.provider === fresh.provider && c.login === fresh.login && c.authMethodId === method.id);
     const same = sameAccount.find((c) => ownerKey(c.resourceOwner) === ownerKey(owner));
     const legacy = owner === null ? undefined : sameAccount.find((c) => ownerKey(c.resourceOwner) === null);

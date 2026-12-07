@@ -25,7 +25,9 @@ import {
 import { safeExternalUrl } from "../components/AppShell";
 import type { Async } from "../components/useAsync";
 import { ErrorText, onSubmit } from "../ui";
+import { Dialog } from "../ui/primitives";
 import { connectErrorMessage } from "./connect-error";
+import { replacePromptName } from "./connection-labels";
 import { DeviceFlow } from "./DeviceFlow";
 import { extraFieldValue, tokenConnectBody, tokenExtraFields } from "./token-body";
 
@@ -193,6 +195,7 @@ function TokenForm({ provider, providerName, instance, method, presentation, onC
   // only while that question is on screen, then dropped whatever the answer.
   const [prompt, setPrompt] = useState<ReplacePrompt | null>(null);
   const pendingRef = useRef<TokenConnectRequest | null>(null);
+  const refocusRef = useRef(false);
   const needsAck = method.access !== "read_only";
   const createUrl = safeExternalUrl(method.createUrl);
   const fields = tokenExtraFields(method);
@@ -237,8 +240,17 @@ function TokenForm({ provider, providerName, instance, method, presentation, onC
     const body = pendingRef.current;
     pendingRef.current = null;
     setPrompt(null);
+    // Connect is disabled once the token field is emptied, so focus goes back to the token field, not the button.
+    refocusRef.current = true;
     if (body !== null && confirm !== null) void send({ ...body, confirm });
   }
+
+  // Runs after the dialog's own effect has closed it (child effects run first).
+  useEffect(() => {
+    if (prompt !== null || !refocusRef.current) return;
+    refocusRef.current = false;
+    inputRef.current?.focus();
+  }, [prompt]);
 
   async function submit() {
     const input = inputRef.current;
@@ -289,45 +301,50 @@ function TokenForm({ provider, providerName, instance, method, presentation, onC
       ))}
       {needsAck && <WriteAck providerId={provider.id} checked={ack} onChange={setAck} />}
       <ErrorText message={error} />
-      {prompt && <ReplaceQuestion prompt={prompt} busy={busy} onAnswer={answer} />}
+      <ReplaceQuestion prompt={prompt} busy={busy} onAnswer={answer} />
       <button type="submit" className="btn" disabled={busy || prompt !== null || !hasToken || !extraValid || (needsAck && !ack)}>{busy ? "Connecting..." : "Connect"}</button>
     </form>
   );
 }
 
 /**
- * The 409 question of a token connect: the token belongs to an account that already has a connection. Replacing keeps
- * that connection (and its synced data) and swaps its token; for an unscoped fine-grained connection, adding creates a
- * new connection beside it instead.
+ * The 409 question of a token connect, as a native modal dialog: the token belongs to an account that already has a
+ * connection. Replacing keeps that connection (and its synced data) and swaps its token; for a fine-grained connection
+ * from before resource owners were recorded, adding creates a new connection beside it instead. While it is open the
+ * form behind it is inert, so the body that is resubmitted is the one on screen; Escape cancels.
  */
 function ReplaceQuestion({ prompt, busy, onAnswer }: {
-  prompt: ReplacePrompt;
+  prompt: ReplacePrompt | null;
   busy: boolean;
   onAnswer: (confirm: "replace" | "add" | null) => void;
 }) {
-  const textId = useId();
-  const boxRef = useRef<HTMLDivElement>(null);
-  // Connect is disabled while the question is open, so move focus to it and let screen readers announce it.
-  useEffect(() => boxRef.current?.focus(), []);
-  const name = prompt.label?.trim() || prompt.login;
-  const legacy = prompt.kind === "legacy_owner_choice";
+  const legacy = prompt?.kind === "legacy_owner_choice";
+  const name = prompt === null ? "" : replacePromptName(prompt);
   return (
-    <div ref={boxRef} tabIndex={-1} className="stack" role="alertdialog" aria-labelledby={textId}>
-      <p id={textId}>
-        {legacy
-          ? `${name} is already connected with a fine-grained token that has no resource owner on record. Replace that token with this one (its synced data stays), or add this token as a new connection?`
-          : `This token replaces the credential of ${name}. Its synced data stays.`}
-      </p>
-      <p className="row">
-        <button type="button" className="btn" disabled={busy} onClick={() => onAnswer("replace")}>
-          {legacy ? `Replace ${name}'s token` : "Replace token"}
-        </button>
-        {legacy && (
-          <button type="button" className="btn" disabled={busy} onClick={() => onAnswer("add")}>Add as a new connection</button>
-        )}
-        <button type="button" className="btn secondary" disabled={busy} onClick={() => onAnswer(null)}>Cancel</button>
-      </p>
-    </div>
+    <Dialog
+      open={prompt !== null}
+      onClose={() => onAnswer(null)}
+      title={legacy ? "Replace the token or add a connection?" : "Replace this connection's token?"}
+      actions={
+        <>
+          <button type="button" className="btn" disabled={busy} onClick={() => onAnswer("replace")}>
+            {legacy ? `Replace ${name}'s token` : "Replace token"}
+          </button>
+          {legacy && (
+            <button type="button" className="btn" disabled={busy} onClick={() => onAnswer("add")}>Add as a new connection</button>
+          )}
+          <button type="button" className="btn secondary" disabled={busy} onClick={() => onAnswer(null)}>Cancel</button>
+        </>
+      }
+    >
+      {prompt !== null && (
+        <p>
+          {legacy
+            ? `${name} is already connected with a fine-grained token that has no resource owner on record, so it may hold another owner's token. Replace that token with this one (its synced data stays with that connection), or add this token as a new connection to keep them apart?`
+            : `This token replaces the credential of ${name}. Its synced data stays.`}
+        </p>
+      )}
+    </Dialog>
   );
 }
 

@@ -1,7 +1,7 @@
 // How a connection is named on screen when one provider has several connections (P8-A31): two accounts of one code
 // host, or the same account on two instances (github.com and a GitHub Enterprise Server). Pure, so it is unit-tested
 // without a DOM. Type-only import: the api-client module creates the auth client at load time.
-import type { ConnectionView } from "../api-client";
+import type { ConnectionView, ReplacePrompt } from "../api-client";
 
 /** The fields the names are built from (older servers send no instance or name fields). */
 export type LabelSource = Pick<ConnectionView, "id" | "provider" | "login"> &
@@ -78,6 +78,17 @@ export function connectionDetail(c: LabelSource, list: readonly LabelSource[]): 
   else if (sharedLoginOwners(list).has(c.id)) parts.push(`for ${ownerOf(c)}`);
   if (multiInstanceProviders(list).has(c.provider) && instanceKey(c) !== "") parts.push(`on ${instanceKey(c)}`);
   return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
+}
+
+/**
+ * The connection a 409 token connect names (would replace, or the legacy one), as its card does: its own name, or the
+ * login followed by " (<resource owner>)" when it has one, so two fine-grained connections of one login read apart.
+ */
+export function replacePromptName(p: Pick<ReplacePrompt, "label" | "login" | "resourceOwner">): string {
+  const own = ownLabel(p);
+  if (own !== null) return own;
+  const owner = p.resourceOwner?.trim() ?? "";
+  return owner === "" ? p.login : `${p.login} (${owner})`;
 }
 
 /** Longest connection name the server accepts (PATCH /api/connections/:id). */

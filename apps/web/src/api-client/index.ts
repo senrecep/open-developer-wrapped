@@ -58,9 +58,15 @@ export class ApiError extends Error {
 export function replacePrompt(e: unknown): ReplacePrompt | null {
   if (!(e instanceof ApiError) || e.status !== 409) return null;
   if (e.code !== "would_replace" && e.code !== "legacy_owner_choice") return null;
-  const { connectionId, label, login } = e.details;
+  const { connectionId, label, login, resourceOwner } = e.details;
   if (typeof connectionId !== "string" || typeof login !== "string") return null;
-  return { kind: e.code, connectionId, label: typeof label === "string" ? label : null, login };
+  return {
+    kind: e.code,
+    connectionId,
+    label: typeof label === "string" ? label : null,
+    login,
+    resourceOwner: typeof resourceOwner === "string" ? resourceOwner : null,
+  };
 }
 
 function requestInit(method: string, body?: unknown): RequestInit {
@@ -264,6 +270,8 @@ export interface ReplacePrompt {
   connectionId: string;
   label: string | null;
   login: string;
+  /** The connection's fine-grained resource owner; null for a connection from before owners were recorded. */
+  resourceOwner: string | null;
 }
 
 export interface DeviceStartResponse { flowId: string; userCode: string; verificationUri: string; expiresAt: string; intervalSec: number }
