@@ -97,7 +97,7 @@ const METHODS: Record<string, Record<string, MethodPresentation>> = {
         "Open the token page on GitHub or your GitHub Enterprise Server (link below) and choose the resource owner: your account or one organization.",
         "Under Repository access, choose All repositories (or the repositories you want included).",
         "Grant only read permissions: Metadata, Contents and Pull requests (Contents is needed for commit history; file contents are never downloaded). If the resource owner is your account, also grant Email addresses (read) under Account permissions. An organization token has no such permission: leave its Organizations permissions empty; your emails then come from your own account's token or the Identity page.",
-        "Generate the token, paste it below and connect. Add one connection per organization.",
+        "Generate the token, paste it below, enter the same resource owner (your username or the organization) and connect. Add one connection per resource owner: a token for another owner of the same account becomes its own connection.",
       ],
       raiseCoverage:
         "A fine-grained token covers exactly one resource owner and cannot see repositories where you are only an outside collaborator. Add one token per organization. If an organization requires approval, ask an owner to approve the token; until then only public repositories are visible.",
@@ -223,6 +223,15 @@ export interface ExtraFieldPresentation {
 }
 
 const EXTRA_FIELDS: Record<string, Record<string, Record<string, ExtraFieldPresentation>>> = {
+  github: {
+    fine_grained_pat: {
+      resourceOwner: {
+        label: "Resource owner",
+        hint: "Your username, or the organization the token was created for (the Resource owner you chose on the token page).",
+        inputType: "text",
+      },
+    },
+  },
   bitbucket: {
     bitbucket_api_token: {
       username: {
@@ -237,6 +246,7 @@ const EXTRA_FIELDS: Record<string, Record<string, Record<string, ExtraFieldPrese
 const EXTRA_FIELD_FALLBACK: Record<string, ExtraFieldPresentation> = {
   email: { label: "Email", hint: "The email address of the account this token belongs to.", inputType: "email" },
   username: { label: "Username", hint: "The user name of the account this token belongs to.", inputType: "text" },
+  resourceOwner: { label: "Resource owner", hint: "The user or organization the token was created for.", inputType: "text" },
 };
 
 /** Label, hint and input type of an extra token-form field (`extraFields` of GET /api/providers). */

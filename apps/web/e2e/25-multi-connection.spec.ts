@@ -81,6 +81,7 @@ test("adds a second connection of the same provider on another instance and as a
   // Same login, other instance: a connection of its own.
   const corpToken = makeToken();
   await methodCard(page, readOnlyToken.id).getByLabel("Access token").fill(corpToken);
+  await methodCard(page, readOnlyToken.id).getByLabel("Resource owner").fill(activeConn.login);
   await methodCard(page, readOnlyToken.id).getByRole("button", { name: "Connect" }).click();
   await expect(notices(page)).toContainText(`Connected ${name} account ${activeConn.login} on ${CORP.label}. The first sync has started.`);
   const corp = connectionCard(page, "conn-corp");
@@ -93,13 +94,14 @@ test("adds a second connection of the same provider on another instance and as a
   await picker.selectOption({ label: PRIMARY.label });
   const secondToken = makeToken();
   await methodCard(page, readOnlyToken.id).getByLabel("Access token").fill(secondToken);
+  await methodCard(page, readOnlyToken.id).getByLabel("Resource owner").fill("hubot");
   await methodCard(page, readOnlyToken.id).getByRole("button", { name: "Connect" }).click();
   await expect(connectionCard(page, "conn-second").getByRole("heading", { name: `${name} · hubot (${PRIMARY.label})`, exact: true })).toBeVisible();
 
   const sent = mock.callsTo("POST", "/api/connections/token").map((r) => r.body);
   expect(sent).toEqual([
-    { provider: provider.id, authMethodId: readOnlyToken.id, token: corpToken, instanceBaseUrl: CORP.baseUrl },
-    { provider: provider.id, authMethodId: readOnlyToken.id, token: secondToken },
+    { provider: provider.id, authMethodId: readOnlyToken.id, token: corpToken, instanceBaseUrl: CORP.baseUrl, resourceOwner: activeConn.login },
+    { provider: provider.id, authMethodId: readOnlyToken.id, token: secondToken, resourceOwner: "hubot" },
   ]);
   // Each token went out once, in its own connect request, and is not kept anywhere in the page.
   for (const token of [corpToken, secondToken]) {

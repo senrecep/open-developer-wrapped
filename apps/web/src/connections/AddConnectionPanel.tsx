@@ -1,5 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { api, errorMessage, type AuthMethodView, type ConnectionView, type InstanceView, type ProviderView, type TokenExtraField } from "../api-client";
+import {
+  api,
+  errorMessage,
+  replacePrompt,
+  type AuthMethodView,
+  type ConnectionView,
+  type InstanceView,
+  type ProviderView,
+  type ReplacePrompt,
+  type TokenConnectRequest,
+  type TokenExtraField,
+} from "../api-client";
 import {
   authMethodPresentation,
   coverageScopeLabel,
@@ -178,6 +189,10 @@ function TokenForm({ provider, providerName, instance, method, presentation, onC
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A 409 answer asks whether the token replaces an existing connection. The submitted body (token included) is held
+  // only while that question is on screen, then dropped whatever the answer.
+  const [prompt, setPrompt] = useState<ReplacePrompt | null>(null);
+  const pendingRef = useRef<TokenConnectRequest | null>(null);
   const needsAck = method.access !== "read_only";
   const createUrl = safeExternalUrl(method.createUrl);
   const fields = tokenExtraFields(method);
@@ -192,8 +207,38 @@ function TokenForm({ provider, providerName, instance, method, presentation, onC
     const input = inputRef.current;
     return () => {
       if (input) input.value = "";
+      pendingRef.current = null;
     };
   }, []);
+
+  async function send(body: TokenConnectRequest) {
+    setBusy(true);
+    setError(null);
+    setPrompt(null);
+    pendingRef.current = null;
+    try {
+      const res = await api.connectToken(body);
+      setAck(false);
+      onConnected(res.connection);
+    } catch (e) {
+      const ask = body.confirm === undefined ? replacePrompt(e) : null;
+      if (ask !== null) {
+        pendingRef.current = body;
+        setPrompt(ask);
+      } else {
+        setError(connectErrorMessage(provider.id, e));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function answer(confirm: "replace" | "add" | null) {
+    const body = pendingRef.current;
+    pendingRef.current = null;
+    setPrompt(null);
+    if (body !== null && confirm !== null) void send({ ...body, confirm });
+  }
 
   async function submit() {
     const input = inputRef.current;
@@ -209,17 +254,7 @@ function TokenForm({ provider, providerName, instance, method, presentation, onC
       setError("Fill in every field above before connecting.");
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api.connectToken(body);
-      setAck(false);
-      onConnected(res.connection);
-    } catch (e) {
-      setError(connectErrorMessage(provider.id, e));
-    } finally {
-      setBusy(false);
-    }
+    await send(body);
   }
 
   return (
@@ -254,8 +289,42 @@ function TokenForm({ provider, providerName, instance, method, presentation, onC
       ))}
       {needsAck && <WriteAck providerId={provider.id} checked={ack} onChange={setAck} />}
       <ErrorText message={error} />
-      <button type="submit" className="btn" disabled={busy || !hasToken || !extraValid || (needsAck && !ack)}>{busy ? "Connecting..." : "Connect"}</button>
+      {prompt && <ReplaceQuestion prompt={prompt} busy={busy} onAnswer={answer} />}
+      <button type="submit" className="btn" disabled={busy || prompt !== null || !hasToken || !extraValid || (needsAck && !ack)}>{busy ? "Connecting..." : "Connect"}</button>
     </form>
+  );
+}
+
+/**
+ * The 409 question of a token connect: the token belongs to an account that already has a connection. Replacing keeps
+ * that connection (and its synced data) and swaps its token; for an unscoped fine-grained connection, adding creates a
+ * new connection beside it instead.
+ */
+function ReplaceQuestion({ prompt, busy, onAnswer }: {
+  prompt: ReplacePrompt;
+  busy: boolean;
+  onAnswer: (confirm: "replace" | "add" | null) => void;
+}) {
+  const textId = useId();
+  const name = prompt.label?.trim() || prompt.login;
+  const legacy = prompt.kind === "legacy_owner_choice";
+  return (
+    <div className="stack" role="alertdialog" aria-labelledby={textId}>
+      <p id={textId}>
+        {legacy
+          ? `${name} is already connected with a fine-grained token that has no resource owner on record. Replace that token with this one (its synced data stays), or add this token as a new connection?`
+          : `This token replaces the credential of ${name}. Its synced data stays.`}
+      </p>
+      <p className="row">
+        <button type="button" className="btn" disabled={busy} onClick={() => onAnswer("replace")}>
+          {legacy ? `Replace ${name}'s token` : "Replace token"}
+        </button>
+        {legacy && (
+          <button type="button" className="btn" disabled={busy} onClick={() => onAnswer("add")}>Add as a new connection</button>
+        )}
+        <button type="button" className="btn secondary" disabled={busy} onClick={() => onAnswer(null)}>Cancel</button>
+      </p>
+    </div>
   );
 }
 

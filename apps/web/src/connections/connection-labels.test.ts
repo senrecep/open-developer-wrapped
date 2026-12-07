@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionDetail, connectionLabels, multiInstanceProviders, ownLabel, renameBody } from "./connection-labels";
+import { connectionDetail, connectionLabels, multiInstanceProviders, ownLabel, renameBody, sharedLoginOwners } from "./connection-labels";
 
 // Synthetic provider ids and instances: the helper names nothing concrete.
 const NAMES: Record<string, string> = { "prov-alpha": "Alpha", "prov-beta": "Beta" };
@@ -8,6 +8,35 @@ const CLOUD = { instanceBaseUrl: "https://api.alpha.example", instanceLabel: "al
 const SELF = { instanceBaseUrl: "https://code.corp.example", instanceLabel: "code.corp.example" };
 
 describe("connectionLabels", () => {
+  it("adds the resource owner when two connections share a login, unless the user named them", () => {
+    const list = [
+      { id: "a", provider: "prov-alpha", login: "octocat", label: null, resourceOwner: "octocat", ...CLOUD },
+      { id: "b", provider: "prov-alpha", login: "octocat", label: null, resourceOwner: "example-org", ...CLOUD },
+      { id: "c", provider: "prov-alpha", login: "hubot", label: null, resourceOwner: "hubot", ...CLOUD },
+    ];
+    expect([...sharedLoginOwners(list)]).toEqual(["a", "b"]);
+    expect([...connectionLabels(list, nameOf)]).toEqual([
+      ["a", "Alpha · octocat (octocat)"],
+      ["b", "Alpha · octocat (example-org)"],
+      ["c", "Alpha · hubot"],
+    ]);
+    expect(connectionDetail(list[1]!, list)).toBe(" for example-org");
+    const named = [list[0]!, { ...list[1]!, label: "Org" }];
+    expect(connectionLabels(named, nameOf).get("b")).toBe("Alpha · Org");
+    expect(connectionDetail(named[1]!, named)).toBe(' "Org"');
+  });
+
+  it("names a same-login connection without a resource owner by its login alone", () => {
+    const list = [
+      { id: "a", provider: "prov-alpha", login: "octocat", resourceOwner: null, ...CLOUD },
+      { id: "b", provider: "prov-alpha", login: "octocat", resourceOwner: "example-org", ...CLOUD },
+    ];
+    expect([...connectionLabels(list, nameOf)]).toEqual([
+      ["a", "Alpha · octocat"],
+      ["b", "Alpha · octocat (example-org)"],
+    ]);
+  });
+
   it("reads '<Provider> · <login>' with one connection per provider", () => {
     const list = [
       { id: "a", provider: "prov-alpha", login: "octo", label: null, ...CLOUD },

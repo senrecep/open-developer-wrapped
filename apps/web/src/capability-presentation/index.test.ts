@@ -79,6 +79,14 @@ describe("extraFieldPresentation", () => {
     });
   });
 
+  it("labels the fine-grained token's resource owner field", () => {
+    expect(extraFieldPresentation("github", "fine_grained_pat", "resourceOwner")).toEqual({
+      label: "Resource owner",
+      hint: expect.stringContaining("organization") as string,
+      inputType: "text",
+    });
+  });
+
   it("falls back to the humanized field name with a matching input type", () => {
     expect(extraFieldPresentation("bitbucket", "bitbucket_oauth", "username")).toMatchObject({ label: "Username", inputType: "text" });
     expect(extraFieldPresentation("prov-alpha", "some_token", "email")).toMatchObject({ label: "Email", inputType: "email" });

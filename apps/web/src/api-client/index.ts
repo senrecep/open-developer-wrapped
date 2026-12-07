@@ -40,10 +40,27 @@ export function signInErrorMessage(error: { status?: number } | null | undefined
 }
 
 export class ApiError extends Error {
-  /** `retryAfterSeconds`: the Retry-After of a 429 answer, in seconds (null when absent or unparsable). */
-  constructor(readonly status: number, readonly code: string, readonly retryAfterSeconds: number | null = null) {
+  /**
+   * `retryAfterSeconds`: the Retry-After of a 429 answer, in seconds (null when absent or unparsable). `details`: the
+   * string fields of the error body besides `error` (for example the connection a 409 would replace).
+   */
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly retryAfterSeconds: number | null = null,
+    readonly details: Readonly<Record<string, string | null>> = {},
+  ) {
     super(code);
   }
+}
+
+/** The replace prompt carried by a 409 token-connect answer, or null for any other error. */
+export function replacePrompt(e: unknown): ReplacePrompt | null {
+  if (!(e instanceof ApiError) || e.status !== 409) return null;
+  if (e.code !== "would_replace" && e.code !== "legacy_owner_choice") return null;
+  const { connectionId, label, login } = e.details;
+  if (typeof connectionId !== "string" || typeof login !== "string") return null;
+  return { kind: e.code, connectionId, label: typeof label === "string" ? label : null, login };
 }
 
 function requestInit(method: string, body?: unknown): RequestInit {
@@ -59,7 +76,11 @@ function requestInit(method: string, body?: unknown): RequestInit {
 async function errorFrom(res: Response): Promise<ApiError> {
   const data: unknown = await res.json().catch(() => ({}));
   const code = typeof data === "object" && data !== null && "error" in data ? String((data as { error: unknown }).error) : "request_failed";
-  return new ApiError(res.status, code, res.status === 429 ? retryAfterSeconds(res.headers) : null);
+  const details: Record<string, string | null> = {};
+  if (typeof data === "object" && data !== null) {
+    for (const [k, v] of Object.entries(data)) if (k !== "error" && (typeof v === "string" || v === null)) details[k] = v;
+  }
+  return new ApiError(res.status, code, res.status === 429 ? retryAfterSeconds(res.headers) : null, details);
 }
 
 /** The shared JSON request helper (same-origin, cookie session). Exported for sibling api modules. */
@@ -115,7 +136,7 @@ export interface AuthMethodView {
 }
 
 /** Extra plain (non-secret) fields a token method needs besides the token; sent in the token connect body. */
-export type TokenExtraField = "email" | "username";
+export type TokenExtraField = "email" | "username" | "resourceOwner";
 export type TokenExpiryRule = "mandatory" | "optional" | "none";
 
 /**
@@ -180,6 +201,8 @@ export interface ConnectionView {
   activeRun: RunView | null;
   /** Stored capability resolution (P4); null before the first check, absent on older servers. */
   capabilities?: CapabilitiesView | null;
+  /** GitHub fine-grained tokens: the user or organization the token was created for; null or absent otherwise. */
+  resourceOwner?: string | null;
 }
 
 // Capability wire shapes (report §7.1), re-declared so the web app does not depend on the server's packages (R5).
@@ -226,6 +249,21 @@ export interface TokenConnectRequest {
   /** Sent exactly when the method's `extraFields` lists the field (the server rejects the others). */
   username?: string;
   email?: string;
+  /** GitHub fine-grained tokens: the user or organization the token was created for. */
+  resourceOwner?: string;
+  /**
+   * Answer to a 409 `would_replace` or `legacy_owner_choice`: `replace` swaps the existing connection's credential (its
+   * synced data stays), `add` keeps it and creates a new connection.
+   */
+  confirm?: "replace" | "add";
+}
+
+/** Details of a 409 `would_replace` / `legacy_owner_choice` answer to a token connect. */
+export interface ReplacePrompt {
+  kind: "would_replace" | "legacy_owner_choice";
+  connectionId: string;
+  label: string | null;
+  login: string;
 }
 
 export interface DeviceStartResponse { flowId: string; userCode: string; verificationUri: string; expiresAt: string; intervalSec: number }
@@ -467,6 +505,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   auth_expired: "The token is invalid, expired or revoked.",
   missing_scope: "The token is missing a required read permission. Check the permissions listed for this method.",
   forbidden_scope_present: "The token grants write access, which this read-only method does not allow. Create a read-only token, or choose the full coverage method.",
+  unknown_resource_owner: "No user or organization with that name exists on the code host. Check the resource owner and try again.",
+  would_replace: "This token belongs to an account that is already connected. Confirm to replace that connection's token.",
+  legacy_owner_choice: "This account is already connected with a fine-grained token. Choose whether to replace it or add a new connection.",
   pending_approval: "The token is waiting for organization approval. Only public resources are visible until it is approved.",
   provider_unavailable: "The code host could not be reached. Try again later.",
   provider_not_configured: "This sign-in method is not configured on this server.",

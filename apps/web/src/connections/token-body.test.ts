@@ -10,6 +10,12 @@ describe("tokenExtraFields", () => {
     expect(tokenExtraFields({ extraFields: ["username", "email", "username"] })).toEqual(["username", "email"]);
     expect(tokenExtraFields({})).toEqual([]);
   });
+
+  it("knows the fine-grained resource owner field", () => {
+    expect(tokenExtraFields({ extraFields: ["resourceOwner"] })).toEqual(["resourceOwner"]);
+    expect(tokenConnectBody(BASE, ["resourceOwner"], { resourceOwner: "  example-org " }, asText)).toEqual({ ...BASE, resourceOwner: "example-org" });
+    expect(tokenConnectBody(BASE, ["resourceOwner"], { resourceOwner: " " }, asText)).toBeNull();
+  });
 });
 
 describe("extraFieldValue", () => {

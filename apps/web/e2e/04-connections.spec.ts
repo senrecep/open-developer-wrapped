@@ -110,6 +110,8 @@ test("read-only token: rejected then accepted, and the token never leaks", async
   const connect = card.getByRole("button", { name: "Connect" });
   await expect(connect).toBeDisabled();
 
+  // The fine-grained method also asks for the token's resource owner; it is plain text and survives a failed submit.
+  await card.getByLabel("Resource owner").fill("octocat");
   const rejected = makeToken();
   await input.fill(rejected);
   await connect.click();
@@ -128,7 +130,7 @@ test("read-only token: rejected then accepted, and the token never leaks", async
 
   const sent = mock.callsTo("POST", "/api/connections/token");
   expect(sent).toHaveLength(2);
-  expect(sent[1]?.body).toEqual({ provider: provider.id, authMethodId: readOnlyToken.id, token });
+  expect(sent[1]?.body).toEqual({ provider: provider.id, authMethodId: readOnlyToken.id, token, resourceOwner: "octocat" });
   await expectTokenNowhere(page, mock, token);
 
   // Still absent after a reload and a later poll.
@@ -145,6 +147,7 @@ test("a token check refused for an instance older than the minimum version names
   await openConnections(page);
   const card = methodCard(page, readOnlyToken.id);
   await card.getByLabel("Access token").fill(makeToken());
+  await card.getByLabel("Resource owner").fill("octocat");
   await card.getByRole("button", { name: "Connect" }).click();
   // The provider-specific text (with its minimum version), not the generic one.
   await expect(card.getByRole("alert")).toContainText(/is older than \d+(\.\d+)+\. Ask your administrator to upgrade\./);

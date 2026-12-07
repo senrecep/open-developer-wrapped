@@ -2,7 +2,7 @@
 // Type-only imports: the api-client module creates the auth client at load time.
 import type { AuthMethodView, TokenConnectRequest, TokenExtraField } from "../api-client";
 
-const KNOWN_FIELDS: readonly TokenExtraField[] = ["email", "username"];
+const KNOWN_FIELDS: readonly TokenExtraField[] = ["email", "username", "resourceOwner"];
 
 /** The method's extra fields the client knows how to send, deduplicated, in server order. */
 export function tokenExtraFields(method: Pick<AuthMethodView, "extraFields">): TokenExtraField[] {

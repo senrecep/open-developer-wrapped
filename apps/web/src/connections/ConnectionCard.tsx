@@ -124,6 +124,12 @@ export function ConnectionCard({ connection: c, title, detail, method, providerN
             <dd>{c.instanceLabel}</dd>
           </>
         )}
+        {c.resourceOwner && (
+          <>
+            <dt>Resource owner</dt>
+            <dd>{c.resourceOwner}</dd>
+          </>
+        )}
         <dt>Name</dt>
         <dd><NameFact connection={c} onChanged={onChanged} /></dd>
         <dt>Method</dt>

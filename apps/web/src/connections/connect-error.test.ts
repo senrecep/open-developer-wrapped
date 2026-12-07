@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, errorMessage } from "../api-client";
+import { ApiError, errorMessage, replacePrompt } from "../api-client";
 import { connectErrorMessage } from "./connect-error";
 import { HOSTED_API_PROVIDER, SELF_MANAGED_PROVIDER } from "./fixtures/providers";
 
@@ -20,5 +20,30 @@ describe("connectErrorMessage", () => {
     const scope = new ApiError(400, "missing_scope", null);
     expect(connectErrorMessage(SELF_MANAGED_PROVIDER.id, scope)).toBe(errorMessage(scope));
     expect(connectErrorMessage(SELF_MANAGED_PROVIDER.id, new Error("boom"))).toBe("Something went wrong. Please try again.");
+  });
+});
+
+describe("replacePrompt", () => {
+  it("reads the connection a 409 token connect would replace", () => {
+    const details = { connectionId: "c1", label: null, login: "octocat" };
+    expect(replacePrompt(new ApiError(409, "would_replace", null, details))).toEqual({ kind: "would_replace", ...details });
+    expect(replacePrompt(new ApiError(409, "legacy_owner_choice", null, { ...details, label: "Mine" }))).toEqual({
+      kind: "legacy_owner_choice",
+      ...details,
+      label: "Mine",
+    });
+  });
+
+  it("is null for other errors and for answers without the connection", () => {
+    expect(replacePrompt(new ApiError(409, "already_connected"))).toBeNull();
+    expect(replacePrompt(new ApiError(422, "would_replace", null, { connectionId: "c1", login: "octocat" }))).toBeNull();
+    expect(replacePrompt(new ApiError(409, "would_replace"))).toBeNull();
+    expect(replacePrompt(new Error("x"))).toBeNull();
+  });
+
+  it("has a message for every new connect error code", () => {
+    for (const code of ["would_replace", "legacy_owner_choice", "unknown_resource_owner"]) {
+      expect(errorMessage(new ApiError(409, code))).not.toMatch(/^Request failed/);
+    }
   });
 });

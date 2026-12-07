@@ -5,7 +5,7 @@ import type { ConnectionView } from "../api-client";
 
 /** The fields the names are built from (older servers send no instance or name fields). */
 export type LabelSource = Pick<ConnectionView, "id" | "provider" | "login"> &
-  Partial<Pick<ConnectionView, "label" | "instanceLabel" | "instanceBaseUrl">>;
+  Partial<Pick<ConnectionView, "label" | "instanceLabel" | "instanceBaseUrl" | "resourceOwner">>;
 
 /** The user's name for the connection, trimmed; null when it has none. */
 export function ownLabel(c: Pick<LabelSource, "label">): string | null {
@@ -14,6 +14,18 @@ export function ownLabel(c: Pick<LabelSource, "label">): string | null {
 }
 
 const instanceKey = (c: LabelSource) => c.instanceLabel ?? c.instanceBaseUrl ?? "";
+const ownerOf = (c: LabelSource) => c.resourceOwner?.trim() ?? "";
+const loginKey = (c: LabelSource) => `${c.provider}\u0000${instanceKey(c)}\u0000${c.login.toLowerCase()}`;
+
+/**
+ * Ids of connections that share their provider, instance and login with another connection in `list` and carry a
+ * resource owner (several fine-grained GitHub tokens of one account): only their names carry the owner.
+ */
+export function sharedLoginOwners(list: readonly LabelSource[]): Set<string> {
+  const count = new Map<string, number>();
+  for (const c of list) count.set(loginKey(c), (count.get(loginKey(c)) ?? 0) + 1);
+  return new Set(list.filter((c) => (count.get(loginKey(c)) ?? 0) > 1 && ownerOf(c) !== "").map((c) => c.id));
+}
 
 /** Providers whose connections in `list` span more than one instance: only their names carry the instance. */
 export function multiInstanceProviders(list: readonly LabelSource[]): Set<string> {
@@ -27,15 +39,18 @@ export function multiInstanceProviders(list: readonly LabelSource[]): Set<string
 }
 
 /**
- * One name per connection id: "<Provider> · <name or login>", followed by " (<instance>)" when that provider's
+ * One name per connection id: "<Provider> · <name or login>", followed by " (<resource owner>)" when another
+ * connection shares the login (several fine-grained tokens of one account), by " (<instance>)" when that provider's
  * connections span several instances, and by " #<n>" (list order) when two names would still read the same. With one
  * connection per provider this is the familiar "<Provider> · <login>".
  */
 export function connectionLabels(list: readonly LabelSource[], providerName: (providerId: string) => string): Map<string, string> {
   const multi = multiInstanceProviders(list);
+  const owned = sharedLoginOwners(list);
   const base = list.map((c) => {
+    const owner = owned.has(c.id) && ownLabel(c) === null ? ` (${ownerOf(c)})` : "";
     const instance = multi.has(c.provider) && instanceKey(c) !== "" ? ` (${instanceKey(c)})` : "";
-    return `${providerName(c.provider)} · ${ownLabel(c) ?? c.login}${instance}`;
+    return `${providerName(c.provider)} · ${ownLabel(c) ?? c.login}${owner}${instance}`;
   });
   const total = new Map<string, number>();
   for (const b of base) total.set(b, (total.get(b) ?? 0) + 1);
@@ -60,6 +75,7 @@ export function connectionDetail(c: LabelSource, list: readonly LabelSource[]): 
   const parts: string[] = [];
   const name = ownLabel(c);
   if (name !== null) parts.push(`"${name}"`);
+  else if (sharedLoginOwners(list).has(c.id)) parts.push(`for ${ownerOf(c)}`);
   if (multiInstanceProviders(list).has(c.provider) && instanceKey(c) !== "") parts.push(`on ${instanceKey(c)}`);
   return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
 }

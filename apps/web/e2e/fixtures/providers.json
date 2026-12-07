@@ -20,6 +20,7 @@
           "coverage": "single_owner",
           "createUrl": "https://github.com/settings/personal-access-tokens/new",
           "requiredScopes": ["Contents: read", "Metadata: read", "Pull requests: read"],
+          "extraFields": ["resourceOwner"],
           "available": true
         },
         {

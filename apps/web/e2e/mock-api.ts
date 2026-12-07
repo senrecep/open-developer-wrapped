@@ -129,7 +129,8 @@ const SCOPES = new Set(["all_branches", "default_branch"]);
 const GROUP_KINDS = new Set(["mirror_set", "lineage", "custom"]);
 const EMAIL_SHAPE = /^[^\s@<>]+@[^\s@<>]+$/;
 
-const err = (status: number, code: string): MockReply => ({ status, json: { error: code } });
+const err = (status: number, code: string, details: Record<string, string | null> = {}): MockReply => ({ status, json: { ...details, error: code } });
+const ownerKey = (v: string | null | undefined) => (v === null || v === undefined ? null : v.toLowerCase());
 
 export class MockApi {
   readonly calls: MockRequest[] = [];
@@ -518,7 +519,32 @@ export class MockApi {
     if (!provider || !method || method.kind !== "token" || typeof b["token"] !== "string" || b["token"] === "") return err(400, "invalid_body");
     if (method.access !== "read_only" && b["acknowledgeWriteScope"] !== true) return err(422, "write_scope_not_acknowledged");
     for (const f of method.extraFields ?? []) if (typeof b[f] !== "string" || b[f] === "") return err(400, "invalid_body");
-    const connection = this.created(method.id);
+    const confirm = b["confirm"];
+    if (confirm !== undefined && confirm !== "replace" && confirm !== "add") return err(400, "invalid_body");
+    const owner = typeof b["resourceOwner"] === "string" ? b["resourceOwner"].trim() : null;
+    const fresh = this.created(method.id);
+    // Like the server: a token for an account that already has a connection with the same credential scope (same
+    // resource owner) replaces that connection's token only after a confirm; a fine-grained connection from before
+    // resource owners were recorded is either upgraded (replace) or kept beside a new one (add).
+    const ask = (code: string, c: ConnectionView) => err(409, code, { connectionId: c.id, label: c.label ?? null, login: c.login });
+    const sameAccount = this.connections.filter((c) => c.provider === fresh.provider && c.login === fresh.login && c.authMethodId === method.id);
+    const same = sameAccount.find((c) => ownerKey(c.resourceOwner) === ownerKey(owner));
+    const legacy = owner === null ? undefined : sameAccount.find((c) => ownerKey(c.resourceOwner) === null);
+    let replaced: ConnectionView | undefined;
+    if (same) {
+      if (same.status !== "needs_reauth" && same.status !== "disabled" && confirm !== "replace") return ask("would_replace", same);
+      replaced = same;
+    } else if (legacy && confirm !== "add") {
+      if (confirm !== "replace") return ask("legacy_owner_choice", legacy);
+      replaced = legacy;
+    }
+    if (replaced) {
+      const connection: ConnectionView = { ...replaced, status: "active", resourceOwner: owner };
+      this.connections = this.connections.map((c) => (c.id === connection.id ? connection : c));
+      return { status: 201, json: { connection } };
+    }
+    const taken = this.connections.some((c) => c.id === fresh.id);
+    const connection: ConnectionView = { ...fresh, ...(owner === null ? {} : { resourceOwner: owner }), ...(taken && owner !== null ? { id: `${fresh.id}-${owner.toLowerCase()}` } : {}) };
     if (this.connections.some((c) => c.id === connection.id)) return err(409, "already_connected");
     this.connections = [...this.connections, connection];
     return { status: 201, json: { connection } };
