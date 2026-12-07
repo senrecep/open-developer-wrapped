@@ -1,0 +1,1 @@
+ALTER TABLE `provider_connection` ADD `resource_owner` text;

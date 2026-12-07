@@ -418,6 +418,11 @@ export const providerConnection = sqliteTable(
      * `Provider · login` so several connections of one provider stay apart. Null: no name, the UI derives one.
      */
     label: text('label'),
+    /**
+     * Migration 0010: the account or organization a credential was issued for, as the user named it (a GitHub
+     * fine-grained token, keyed per owner). Null for every other credential and for connections made before 0010.
+     */
+    resourceOwner: text('resource_owner'),
   },
   (t) => [
     check('provider_connection_status_check', inList(t.status, CONNECTION_STATUSES)),

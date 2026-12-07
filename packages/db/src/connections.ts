@@ -101,6 +101,8 @@ export interface ConnectionRow {
    * it out; rows read from the database always carry it.
    */
   label?: string | null;
+  /** Migration 0010: the credential's resource owner (AuthValidation.resourceOwner), or null. Optional like `label`. */
+  resourceOwner?: string | null;
 }
 
 /** Thrown by `connectionsRepo.create` when the natural key (provider, instance, account, credential scope) exists. */
@@ -140,6 +142,7 @@ function toConnectionRow(r: typeof providerConnection.$inferSelect): ConnectionR
     writeCapable: r.writeCapable,
     createdAt: r.createdAt as InstantUtc,
     label: r.label,
+    resourceOwner: r.resourceOwner,
   };
 }
 
@@ -210,6 +213,7 @@ export const connectionsRepo = {
             instanceBaseUrl: c.instanceBaseUrl,
             externalAccountId: c.externalAccountId,
             credentialScopeKey: c.credentialScopeKey,
+            resourceOwner: c.resourceOwner ?? null,
             displayName: c.login,
             authKind: c.authMethodId,
             authMethodId: c.authMethodId,
@@ -280,8 +284,16 @@ export const connectionsRepo = {
    * before it expires). Deletes its credential rows, stores the new login, scopes and auth method and sets it
    * `active`, keeping every synced row (§12.3 "user re-authorizes", K8). Returns the updated row with the status it
    * had, or undefined when no connection has the key. The caller stores the new credentials next.
+   *
+   * `fromCredentialScopeKey` re-keys a connection stored under an earlier key format (a GitHub fine-grained token
+   * keyed before it carried its resource owner): the row with that key is re-authorized and takes `c`'s key and
+   * resource owner. Throws {@link DuplicateConnectionError} when `c`'s key is already taken.
    */
-  reconnect(db: OdwDatabase, c: NewConnection): { connection: ConnectionRow; previousStatus: ConnectionStatus } | undefined {
+  reconnect(
+    db: OdwDatabase,
+    c: NewConnection,
+    fromCredentialScopeKey?: string,
+  ): { connection: ConnectionRow; previousStatus: ConnectionStatus } | undefined {
     return db.transaction((tx) => {
       const existing = tx
         .select()
@@ -291,26 +303,33 @@ export const connectionsRepo = {
             eq(providerConnection.provider, c.provider),
             eq(providerConnection.instanceBaseUrl, c.instanceBaseUrl),
             eq(providerConnection.externalAccountId, c.externalAccountId),
-            eq(providerConnection.credentialScopeKey, c.credentialScopeKey),
+            eq(providerConnection.credentialScopeKey, fromCredentialScopeKey ?? c.credentialScopeKey),
           ),
         )
         .get();
       if (!existing) return undefined;
       const now = new Date().toISOString();
       tx.delete(providerCredential).where(eq(providerCredential.connectionId, existing.id)).run();
-      tx.update(providerConnection)
-        .set({
-          status: 'active',
-          authKind: c.authMethodId,
-          authMethodId: c.authMethodId,
-          login: c.login,
-          displayName: c.login,
-          scopesJson: JSON.stringify(c.scopes),
-          writeCapable: c.writeCapable,
-          updatedAt: now,
-        })
-        .where(eq(providerConnection.id, existing.id))
-        .run();
+      try {
+        tx.update(providerConnection)
+          .set({
+            status: 'active',
+            authKind: c.authMethodId,
+            authMethodId: c.authMethodId,
+            login: c.login,
+            displayName: c.login,
+            scopesJson: JSON.stringify(c.scopes),
+            writeCapable: c.writeCapable,
+            credentialScopeKey: c.credentialScopeKey,
+            resourceOwner: c.resourceOwner ?? null,
+            updatedAt: now,
+          })
+          .where(eq(providerConnection.id, existing.id))
+          .run();
+      } catch (e) {
+        if (isUniqueViolation(e)) throw new DuplicateConnectionError();
+        throw e;
+      }
       tx.update(providerAccount).set({ username: c.login, updatedAt: now }).where(eq(providerAccount.id, existing.providerAccountId)).run();
       const row = tx.select().from(providerConnection).where(eq(providerConnection.id, existing.id)).get();
       if (!row) throw new Error('connection update did not persist');

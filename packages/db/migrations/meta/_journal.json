@@ -71,6 +71,13 @@
       "when": 1796651280633,
       "tag": "0009_public_publication",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796678271540,
+      "tag": "0010_fg_resource_owner",
+      "breakpoints": true
     }
   ]
 }
