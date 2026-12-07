@@ -1,13 +1,21 @@
 import type { MiddlewareHandler } from 'hono';
 
 /**
+ * sha256 of the one `<style>` element @number-flow/react (number-flow 0.6.2) appends to each element's shadow root:
+ * the third string of `buildStyles('-react')` from 'number-flow/csp'. A hash, never 'unsafe-inline'; security.test.ts
+ * recomputes it from the installed package, so an upgrade that changes the styles fails loudly.
+ */
+export const NUMBER_FLOW_STYLE_HASH = "'sha256-HR6/MuuYfB8aijiNP5MPm3YOR8WqVmL7UkE3Q8OslTs='";
+
+/**
  * Content-Security-Policy for the SPA and every API response (report §11.7). The Vite build emits external module
- * scripts and stylesheets only, so neither scripts nor styles need 'unsafe-inline'.
+ * scripts and stylesheets only, so neither scripts nor styles need 'unsafe-inline'. The only inline style allowed is
+ * NumberFlow's shadow-root stylesheet, by hash.
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self'",
+  "style-src 'self' 'sha256-HR6/MuuYfB8aijiNP5MPm3YOR8WqVmL7UkE3Q8OslTs='",
   "img-src 'self' data: blob:",
   "font-src 'self'",
   "connect-src 'self'",
@@ -20,18 +28,28 @@ export const CONTENT_SECURITY_POLICY = [
 export const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()';
 export const HSTS = 'max-age=31536000';
 
+/**
+ * Path prefix of the public embeds (published share cards as SVG/PNG, meant to be loaded by other sites). They get a
+ * policy that allows nothing at all and a cross-origin resource policy; every other path keeps the SPA headers.
+ */
+export const EMBED_PATH_PREFIX = '/embed/';
+
+/** CSP of an embed response: an image document that may load, run, frame and style nothing. */
+export const EMBED_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+
 /** Adds the security headers to every response, including errors and 404s. HSTS only when served over https. */
 export function securityHeaders(options: { secure: boolean }): MiddlewareHandler {
   return async (c, next) => {
     await next();
     const h = c.res.headers;
-    h.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    const embed = c.req.path.startsWith(EMBED_PATH_PREFIX);
+    h.set('Content-Security-Policy', embed ? EMBED_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY);
     h.set('X-Content-Type-Options', 'nosniff');
     h.set('Referrer-Policy', 'no-referrer');
     h.set('X-Frame-Options', 'DENY');
     h.set('Permissions-Policy', PERMISSIONS_POLICY);
     h.set('Cross-Origin-Opener-Policy', 'same-origin');
-    h.set('Cross-Origin-Resource-Policy', 'same-origin');
+    h.set('Cross-Origin-Resource-Policy', embed ? 'cross-origin' : 'same-origin');
     if (options.secure) h.set('Strict-Transport-Security', HSTS);
   };
 }

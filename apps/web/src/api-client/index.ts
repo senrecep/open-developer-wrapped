@@ -62,7 +62,8 @@ async function errorFrom(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, res.status === 429 ? retryAfterSeconds(res.headers) : null);
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** The shared JSON request helper (same-origin, cookie session). Exported for sibling api modules. */
+export async function apiRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, requestInit(method, body));
   if (!res.ok) throw await errorFrom(res);
   const data: unknown = await res.json().catch(() => ({}));
@@ -73,6 +74,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export interface Attachment { blob: Blob; filename: string }
 
 /** POST that answers with a file (Content-Disposition attachment) instead of JSON. */
+const request = apiRequest;
 async function requestAttachment(path: string, body: unknown, fallbackName: string): Promise<Attachment> {
   const res = await fetch(path, requestInit("POST", body));
   if (!res.ok) throw await errorFrom(res);
@@ -534,3 +536,4 @@ export function errorMessage(e: unknown): string {
 export function errorCodeMessage(code: string): string {
   return Object.hasOwn(ERROR_MESSAGES, code) ? (ERROR_MESSAGES[code] as string) : "Connecting failed. Please try again.";
 }
+

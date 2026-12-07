@@ -90,6 +90,17 @@ export function scrub(value: unknown, depth = 0, seen: WeakSet<object> = new Wea
   return out;
 }
 
+/** First path segment after `/p/`, `/embed/` or `/api/public/`: a public page slug (a bearer capability). */
+const PUBLIC_SLUG_SEGMENT = /^(\/(?:p|embed|api\/public))\/(?!:)[^/?#]+/;
+
+/**
+ * Masks the slug of a public page or embed path (`/p/<slug>` → `/p/:slug`): the slug is the only thing standing
+ * between a visitor and a published page, so it never reaches the logs. Route templates (`:slug`) pass unchanged.
+ */
+export function maskPublicSlug(path: string): string {
+  return path.replace(PUBLIC_SLUG_SEGMENT, '$1/:slug');
+}
+
 /**
  * Request summary for logs: method, the matched route template (`/api/connections/:id`, never the concrete path when
  * a route is known), status and duration. Without a route, the path without its query string (queries can carry
@@ -101,7 +112,7 @@ export function serializeRequest(req: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (typeof r.method === 'string') out['method'] = r.method;
   if (typeof r.route === 'string') {
-    out['route'] = scrubString(r.route.split('?')[0] ?? '');
+    out['route'] = scrubString(maskPublicSlug(r.route.split('?')[0] ?? ''));
   } else {
     let path = typeof r.path === 'string' ? r.path : undefined;
     if (path === undefined && typeof r.url === 'string') {
@@ -111,7 +122,7 @@ export function serializeRequest(req: unknown): Record<string, unknown> {
         path = undefined;
       }
     }
-    if (path !== undefined) out['path'] = scrubString(path.split('?')[0] ?? '');
+    if (path !== undefined) out['path'] = scrubString(maskPublicSlug(path.split('?')[0] ?? ''));
   }
   if (typeof r.status === 'number') out['status'] = r.status;
   if (typeof r.ms === 'number') out['ms'] = r.ms;

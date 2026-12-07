@@ -7,7 +7,10 @@ import { parseCidrList } from './client-ip.js';
 import type { ServerConfig } from './config.js';
 import { createApi, healthHandler, type KeyInfo, type LifecycleDeps, type P2Deps } from './http/api.js';
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
+import { createPublicGuards, rateLimited } from './http/public-rate-limit.js';
+import { embedRoutes } from './http/routes/embed.js';
 import { mountSpa } from './http/spa.js';
+import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
 import type { Logger } from './logger.js';
 import type { SetupToken } from './setup-token.js';
 
@@ -31,7 +34,8 @@ export interface AppDeps {
 
 /**
  * Builds the ODW Hono application (pure: no listening socket, no process state). Order: security headers wrap
- * everything, then request logging, the Host allow-list, the CSRF Origin check, `/healthz`, `/api/*` and the SPA.
+ * everything, then request logging, the Host allow-list, the CSRF Origin check, `/healthz`, `/api/*`, the public
+ * card embeds (`/embed/*`) and the SPA (with link-preview meta on `/p/:slug`).
  */
 export function createApp(deps: AppDeps): Hono {
   const { config, logger } = deps;
@@ -52,15 +56,36 @@ export function createApp(deps: AppDeps): Hono {
 
   app.get('/healthz', healthHandler(deps.handle));
   // Already validated by loadConfig; absent means trust nothing.
+  const trustedProxies = parseCidrList((config.trustedProxies ?? []).join(','));
+  const read = deps.p2.read ?? {};
+  const now = read.now ?? (() => new Date());
+  const shareDeps = {
+    ...(read.buildWrapped !== undefined ? { build: read.buildWrapped } : {}),
+    ...(read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {}),
+  };
+  // Public pages (§11.5): one set of rate limits, render gate and PNG cache per application.
+  const publicGuards = createPublicGuards(deps.clock ?? Date.now);
   app.route(
     '/api',
     createApi({
       ...deps,
-      trustedProxies: parseCidrList((config.trustedProxies ?? []).join(',')),
+      trustedProxies,
+      publicOrigin: config.publicOrigin,
+      publicGuards,
       lifecycle: { ...deps.lifecycle, secureCookies: config.secure },
     }),
   );
-  mountSpa(app, config.webDist);
+  app.route('/embed', embedRoutes({ db: deps.handle.db, now, guards: publicGuards, trustedProxies, ...shareDeps }));
+  // The page HTML reads the share for its link-preview meta: it counts against the public API budget.
+  app.on(['GET', 'HEAD'], '/p/:slug', async (c, next) => rateLimited(c, publicGuards.api, trustedProxies) ?? next());
+  mountSpa(app, config.webDist, {
+    publicPageMeta: (slug) => {
+      const pub = readPublicShare(deps.handle.db, slug, now(), shareDeps, publicGuards.shareCache);
+      if (pub.status !== 'ok') return undefined;
+      const urls = publicUrls(config.publicOrigin, pub.value.publication.slug);
+      return { ...publicPageMeta(pub.value.share), url: urls.page, image: urls.png('landscape') };
+    },
+  });
   app.all('*', (c) => c.json({ error: 'not_found' }, 404));
 
   app.onError((err, c) => {

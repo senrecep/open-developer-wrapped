@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { createLogger, REDACTED, scrub, scrubString, serializeRequest } from './logger.js';
+import { createLogger, maskPublicSlug, REDACTED, scrub, scrubString, serializeRequest } from './logger.js';
 
 const TOKEN = 'tok_' + randomBytes(24).toString('base64url');
 const KEY_B64 = randomBytes(32).toString('base64');
@@ -105,6 +105,23 @@ describe('serializeRequest', () => {
     expect(
       serializeRequest({ method: 'GET', url: `http://x.test/api/auth/callback?code=${TOKEN}`, status: 302, ms: 4, headers: { cookie: COOKIE } }),
     ).toEqual({ method: 'GET', path: '/api/auth/callback', status: 302, ms: 4 });
+  });
+
+  it('masks public page slugs in both the route and the path branch', () => {
+    const slug = 'Zy3_synthetic-slug-0001';
+    for (const [raw, masked] of [
+      [`/p/${slug}`, '/p/:slug'],
+      [`/embed/${slug}/card.png`, '/embed/:slug/card.png'],
+      [`/api/public/${slug}`, '/api/public/:slug'],
+      ['/embed/:slug/card.svg', '/embed/:slug/card.svg'],
+      ['/api/publications/:reportId', '/api/publications/:reportId'],
+      ['/people/x', '/people/x'],
+    ] as const) {
+      expect(serializeRequest({ method: 'GET', route: raw })).toEqual({ method: 'GET', route: masked });
+      expect(serializeRequest({ method: 'GET', path: `${raw}?size=square` })).toEqual({ method: 'GET', path: masked });
+      expect(serializeRequest({ method: 'GET', url: `http://x.test${raw}` })).toEqual({ method: 'GET', path: masked });
+    }
+    expect(maskPublicSlug(`/p/${slug}`)).not.toContain(slug);
   });
 });
 

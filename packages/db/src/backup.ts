@@ -30,6 +30,8 @@ export interface BackupInspection {
   migrationCount: number;
   /** Distinct key ids of the encrypted provider credentials in the backup. */
   keyIds: string[];
+  /** Public pages (`publication` rows not revoked) that are live in the backup; a restore makes them reachable again. */
+  livePublications: number;
 }
 
 function utcDate(now: Date): string {
@@ -141,7 +143,8 @@ export function inspectBackup(path: string): BackupInspection {
     const keyIds = has('provider_credential')
       ? (db.prepare('SELECT DISTINCT key_id AS k FROM provider_credential ORDER BY key_id').all() as Array<{ k: string }>).map((r) => r.k)
       : [];
-    return { integrity, migrationCount, keyIds };
+    const livePublications = has('publication') ? (db.prepare('SELECT count(*) AS n FROM publication WHERE revoked_at IS NULL').get() as { n: number }).n : 0;
+    return { integrity, migrationCount, keyIds, livePublications };
   } finally {
     db.close();
   }

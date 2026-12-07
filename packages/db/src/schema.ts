@@ -1325,3 +1325,31 @@ export const reportSnapshot = sqliteTable(
     instantCheck('report_snapshot_instants_check', [t.createdAt]),
   ],
 );
+
+// Public pages (publication): an opt-in, revocable public link to one Wrapped snapshot's share projection. The slug is
+// 128 random bits and is never reused: revoking stamps `revoked_at` and keeps the row, so a later publish of the same
+// snapshot gets a new slug. At most one live (unrevoked) publication per snapshot. Deleting the snapshot or the
+// developer deletes its publications.
+export const publication = sqliteTable(
+  'publication',
+  {
+    id: text('id').primaryKey(),
+    developerId: text('developer_id')
+      .notNull()
+      .references(() => developer.id, { onDelete: 'cascade' }),
+    reportSnapshotId: text('report_snapshot_id')
+      .notNull()
+      .references(() => reportSnapshot.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull().unique(),
+    /** The strict, canonical ShareOptions JSON the public page is built with. */
+    optionsJson: text('options_json').notNull(),
+    createdAt: text('created_at').default(nowIso).notNull(),
+    updatedAt: text('updated_at').default(nowIso).notNull(),
+    revokedAt: text('revoked_at'),
+  },
+  (t) => [
+    uniqueIndex('publication_live_report_uq').on(t.reportSnapshotId).where(sql`${t.revokedAt} IS NULL`),
+    index('publication_developer_idx').on(t.developerId),
+    instantCheck('publication_instants_check', [t.createdAt, t.updatedAt, t.revokedAt]),
+  ],
+);

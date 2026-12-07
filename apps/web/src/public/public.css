@@ -1,0 +1,67 @@
+/* Public page (/p/:slug) and the Share screen's "Public page" panel. Tokens only; both themes come from tokens.css. */
+
+.public-page { display: grid; gap: var(--space-5); min-width: 0; }
+
+.public-header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4);
+  border-bottom: var(--hairline) solid var(--rule); padding-bottom: var(--space-2);
+}
+.public-header-period { margin: 0; color: var(--ink-2); font-size: var(--text-small); }
+.public-header-theme { margin-left: auto; }
+
+.public-hero { display: grid; gap: var(--space-1); }
+.public-name {
+  margin: 0; font-family: var(--font-display); font-size: clamp(2rem, 1.2rem + 3.5vw, var(--text-display)); font-weight: 600;
+  line-height: 1.1; overflow-wrap: anywhere;
+}
+.public-lede { margin: 0; font-family: var(--font-mono); font-size: var(--text-title); color: var(--ink); }
+
+.public-cards {
+  list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3);
+  grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start;
+}
+@media (max-width: 1023.98px) { .public-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 639.98px) { .public-cards { grid-template-columns: minmax(0, 1fr); } }
+.public-card-link {
+  display: grid; gap: var(--space-1); color: inherit; text-decoration: none; border-radius: var(--radius);
+}
+/* Every card fits whole inside the same 4:3 frame (a story card is letterboxed, never cropped). */
+.public-card-frame {
+  display: block; position: relative; background: var(--paper-solid); border: var(--hairline) solid var(--rule-soft);
+  border-radius: var(--radius); aspect-ratio: 4 / 3; overflow: hidden;
+}
+.public-card-frame img {
+  position: absolute; top: var(--space-2); left: var(--space-2); display: block;
+  width: calc(100% - 2 * var(--space-2)); height: calc(100% - 2 * var(--space-2)); object-fit: contain;
+}
+.public-card-caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1); font-size: var(--text-small); min-height: var(--touch); align-items: center; }
+.public-card-action { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.public-card-link:hover .public-card-frame { border-color: var(--rule); }
+.public-card-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.public-snippet { display: grid; gap: var(--space-2); min-width: 0; }
+.public-snippet .code-block code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.public-snippet-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.public-snippet-actions .copy-status { margin: 0; }
+
+.public-tables { display: grid; gap: var(--space-4); grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+@media (max-width: 1023.98px) { .public-tables { grid-template-columns: minmax(0, 1fr); } }
+
+.public-footer { border-top: var(--hairline) solid var(--rule); padding-top: var(--space-2); color: var(--ink-2); font-size: var(--text-small); }
+.public-footer p { margin: 0; }
+
+.public-missing { display: grid; gap: var(--space-3); }
+.public-missing-title { margin: 0; font-family: var(--font-display); font-size: var(--text-title); font-weight: 600; }
+
+/* Share screen panel */
+.publish-control { display: grid; gap: var(--space-3); min-width: 0; }
+.publish-control > .copy-status:empty { display: none; }
+.publish-unpublished { display: grid; gap: var(--space-2); justify-items: start; }
+.publish-unpublished p { margin: 0; max-width: 60ch; }
+.publish-live { display: grid; gap: var(--space-3); min-width: 0; }
+.publish-url { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
+.publish-url .copy-field { flex: 1 1 18rem; min-width: 0; }
+.publish-url > .btn { margin-bottom: calc(var(--space-1) + 1.5em); }
+.publish-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.publish-hint { margin: 0; color: var(--ink-2); font-size: var(--text-small); }
+.publish-checklist { margin: var(--space-2) 0; padding-left: var(--space-4); display: grid; gap: var(--space-1); }

@@ -61,10 +61,11 @@ function fresh(): DatabaseHandle {
 }
 
 describe('migration 0008_multi_connection_label', () => {
-  it('is the last journal entry after 0007 and only adds the nullable label column', () => {
+  it('is the journal entry after 0007 and only adds the nullable label column', () => {
     const entries = journal().entries;
-    const self = entries.at(-1);
-    const prev = entries.at(-2);
+    const at = entries.findIndex((e) => e.tag === '0008_multi_connection_label');
+    const self = entries[at];
+    const prev = entries[at - 1];
     expect(self).toMatchObject({ idx: 8, tag: '0008_multi_connection_label' });
     expect(prev?.tag).toBe('0007_acc_step_up_token');
     expect(self!.when).toBeGreaterThan(prev!.when);

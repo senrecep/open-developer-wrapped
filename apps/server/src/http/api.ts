@@ -22,6 +22,7 @@ import type { SetupToken } from '../setup-token.js';
 import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
+import { createPublicGuards, type PublicGuards } from './public-rate-limit.js';
 import { createReauthVerifier } from './reauth.js';
 import { accountRoutes } from './routes/account.js';
 import { accountSecurityRoutes } from './routes/account-security.js';
@@ -32,6 +33,8 @@ import { connectionRoutes } from './routes/connections.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { identityRoutes } from './routes/identity.js';
 import { providerRoutes } from './routes/providers.js';
+import { publicRoutes } from './routes/public.js';
+import { publicationRoutes } from './routes/publications.js';
 import { reportRoutes } from './routes/reports.js';
 import { repoRoutes } from './routes/repos.js';
 import { syncRoutes } from './routes/sync.js';
@@ -59,6 +62,10 @@ export interface ApiDeps {
   p2: P2Deps;
   /** Export, delete everything and backups (report §11.6). Optional: defaults suit tests without backups. */
   lifecycle?: LifecycleDeps;
+  /** ODW_PUBLIC_URL: the origin public page and embed links are built on. */
+  publicOrigin: string;
+  /** Rate limits of the public surfaces, shared with the embed routes. Defaults to a fresh set on `clock`. */
+  publicGuards?: PublicGuards;
 }
 
 export interface LifecycleDeps {
@@ -380,6 +387,15 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   const reportDigest = read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {};
   api.use('/share/*', requireSession, requireAdmin);
   api.route('/share', shareRoutes({ db, now, ...reportBuild, ...reportDigest }));
+  // Public pages (§11.5): publishing is admin-only; the published share itself is served without a session, rate
+  // limited per client address, with the same 404 for every slug that is not live.
+  api.use('/publications/*', requireSession, requireAdmin);
+  api.route('/publications', publicationRoutes({ db, now, publicOrigin: deps.publicOrigin, ...reportBuild, ...reportDigest }));
+  const publicGuards = deps.publicGuards ?? createPublicGuards(deps.clock ?? Date.now);
+  api.route(
+    '/public',
+    publicRoutes({ db, now, publicOrigin: deps.publicOrigin, limiter: publicGuards.api, shareCache: publicGuards.shareCache, trustedProxies, ...reportBuild, ...reportDigest }),
+  );
   api.use('/reports/*', requireSession, requireAdmin);
   api.route('/reports', reportRoutes({ db, now, ...reportBuild }));
   api.use('/repos/*', requireSession, requireAdmin);

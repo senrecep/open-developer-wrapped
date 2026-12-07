@@ -147,6 +147,11 @@ function describeVerdict(v: BackupVerdict): string {
   } else if (v.inspection.keyIds.length > 0) {
     lines.push('  master keys: every stored credential has its key');
   }
+  lines.push(`  live public pages: ${v.inspection.livePublications}`);
+  if (v.inspection.livePublications > 0) {
+    lines.push('    A restore makes these public links reachable again, including any revoked after the backup was taken;');
+    lines.push('    revoke them again from the Share screen after the restore if needed.');
+  }
   for (const p of v.keyProblems) lines.push(`  key warning: ${p}`);
   for (const e of v.errors) lines.push(`  ERROR: ${e}`);
   return `${lines.join('\n')}\n`;

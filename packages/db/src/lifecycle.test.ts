@@ -243,10 +243,10 @@ describe('backups', () => {
     seed();
     const { path } = backupTo(handle, backupDir(), new Date('2026-07-04T00:00:00.000Z'));
     const before = readFileSync(path);
-    expect(inspectBackup(path)).toEqual({ integrity: 'ok', migrationCount: bundledMigrationCount(), keyIds: ['key-one'] });
+    expect(inspectBackup(path)).toEqual({ integrity: 'ok', migrationCount: bundledMigrationCount(), keyIds: ['key-one'], livePublications: 0 });
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(readdirSync(backupDir())).toEqual(['odw-2026-07-04.db']);
-    expect(bundledMigrationCount()).toBe(9);
+    expect(bundledMigrationCount()).toBe(10);
   });
 
   it('refuses a missing file and reports a damaged one', () => {

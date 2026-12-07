@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startServer, type RunningServer } from '../bootstrap.js';
 import { loadConfig } from '../config.js';
 import { createLogger } from '../logger.js';
+import { PUBLIC_DEFAULT_OPTIONS } from '../test-support/public-persona.js';
 import { createFakeHub, FAKE_PROVIDER_ID, fakeToken, METHOD } from '../test-support/fixtures/provider.js';
 import { ADMIN, httpSend, serverConfig, setupAdminOverHttp, tempDir } from '../test-support/lifecycle.js';
 import { seedCommit, seedPr, seedRepo } from '../test-support/seed.js';
@@ -86,9 +87,18 @@ describe('delete everything (real server)', () => {
     server.handle.sqlite.prepare("UPDATE pull_request SET title_mode = 'stored', title_text = ?").run(`${MARKER} pull request title`);
     const created = await httpSend(port, 'POST', '/api/wrapped', { cookie: jar, body: { year: 2025 } });
     expect(created.status, created.text).toBe(201);
+    // A live public page: its row and slug must go with the wipe and the public surfaces must 404 afterwards.
+    const reportId = (JSON.parse(created.text) as { id: string }).id;
+    const published = await httpSend(port, 'PUT', `/api/publications/${reportId}`, {
+      cookie: jar,
+      body: { options: PUBLIC_DEFAULT_OPTIONS },
+    });
+    expect(published.status, published.text).toBe(201);
+    const slug = (JSON.parse(published.text) as { publication: { slug: string } }).publication.slug;
+    expect((await httpSend(port, 'GET', `/api/public/${slug}`)).status).toBe(200);
 
     const before = rowCounts(server);
-    for (const t of ['user', 'session', 'provider_credential', 'provider_connection', 'identity_alias', 'repository', 'commit_observation', 'pull_request', 'report_snapshot']) expect(before[t], t).toBeGreaterThan(0);
+    for (const t of ['user', 'session', 'provider_credential', 'provider_connection', 'identity_alias', 'repository', 'commit_observation', 'pull_request', 'report_snapshot', 'publication']) expect(before[t], t).toBeGreaterThan(0);
     const ciphertexts = (server.handle.sqlite.prepare('SELECT ciphertext FROM provider_credential').all() as Array<{ ciphertext: string }>).map((r) => r.ciphertext);
     expect(ciphertexts.length).toBeGreaterThan(0);
     const carriers = [`${MARKER}-repo`, `${MARKER} commit message`, `${MARKER} pull request title`, `${MARKER}@example.com`, ADMIN.email, ...ciphertexts];
@@ -103,6 +113,8 @@ describe('delete everything (real server)', () => {
     const after = rowCounts(server);
     expect(Object.keys(after).length).toBeGreaterThan(10);
     for (const [t, n] of Object.entries(after)) expect(n, t).toBe(0);
+    expect((await httpSend(port, 'GET', `/api/public/${slug}`)).status).toBe(404);
+    expect((await httpSend(port, 'GET', `/embed/${slug}/card.svg`)).status).toBe(404);
     for (const [name, buf] of Object.entries(dbFiles(config.databasePath))) {
       for (const needle of [MARKER, token, ...carriers]) expect(holds(buf, needle), `${needle.slice(0, 18)}… in ${name}`).toBe(false);
     }
@@ -124,5 +136,6 @@ describe('delete everything (real server)', () => {
     expect(text).not.toContain(token);
     expect(text).not.toContain(ADMIN.password);
     expect(text).not.toContain(MARKER);
+    expect(text).not.toContain(slug);
   });
 });

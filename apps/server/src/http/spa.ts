@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 
@@ -15,12 +15,81 @@ function looksLikeFile(path: string): boolean {
   return last.includes('.');
 }
 
+/** Link-preview fields of a live public page; every value is allow-listed text or a URL built from the slug. */
+export interface PublicPageMeta {
+  title: string;
+  description: string;
+  /** Absolute page URL. */
+  url: string;
+  /** Absolute landscape PNG URL (1200x630). */
+  image: string;
+  imageAlt: string;
+}
+
+export interface SpaOptions {
+  /** Meta of the live public page `/p/:slug`, or undefined when the slug is not live (404 with generic meta). */
+  publicPageMeta?: (slug: string) => PublicPageMeta | undefined;
+}
+
+const GENERIC_TITLE = 'Open Developer Wrapped';
+const GENERIC_DESCRIPTION = 'This public page is not available.';
+
+/** HTML text and attribute escaping (both contexts: & < > " '). */
+export function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] ?? ch);
+}
+
+function metaTags(meta: PublicPageMeta | undefined): string {
+  const tags: string[] = [];
+  const name = (n: string, content: string) => tags.push(`<meta name="${n}" content="${escapeHtml(content)}" />`);
+  const prop = (p: string, content: string) => tags.push(`<meta property="${p}" content="${escapeHtml(content)}" />`);
+  tags.push(`<title>${escapeHtml(meta?.title ?? GENERIC_TITLE)}</title>`);
+  name('description', meta?.description ?? GENERIC_DESCRIPTION);
+  name('robots', 'noindex');
+  if (meta !== undefined) {
+    prop('og:title', meta.title);
+    prop('og:description', meta.description);
+    prop('og:type', 'website');
+    prop('og:url', meta.url);
+    prop('og:image', meta.image);
+    prop('og:image:width', '1200');
+    prop('og:image:height', '630');
+    prop('og:image:alt', meta.imageAlt);
+    name('twitter:card', 'summary_large_image');
+  }
+  return tags.join('\n    ');
+}
+
+/**
+ * `index.html` with the page's meta tags in its head: the existing `<title>` and description are replaced, and a
+ * document without a head gets one.
+ */
+export function injectMeta(html: string, meta: PublicPageMeta | undefined): string {
+  const tags = metaTags(meta);
+  const cleaned = html.replace(/<title>[\s\S]*?<\/title>\s*/i, '').replace(/<meta\s+name=["']description["'][^>]*>\s*/gi, '');
+  if (/<\/head>/i.test(cleaned)) return cleaned.replace(/<\/head>/i, () => `    ${tags}\n  </head>`);
+  if (/<html[^>]*>/i.test(cleaned)) return cleaned.replace(/<html[^>]*>/i, (m) => `${m}<head>${tags}</head>`);
+  return `<head>${tags}</head>${cleaned}`;
+}
+
+async function readIndex(indexPath: string): Promise<string | undefined> {
+  try {
+    return await readFile(indexPath, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+const MISSING_UI = 'Web UI not found: build apps/web or set ODW_WEB_DIST';
+
 /**
  * Serves the built SPA from `webDist` (ODW_WEB_DIST): static files first (hashed `/assets/*` are immutable), then
  * `index.html` for client-side routes. Missing files with an extension and hidden paths get a plain 404.
+ * `/p/:slug` (a public page) gets `index.html` with link-preview meta for a live slug, or a 404 with generic meta;
+ * both are no-store, so a revoked page's preview never outlives the revocation.
  * Must be mounted after every `/api` route.
  */
-export function mountSpa(app: Hono, webDist: string): void {
+export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): void {
   const indexPath = join(webDist, 'index.html');
 
   app.on(['GET', 'HEAD'], '*', async (c, next) => {
@@ -31,16 +100,23 @@ export function mountSpa(app: Hono, webDist: string): void {
     }
   });
 
+  if (options.publicPageMeta !== undefined) {
+    const lookup = options.publicPageMeta;
+    app.on(['GET', 'HEAD'], '/p/:slug', async (c: Context) => {
+      const html = await readIndex(indexPath);
+      if (html === undefined) return c.text(MISSING_UI, 503);
+      const meta = lookup(c.req.param('slug') ?? '');
+      c.header('Cache-Control', 'no-store');
+      return c.html(injectMeta(html, meta), meta === undefined ? 404 : 200);
+    });
+  }
+
   app.on(['GET', 'HEAD'], '*', serveStatic({ root: webDist }));
 
   app.on(['GET', 'HEAD'], '*', async (c) => {
     if (c.req.path.startsWith('/assets/') || looksLikeFile(c.req.path)) return c.text('Not Found', 404);
-    let html: string;
-    try {
-      html = await readFile(indexPath, 'utf8');
-    } catch {
-      return c.text('Web UI not found: build apps/web or set ODW_WEB_DIST', 503);
-    }
+    const html = await readIndex(indexPath);
+    if (html === undefined) return c.text(MISSING_UI, 503);
     c.header('Cache-Control', 'no-cache');
     return c.html(html);
   });

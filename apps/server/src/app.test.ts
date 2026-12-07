@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, runMigrations, users, type DatabaseHandle } from '@odw/db';
+import { DASHBOARD_KPI_ORDER } from '@odw/reports';
 import type { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from './app.js';
@@ -305,7 +306,7 @@ describe('sessions and Better Auth', () => {
     expect(dash.status).toBe(200);
     const dashBody = (await dash.json()) as { state: string; kpis: unknown[]; header: { period: { start: string } } };
     expect(dashBody.state).toBe('empty');
-    expect(dashBody.kpis).toHaveLength(8);
+    expect(dashBody.kpis).toHaveLength(DASHBOARD_KPI_ORDER.length);
     expect(dashBody.header.period.start).toMatch(/^\d{4}-01-01$/);
     expect((await get(h, '/api/dashboard?year=20x6', { cookie })).status).toBe(400);
 

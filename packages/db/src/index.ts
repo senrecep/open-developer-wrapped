@@ -124,6 +124,18 @@ export {
   type ReportSnapshotSummary,
 } from './report-snapshots.js';
 export {
+  PUBLICATION_SLUG_PATTERN,
+  createPublication,
+  getLivePublicationByReport,
+  getLivePublicationBySlug,
+  isPublicationSlug,
+  newPublicationSlug,
+  revokePublication,
+  updatePublicationOptions,
+  type NewPublication,
+  type PublicationRow,
+} from './publications.js';
+export {
   EXPORT_EXCLUDED_TABLES,
   EXPORT_TABLES,
   appliedMigrationCount,

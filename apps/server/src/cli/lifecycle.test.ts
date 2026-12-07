@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
-import { bundledMigrationCount, credentials, developer, openDatabase, providerAccount, providerConnection, runMigrations, type DatabaseHandle } from '@odw/db';
+import { bundledMigrationCount, createPublication, credentials, developer, insertReportSnapshot, openDatabase, providerAccount, providerConnection, runMigrations, type DatabaseHandle } from '@odw/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createKeyring, MasterKey, sealCredential, writeNewKeyFile } from '../secrets/index.js';
 import { loadAvailableKeyIds } from './lifecycle.js';
@@ -127,6 +127,27 @@ describe('odw backup verify', () => {
     expect(r.stdout).toContain(`migrations: ${bundledMigrationCount()} (this build ships ${bundledMigrationCount()})`);
     expect(r.stdout).toContain(`credential key ids: ${key.keyId}`);
     expect(r.stdout).toContain('Backup verified.');
+    expect(r.stdout).toContain('live public pages: 0');
+    expect(r.stdout).not.toContain('reachable again');
+  });
+
+  it('counts the live public pages of a backup and warns that a restore makes them reachable again', async () => {
+    seed(dbPath);
+    const slugs = withDb(dbPath, (h) => {
+      const now = new Date('2026-07-05T00:00:00.000Z');
+      const snap = () => insertReportSnapshot(h.db, { developerId: 'dev-1', kind: 'wrapped', periodStart: '2025-01-01', periodEnd: '2026-01-01', reportJson: '{}' }).id;
+      const live = createPublication(h.db, { developerId: 'dev-1', reportSnapshotId: snap(), optionsJson: '{}', now });
+      const revoked = createPublication(h.db, { developerId: 'dev-1', reportSnapshotId: snap(), optionsJson: '{}', now });
+      h.sqlite.prepare('UPDATE publication SET revoked_at = ? WHERE id = ?').run(now.toISOString(), revoked.id);
+      return [live.slug, revoked.slug];
+    });
+    expect((await run(['backup', 'now', '--dir', 'out'])).code).toBe(0);
+    const r = await run(['backup', 'verify', join(dir, 'out', 'odw-2026-07-05.db')]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('live public pages: 1');
+    expect(r.stdout).toContain('reachable again, including any revoked after the backup was taken');
+    // Counts only: no slug is printed.
+    for (const slug of slugs) expect(r.stdout).not.toContain(slug);
   });
 
   it('also accepts a key from a rotation file or APP_ENCRYPTION_KEY, never generating a key file', async () => {

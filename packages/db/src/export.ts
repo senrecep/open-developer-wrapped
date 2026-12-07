@@ -48,6 +48,8 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
   coverage_restricted: { omitColumns: [] },
   rate_bucket_state: { omitColumns: [] },
   report_snapshot: { omitColumns: [] },
+  /** The owner's public pages (slug, options, revocation): owner data, exported like the snapshots they point at. */
+  publication: { omitColumns: [] },
 };
 
 /**
