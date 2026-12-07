@@ -42,6 +42,17 @@ dedicated network with fixed addresses, removes ODW's host port, and sets `ODW_P
 Caddy configuration is `docker/Caddyfile`. If the overlay's fixed subnet clashes with a network you use, change the
 subnet and both addresses together in `docker/compose.caddy.yaml`.
 
+**Check the client address after deploying.** The per-client login lockout works only if Caddy sees each client's
+real address. Depending on the Docker daemon (userland proxy, IPv6 into the IPv4-only overlay network) and on Docker
+Desktop or OrbStack, published-port traffic can instead arrive from the network gateway (`172.31.255.1`). Then every
+client resolves to that one address and shares a single lockout bucket: five failed sign-ins from anyone lock out
+everyone, including you (availability only; the throttle itself is not bypassed). To check, make requests from two
+clients on different networks (include one over IPv6 if the domain has an AAAA record) and compare `remote_ip` in
+Caddy's access log (`docker compose logs caddy`), or the stored session `ip_address` in ODW. If both show the gateway
+address, mitigate on the host: enable IPv6 on the Docker daemon and the proxy network, disable the userland proxy
+(`"userland-proxy": false` in the daemon configuration), or publish ports 80 and 443 in `mode: host` (long port
+syntax in a compose override). Re-check afterwards.
+
 ## nginx
 
 The example runs nginx as a container on the same Docker network as ODW, at a fixed address, so ODW can trust exactly
