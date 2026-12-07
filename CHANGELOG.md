@@ -40,7 +40,11 @@ turns it on.
 - Dashboard: December no longer falls outside the monthly chart; reviews count pull requests reviewed separately
   from review submissions; languages show the top six plus "Other", with undetected files on their own line; line
   statistics leave out root commits (noted in a footnote).
-- The sign-in wordmark lines up with the sign-in sheet, and the public page theme menu stays on one line on phones.
+- The sign-in wordmark lines up with the sign-in sheet. On phones the public page theme button no longer breaks its
+  label over two lines (it still sits on its own row under the wordmark).
+- Sync and coverage: jobs stopped by a restart are labelled as such, the dashboard shows a first-sync state, stale
+  rate-limit reset times are not shown, the coverage report stays visible while it reloads during a sync and is not
+  shown before the first check, and client-counted rate buckets start at full capacity.
 - `THIRD_PARTY_NOTICES` no longer depends on the platform it was generated on.
 - A flaky end-to-end test that read the mock's call log before the request was recorded.
 
