@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <style>
+    .ground { fill: #f4f1e8; }
+    .frame { fill: none; stroke: #1d3557; stroke-width: 2; }
+    .bar { fill: #1d3557; }
+    .record { fill: #d1495b; }
+    @media (prefers-color-scheme: dark) {
+      .ground { fill: #0f1a2b; }
+      .frame { stroke: #b9c4d3; }
+      .bar { fill: #b9c4d3; }
+    }
+  </style>
+  <rect class="ground" x="1" y="1" width="30" height="30" rx="2"/>
+  <rect class="frame" x="1" y="1" width="30" height="30" rx="2"/>
+  <rect class="bar" x="6" y="19" width="4" height="7"/>
+  <rect class="bar" x="12" y="14" width="4" height="12"/>
+  <rect class="bar" x="18" y="17" width="4" height="9"/>
+  <rect class="record" x="24" y="6" width="3" height="20"/>
+</svg>

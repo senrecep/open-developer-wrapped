@@ -85,7 +85,7 @@ main:focus { outline: none; }
 
 /* Auth layout */
 .auth { min-height: 100vh; display: grid; align-content: start; justify-items: center; gap: var(--space-4); padding: var(--space-6) var(--space-3); }
-.auth-head { color: var(--ink); }
+.auth-head { color: var(--ink); width: min(560px, 100%); }
 .auth-sheet {
   width: min(560px, 100%); background: var(--paper-solid); border: var(--hairline) solid var(--rule); border-radius: var(--radius);
   padding: var(--space-4);

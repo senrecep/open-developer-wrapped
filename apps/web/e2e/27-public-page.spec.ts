@@ -128,6 +128,9 @@ test("no horizontal scroll at 390px, and the theme menu works from the keyboard"
   expect(clipped).toEqual([]);
 
   const trigger = page.getByRole("button", { name: /Theme:/ });
+  // The theme toggle's label stays on one line (one line of text is well under two line-heights tall).
+  const toggleHeight = await trigger.evaluate((el) => el.getBoundingClientRect().height);
+  expect(toggleHeight).toBeLessThanOrEqual(48);
   await trigger.focus();
   await page.keyboard.press("Enter");
   await page.getByRole("menuitemradio", { name: "Dark" }).click();
@@ -142,4 +145,15 @@ test("zero foreign requests and zero CSP problems", async ({ page, mock, baseURL
   expect([...origins]).toEqual([new URL(baseURL).origin]);
   expect(mock.foreign).toEqual([]);
   expect(mock.consoleProblems).toEqual([]);
+});
+
+test("the page head links the SVG and ICO favicons, and both are served", async ({ page, mock, request }) => {
+  await open(page, mock);
+  await expect(page.locator('link[rel="icon"][href="/favicon.svg"]')).toHaveCount(1);
+  await expect(page.locator('link[rel="icon"][href="/favicon.ico"]')).toHaveCount(1);
+  for (const [path, type] of [["/favicon.svg", "image/svg+xml"], ["/favicon.ico", "image/"]] as const) {
+    const res = await request.get(path);
+    expect(res.status()).toBe(200);
+    expect(res.headers()["content-type"]).toContain(type);
+  }
 });

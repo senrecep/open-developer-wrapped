@@ -7,7 +7,8 @@
   border-bottom: var(--hairline) solid var(--rule); padding-bottom: var(--space-2);
 }
 .public-header-period { margin: 0; color: var(--ink-2); font-size: var(--text-small); }
-.public-header-theme { margin-left: auto; }
+.public-header-theme { margin-left: auto; flex-shrink: 0; }
+.public-header-theme .btn { white-space: nowrap; }
 
 .public-hero { display: grid; gap: var(--space-1); }
 .public-name {

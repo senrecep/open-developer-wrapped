@@ -14,6 +14,17 @@ test("unauthenticated visit redirects to login", async ({ page }) => {
   await expect(page).toHaveURL(/\/login$/);
 });
 
+test("login wordmark is left-aligned with the card at phone and desktop widths", async ({ page }) => {
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/login");
+    await expect(page.getByRole("heading", { name: "Log in" })).toBeVisible();
+    const mark = await page.locator(".auth-head .wordmark-static").boundingBox();
+    const card = await page.locator(".auth-sheet").boundingBox();
+    expect(Math.abs(mark!.x - card!.x)).toBeLessThanOrEqual(1);
+  }
+});
+
 test("login rejects a wrong password", async ({ page }) => {
   await page.goto("/login");
   await page.getByLabel("Email").fill(admin.email);
