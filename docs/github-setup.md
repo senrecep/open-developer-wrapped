@@ -64,7 +64,20 @@ flow. Without either, the GitHub App method is shown as unavailable and only tok
    permissions (GitHub shows Organizations permissions instead); grant none there. Commits linked to your GitHub
    account are still attributed; your verified emails come from your own account's token, or add them on the
    Identity page.
-6. Generate the token and paste it into **Connections → Add connection → GitHub → Fine-grained token**.
+6. Generate the token and paste it into **Connections → Add connection → GitHub → Fine-grained token**. Enter the
+   same **Resource owner** you chose in step 2 (your username, or the organization, for example `example-org`).
+   ODW checks that the user or organization exists.
+
+### Several tokens for one account
+
+Each resource owner gets a connection of its own, so your personal token and a token for an organization sit side
+by side. Their names carry the owner, for example "GitHub · octocat (example-org)", and each card shows a
+**Resource owner** row. Pasting a new token for an owner that is already connected replaces that connection's token
+after you confirm; its synced data stays.
+
+A fine-grained connection created before ODW recorded resource owners has none on file. The next fine-grained token
+you add for that account asks whether to **replace** that connection's token (the connection keeps its data and
+gets the owner you typed) or to **add** the token as a new connection.
 
 ### Organization approval
 

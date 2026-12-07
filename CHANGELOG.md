@@ -9,6 +9,25 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+Migration `0010` adds a nullable column for the resource owner of a GitHub fine-grained token. Existing rows keep
+working unchanged.
+
+### Added
+
+- Several GitHub fine-grained tokens per account, one per resource owner (for example your account and
+  `example-org`). The token form asks for the resource owner, and ODW checks that the user or organization exists.
+  Connections that share a login are named with their owner, and each card shows a "Resource owner" row.
+- Pasting a token for an account that already has a live connection now asks before replacing that connection's
+  token. Its synced data stays.
+
+### Fixed
+
+- A second fine-grained token of one account (for example one created for an organization) no longer silently
+  replaces the account's first fine-grained connection. A connection created before this release asks whether to
+  replace its token or to add the new token as a separate connection.
+- The coverage report no longer lists a repository as unreachable when another connection of the same account
+  reaches it.
+
 ## [1.1.0] - 2026-12-07
 
 A redesign of the panel ("Climate Record"), an opt-in public page with embeds, corrected dashboard readings and a

@@ -5850,3 +5850,31 @@ Superseded and closed entries (the rows above are unchanged):
 |---|---|---|
 | Listing and ending sessions one by one | Not implemented | "Sign out other sessions" ends all but the caller's; a new `SESSION_SECRET` ends every session |
 | Step-up tokens across restarts or several server processes | Closed by ACC-A8: stored in the database | None needed |
+
+## Fine-grained token amendments (after 1.1.0)
+
+Added after the 1.1.0 tag (2026-12-08). A second GitHub fine-grained token of one account (for example one created for
+an organization) re-authorized the account's first fine-grained connection, so the personal connection seemed to
+disappear. Nothing above this heading was rewritten. Like the earlier amendments, each entry is a
+**[Recommendation] pending owner** until the owner confirms it.
+
+### A. Decisions
+
+| # | Report said | Decision | Why | Status |
+|---|---|---|---|---|
+| FG-A1 | P8-A31 section C ("Several GitHub fine-grained tokens of one account, one per owner": not supported); §5.1 "Several accounts"; §8.2 connection key | The fine-grained method lists the extra field `resourceOwner` (provider-sdk `extraFields` gains `'resourceOwner'`; `AuthValidation` gains optional `resourceOwner` and `legacyCredentialScopeKey`). The token form asks for it (label "Resource owner"). `validate` trims it and checks its syntax. If it is not the viewer (case-insensitive), it sends one `GET /users/{username}`, a new read-only allow-list route: `404` → `422 unknown_resource_owner`, `200` → the canonical login. It returns the credential scope key `fg:<login>:<owner, lower case>` and the legacy key `fg:<login>`. A token's real owner cannot be read from the API, so the typed owner is a label checked for existence, not proof. At sync time (no owner in hand) the provider still answers `fg:<login>`. Migration `0010_fg_resource_owner.sql` adds nullable `provider_connection.resource_owner`, and `ConnectionView` adds `resourceOwner`. The connection key is unchanged, so there is no backfill. Old rows keep `fg:<login>` until upgraded | One account can now hold one fine-grained connection per resource owner. The owner field keeps the server provider-agnostic: the server never parses provider keys (R12) | [Recommendation] pending owner |
+| FG-A2 | P4 connect semantics (a token for an already connected account silently re-authorizes it) | Pasted-token connect asks before it replaces a live credential. If a connection with the same natural key exists, the answer is `409 would_replace` with `{ connectionId, label, login }`, unless the connection is `needs_reauth` or `disabled` (a repair) or the body has `confirm: "replace"`. If only a legacy `fg:<login>` row of the account exists, the answer is `409 legacy_owner_choice`. `confirm: "replace"` re-keys that row onto the new key in one transaction (`reconnect(…, fromCredentialScopeKey)`), keeping its id and synced data. `confirm: "add"` creates a new connection. The checks run before any write, so a refused or unanswered connect leaves the old credential intact. Error bodies may carry string details beside `error` (`ConnectionError.details`). The web form shows the question inline and resubmits with `confirm`. It holds the submitted body only while the question is on screen. Device and web OAuth flows cannot resubmit, so they still re-authorize silently | A silent replacement was the reported failure. The same prompt now covers every token method (a Bitbucket or GitLab token renewal of a live connection asks once) | [Recommendation] pending owner |
+| FG-A3 | §10 coverage report | A repository is not reported as unreachable for a connection when another connection of the same account (provider, instance root and external account id) reaches it (`buildCoverage`, `packages/sync/src/view.ts`). The web app names connections that share a login "<Provider> · <login> (<owner>)", and the card shows a "Resource owner" row | With a personal token and an organization token side by side, each would otherwise list the other's repositories as unreachable | [Recommendation] pending owner |
+
+Superseded and closed entries (the rows above are unchanged):
+
+- P8-A31 section C row "Several GitHub fine-grained tokens of one account, one per owner" is closed by FG-A1 and FG-A2.
+- The P8 note that the §5.1 "several fine-grained PATs for one account (one per owner)" case is "corrected by
+  P8-A31" is superseded: that case is supported again, with one connection per resource owner.
+
+### B. Open questions after the fine-grained token amendments
+
+| Question | Status | Fallback in force |
+|---|---|---|
+| Is `GET /users/{username}` reachable with every fine-grained token, including ones restricted to an organization that blocks them? | Not verified against GitHub | A `404` blocks the connect with `unknown_resource_owner`. Any other refusal fails the connect check, and the user can retry |
+| Asking before replacement in device and web OAuth flows | Not implemented | They re-authorize the account's connection silently, as before |
