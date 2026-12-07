@@ -508,6 +508,27 @@ describe('coverage report across repository renames (§12.6)', () => {
     expect(h.engine.coverage('k1').unreachable.map((u) => u.fullName)).toEqual(['example-org/lost']);
   });
 
+  it('still reports a repository as unreachable when the only sibling reaching it no longer syncs', () => {
+    h = createHarness({ repos: [] });
+    h.addConnection('k1');
+    h.addConnection('k2', { externalAccountId: 'ext-k1', credentialScopeKey: 'fg:octocat:example-org' });
+    const row = h.handle.sqlite.prepare(
+      `insert into coverage_item (connection_id, full_name, source, status, reason, last_checked_at) values (?, ?, 'membership', ?, ?, '2026-01-01T00:00:00.000Z')`,
+    );
+    row.run('k1', 'example-org/app', 'unreachable', 'not_found_or_no_access');
+    row.run('k2', 'example-org/app', 'reachable', null);
+    const setStatus = h.handle.sqlite.prepare('update provider_connection set status = ? where id = ?');
+    for (const status of ['disabled', 'needs_reauth', 'pending_approval']) {
+      setStatus.run(status, 'k2');
+      expect(h.engine.coverage('k1').unreachable.map((u) => u.fullName)).toEqual(['example-org/app']);
+    }
+    // A sibling held back by a failed or rate-limited sync still holds its credential and keeps covering it.
+    for (const status of ['error', 'rate_limited', 'active']) {
+      setStatus.run(status, 'k2');
+      expect(h.engine.coverage('k1').unreachable).toEqual([]);
+    }
+  });
+
   it('a renamed repository that is then lost reports only its new name as unreachable', async () => {
     h = createHarness({ repos: [repo(1), repo(2)] });
     await syncTwice(h, () => {

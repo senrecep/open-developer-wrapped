@@ -176,7 +176,8 @@ export function buildCoverage(store: Store, registry: ProviderRegistry, connecti
         source: CoverageSource;
       }>(
         // A repository this connection cannot reach is not a gap when another connection of the same account (for
-        // example a second fine-grained token for another resource owner) reaches it.
+        // example a second fine-grained token for another resource owner) reaches it and still syncs: a sibling that
+        // was disconnected with its data kept, needs re-authorization or awaits approval keeps stale `reachable` rows and fills no gap.
         `SELECT ci.full_name, ci.reason, ci.source FROM coverage_item ci
          WHERE ci.connection_id = ? AND ci.status = 'unreachable'
            AND NOT EXISTS (
@@ -184,6 +185,7 @@ export function buildCoverage(store: Store, registry: ProviderRegistry, connecti
              JOIN provider_connection sib ON sib.id = other.connection_id
              JOIN provider_connection me ON me.id = ci.connection_id
              WHERE other.full_name = ci.full_name AND other.status = 'reachable' AND sib.id <> me.id
+               AND sib.status NOT IN ('disabled', 'needs_reauth', 'pending_approval')
                AND sib.provider = me.provider AND sib.instance_base_url = me.instance_base_url
                AND sib.external_account_id = me.external_account_id)
          ORDER BY ci.full_name`,
