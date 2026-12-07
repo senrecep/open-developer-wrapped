@@ -392,4 +392,66 @@ describe('createFetchHttpClient', () => {
     expect(() => createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxRetries: -1 })).toThrow(RangeError);
     expect(() => createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxRetries: 1.5 })).toThrow(RangeError);
   });
+  describe('response size cap', () => {
+    const chunkedBody = (chunks: number, size: number): ReadableStream<Uint8Array> => {
+      let sent = 0;
+      return new ReadableStream({
+        pull(c) {
+          if (sent++ >= chunks) c.close();
+          else c.enqueue(new Uint8Array(size).fill(97));
+        },
+      });
+    };
+
+    it('fails non-retryably, with one fetch, when a chunked body without Content-Length exceeds the cap', async () => {
+      let calls = 0;
+      server.use(
+        http.get(`${BASE}/big`, () => {
+          calls++;
+          return new HttpResponse(chunkedBody(100, 1024), { status: 200 });
+        }),
+      );
+      const clock = recordingClock();
+      const client = createFetchHttpClient({ clock, userAgent: 'ua', maxResponseBytes: 10_000, maxRetries: 2 });
+      const err = await failure(client.send(get('/big'), signal()));
+      expect(err.kind).toBe('InvalidResponse');
+      expect(err).not.toHaveProperty('retryable', true);
+      expect(calls).toBe(1);
+      expect(clock.sleeps).toEqual([]);
+    });
+
+    it('reports an oversized body to the observer as response_too_large, not network_error', async () => {
+      server.use(http.get(`${BASE}/big-observed`, () => new HttpResponse(chunkedBody(100, 1024), { status: 200 })));
+      const observer = recordingObserver();
+      const client = createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxResponseBytes: 10_000, maxRetries: 2 });
+      expect((await failure(client.send(get('/big-observed'), signal(), observer))).kind).toBe('InvalidResponse');
+      expect(observer.attempts.map((a) => [a.attempt, a.outcome])).toEqual([[1, 'response_too_large']]);
+    });
+
+    it('rejects early when Content-Length exceeds the cap', async () => {
+      let calls = 0;
+      server.use(
+        http.get(`${BASE}/declared`, () => {
+          calls++;
+          return new HttpResponse('x'.repeat(2000), { status: 200, headers: { 'content-length': '2000' } });
+        }),
+      );
+      const client = createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxResponseBytes: 1000 });
+      expect((await failure(client.send(get('/declared'), signal()))).kind).toBe('InvalidResponse');
+      expect(calls).toBe(1);
+    });
+
+    it('returns a body under the cap unchanged, and one exactly at the cap', async () => {
+      server.use(http.get(`${BASE}/ok`, () => new HttpResponse('héllo wörld', { status: 200 })));
+      const client = createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxResponseBytes: 13 });
+      expect((await client.send(get('/ok'), signal())).bodyText).toBe('héllo wörld');
+    });
+
+    it('applies a generous default cap and validates the option', async () => {
+      server.use(http.get(`${BASE}/ok`, () => HttpResponse.text('a'.repeat(1_000_000))));
+      const client = createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua' });
+      expect((await client.send(get('/ok'), signal())).bodyText).toHaveLength(1_000_000);
+      expect(() => createFetchHttpClient({ clock: recordingClock(), userAgent: 'ua', maxResponseBytes: 0 })).toThrow(RangeError);
+    });
+  });
 });

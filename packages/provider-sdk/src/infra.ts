@@ -87,9 +87,10 @@ export interface TransportAttempt {
   durationMs: number;
   /**
    * 'response': a status arrived; 'network_error': the connection or body read failed; 'timeout': the per-attempt
-   * timeout fired; 'aborted': the caller's signal aborted the attempt while it was in flight.
+   * timeout fired; 'aborted': the caller's signal aborted the attempt while it was in flight; 'response_too_large':
+   * the body (or its declared Content-Length) exceeded the client's byte cap and the request failed without a retry.
    */
-  outcome: 'response' | 'network_error' | 'timeout' | 'aborted';
+  outcome: 'response' | 'network_error' | 'timeout' | 'aborted' | 'response_too_large';
 }
 
 /** Receives one call per transport attempt. Exceptions thrown by `onAttempt` are swallowed by the transport. */

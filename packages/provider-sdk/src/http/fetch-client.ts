@@ -6,6 +6,8 @@ import type { Clock, HttpClient, HttpRequest, HttpResponse, TransportAttempt, Tr
 const RETRY_STATUSES = new Set([502, 503, 504]);
 const BASE_DELAY_MS = 500;
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** Default cap on a response body, counted after decompression (32 MiB; GraphQL pages and large PR lists fit). */
+export const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
 /** The per-attempt timeout fired (as opposed to a caller abort or another network error). */
 class AttemptTimeout extends Error {
@@ -22,6 +24,8 @@ export interface FetchHttpClientOptions {
   maxRetries?: number;
   /** Per-attempt timeout; a timeout counts as a network error. Default 60 s. */
   timeoutMs?: number;
+  /** Cap on the decompressed response body in bytes; exceeding it fails the request without a retry. Default 32 MiB. */
+  maxResponseBytes?: number;
   /** Jitter source in [0, 1). Default Math.random. */
   random?: () => number;
   /** Milliseconds for TransportAttempt.durationMs (default `performance.now`). */
@@ -41,6 +45,8 @@ export function createFetchHttpClient(o: FetchHttpClientOptions): HttpClient {
   const maxRetries = o.maxRetries ?? 2;
   if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new RangeError('maxRetries must be a non-negative integer');
   const timeoutMs = o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxResponseBytes = o.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  if (!Number.isInteger(maxResponseBytes) || maxResponseBytes < 1) throw new RangeError('maxResponseBytes must be a positive integer');
   const random = o.random ?? Math.random;
   const now = o.now ?? (() => performance.now());
 
@@ -65,8 +71,13 @@ export function createFetchHttpClient(o: FetchHttpClientOptions): HttpClient {
         };
         let outcome: HttpResponse | 'network_error' | 'timeout';
         try {
-          outcome = await attemptOnce(req, o.userAgent, signal, timeoutMs);
+          outcome = await attemptOnce(req, o.userAgent, signal, timeoutMs, maxResponseBytes);
         } catch (e) {
+          // An oversized body is final: never retried, never re-downloaded.
+          if (e instanceof ProviderFailure) {
+            report(null, 'response_too_large');
+            throw e;
+          }
           if (signal.aborted || isAbortError(e)) {
             report(null, 'aborted');
             if (signal.aborted) throw abortError(signal);
@@ -98,7 +109,7 @@ async function sleepOrAbort(sleep: () => Promise<void>, signal: AbortSignal): Pr
   throwIfAborted(signal);
 }
 
-async function attemptOnce(req: HttpRequest, userAgent: string, signal: AbortSignal, timeoutMs: number): Promise<HttpResponse> {
+async function attemptOnce(req: HttpRequest, userAgent: string, signal: AbortSignal, timeoutMs: number, maxBytes: number): Promise<HttpResponse> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = AbortSignal.any([signal, timeout]);
   const headers: Record<string, string> = { ...req.headers, 'user-agent': userAgent };
@@ -114,8 +125,9 @@ async function attemptOnce(req: HttpRequest, userAgent: string, signal: AbortSig
   }
   let bodyText: string;
   try {
-    bodyText = req.method === 'HEAD' ? '' : await res.text();
+    bodyText = req.method === 'HEAD' ? '' : await readCapped(res, maxBytes);
   } catch (e) {
+    if (e instanceof ProviderFailure) throw e;
     if (timeout.aborted && !signal.aborted) throw new AttemptTimeout('response timed out');
     throw e;
   }
@@ -124,4 +136,36 @@ async function attemptOnce(req: HttpRequest, userAgent: string, signal: AbortSig
     out[name.toLowerCase()] = value;
   });
   return { status: res.status, headers: out, bodyText };
+}
+
+const tooLarge = (): ProviderFailure => new ProviderFailure({ kind: 'InvalidResponse', detail: 'response body exceeds the size cap' });
+
+/** Reads the body as a stream, counting decompressed bytes, and cancels the stream as soon as `maxBytes` is exceeded. */
+async function readCapped(res: Response, maxBytes: number): Promise<string> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (res.body === null) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    buf.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder().decode(buf);
 }
