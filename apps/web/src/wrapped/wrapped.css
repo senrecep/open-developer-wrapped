@@ -119,7 +119,21 @@ number-flow-react { --number-flow-mask-height: 0.1em; }
 }
 .wr-bar-labels > li { min-width: 0; overflow: hidden; }
 .wr-bar-label-record { color: var(--ink); font-weight: 600; }
-.wr-heat { display: block; width: 100%; max-width: 44rem; height: auto; }
+/* Heatmap with a quiet month scale: one grid cell per week column, a hairline tick where a month starts. */
+.wr-heat-wrap { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; max-width: 44rem; min-width: 0; }
+.wr-heat { display: block; width: 100%; height: auto; }
+/* A month or less (a few week columns) stays a small calendar instead of stretching to the sheet's width. */
+.wr-heat-wrap.wr-heat-short { max-width: 10rem; }
+.wr-months {
+  list-style: none; margin: 0; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  height: 14px; overflow-x: clip;
+}
+.wr-months > li { position: relative; min-width: 0; }
+.wr-month { border-left: var(--hairline) solid var(--rule-soft); }
+.wr-month-label {
+  position: absolute; left: 3px; top: 0; white-space: nowrap; line-height: 1;
+  font-family: var(--font-mono); font-size: var(--text-label); color: var(--ink-2);
+}
 .wr-heat-0 { fill: var(--ramp-0); }
 .wr-heat-1 { fill: var(--ramp-1); }
 .wr-heat-2 { fill: var(--ramp-2); }
@@ -140,7 +154,20 @@ rect.wr-cat-4 { fill: var(--cat-4); }
 .wr-legend-value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; margin-left: auto; }
 
 /* ---------- Slide specifics ---------- */
-.wr-welcome { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
+.wr-welcome { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.wr-welcome-lead { max-width: 36ch; text-wrap: balance; }
+/* The record's header: label/value rows between hairlines, labels in the mono label type. */
+.wr-log { margin: 0; border-top: var(--hairline) solid var(--rule); max-width: 40rem; }
+.wr-log > div {
+  display: grid; grid-template-columns: 8rem minmax(0, 1fr); align-items: baseline; gap: var(--space-1) var(--space-3);
+  padding: var(--space-3) 0; border-bottom: var(--hairline) solid var(--rule-soft);
+}
+.wr-log > div:last-child { border-bottom-color: var(--rule); }
+.wr-log dt {
+  font-family: var(--font-mono); font-size: var(--text-label); font-weight: 600;
+  text-transform: uppercase; letter-spacing: var(--tracking-label); color: var(--ink-2);
+}
+.wr-log dd { margin: 0; color: var(--ink); min-width: 0; }
 /* ProviderBadge lives outside this folder but depends on these two rules. */
 .provider-badge-bg { fill: var(--ink); }
 .provider-badge-text { fill: var(--paper-solid); font-size: 16px; font-weight: 700; font-family: var(--font-sans); }
@@ -183,7 +210,17 @@ rect.wr-cat-4 { fill: var(--cat-4); }
 }
 .wr-nav-btn { min-height: var(--touch); display: inline-flex; align-items: center; gap: var(--space-1); }
 .wr-progress { min-width: 0; }
-.wr-progress ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; }
+.wr-progress .wr-dots { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; }
+/* Phones: the same marks as one row of segments with "n / m"; Previous and Next are the 44px controls there. */
+.wr-meter { display: none; }
+.wr-meter-bar { display: flex; align-items: center; flex: 1; gap: 2px; min-width: 0; height: 8px; }
+.wr-seg { flex: 1 1 0; min-width: 0; height: 4px; background: var(--rule-soft); border-radius: 1px; }
+.wr-seg-seen { background: var(--survey); }
+.wr-seg-current { background: var(--ink); height: 8px; }
+.wr-meter-text {
+  flex: none; font-family: var(--font-mono); font-size: var(--text-label); font-weight: 600; color: var(--ink);
+  font-variant-numeric: tabular-nums lining-nums slashed-zero;
+}
 .wr-dot {
   position: relative; width: var(--touch); height: var(--touch); padding: 0; border: 0; background: transparent;
   color: var(--ink-2); font-family: var(--font-mono); font-size: var(--text-label); cursor: pointer;
@@ -225,10 +262,27 @@ rect.wr-cat-4 { fill: var(--cat-4); }
   .wr-player > .wr-stage { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 }
 
+/* "More below": a fade at the sheet's foot while it has content under its visible end; gone at the end. It is
+   sticky inside the scrolling sheet and its negative margin cancels its height, so it never moves the content. */
+.wr-more {
+  position: sticky; bottom: 0; z-index: 1; height: 2rem; margin-top: -2rem;
+  display: flex; align-items: flex-end; justify-content: center; padding-bottom: var(--space-1);
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--paper-solid) 70%, transparent));
+  color: var(--ink-2); pointer-events: none; visibility: hidden; opacity: 0;
+}
+/* The label sits on its own paper chip, so the fade stays light and chart labels under it stay readable. */
+.wr-more-chip {
+  display: inline-flex; align-items: center; gap: var(--space-1); padding: 2px var(--space-2);
+  background: var(--paper-solid); border: var(--hairline) solid var(--rule-soft); border-radius: var(--radius);
+}
+.wr-stage[data-more] .wr-more { visibility: visible; opacity: 1; }
+.wr-more-label { font-family: var(--font-mono); font-size: var(--text-label); font-weight: 600; text-transform: uppercase; letter-spacing: var(--tracking-label); }
+
 /* ---------- Motion: one entrance per sheet, only when motion is welcome ---------- */
 @media (prefers-reduced-motion: no-preference) {
   @keyframes wr-enter { from { opacity: 0; transform: translateY(24px); } }
   .wr-stage { animation: wr-enter var(--dur-3) var(--ease-out-expo) both; }
+  .wr-more { transition: opacity var(--dur-1) var(--ease-out-expo), visibility var(--dur-1); }
 }
 
 /* ---------- Phone ---------- */
@@ -238,11 +292,15 @@ rect.wr-cat-4 { fill: var(--cat-4); }
   .wr-controls { display: grid; grid-template-columns: 1fr 1fr; }
   .wr-progress { grid-column: 1 / -1; grid-row: 1; }
   .wr-nav-btn { justify-content: center; }
+  .wr-progress .wr-dots { display: none; }
+  .wr-meter { display: flex; align-items: center; gap: var(--space-3); min-height: var(--space-5); }
+  .wr-month-alt .wr-month-label { display: none; }
+  .wr-log > div { grid-template-columns: 5rem minmax(0, 1fr); }
 }
 
 /* ---------- Print: the current sheet only ---------- */
 @media print {
-  .wr-controls, .wr-progress, .wr-hint, .wr-exit, .wr-summary-actions, .wr-about, .wr-month-nav { display: none !important; }
+  .wr-controls, .wr-progress, .wr-hint, .wr-exit, .wr-more, .wr-summary-actions, .wr-about, .wr-month-nav { display: none !important; }
   .wr-sheet { border: none; background-image: none; }
   .wr-screen { padding: 0; }
   .wr-stage { animation: none !important; overflow: visible; }

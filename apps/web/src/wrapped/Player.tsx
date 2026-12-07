@@ -1,12 +1,37 @@
 import type { WrappedViewModel } from "@odw/reports";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Link, useNavigate } from "react-router";
 import { internalHref } from "../dashboard/format";
-import { ChevronLeftIcon, ChevronRightIcon } from "../ui/icons";
+import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from "../ui/icons";
 import { EmptyState } from "../ui/primitives";
 import { announcement, applyAction, clampIndex, keyAction, shownScreens } from "./model";
 import { ScreenView } from "./screens";
 import "./wrapped.css";
+
+/**
+ * True while the scrolling sheet has content below its visible end. Re-measured on scroll, on resize of the sheet or
+ * its content (fonts, an opened disclosure) and whenever the screen changes; 2px of slack for fractional pixels.
+ */
+function useMoreBelow(ref: RefObject<HTMLDivElement | null>, screenKey: string | undefined): boolean {
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setMore(el.scrollHeight - el.clientHeight - el.scrollTop > 2);
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
+  }, [ref, screenKey]);
+  return more;
+}
 
 function editable(target: EventTarget | null): { tag: string; editable: boolean } {
   if (!(target instanceof HTMLElement)) return { tag: "", editable: false };
@@ -30,6 +55,8 @@ export function Player({ view, exitTo, exitLabel, shareTo }: { view: WrappedView
   const moved = useRef(false);
   const posRef = useRef(0);
   posRef.current = pos;
+  const stageRef = useRef<HTMLDivElement>(null);
+  const more = useMoreBelow(stageRef, screens[clampIndex(pos, count)]?.id);
 
   const go = useCallback(
     (next: number) => {
@@ -89,8 +116,15 @@ export function Player({ view, exitTo, exitLabel, shareTo }: { view: WrappedView
 
   return (
     <div className="wr-player" data-wrapped="" data-kind={view.kind} data-status={view.status}>
-      <div className="wr-sheet wr-stage" key={screen.id} data-pos={pos}>
+      <div className="wr-sheet wr-stage" key={screen.id} ref={stageRef} data-pos={pos} data-more={more ? "" : undefined}>
         <ScreenView screen={screen} headingRef={headingRef} coverageNote={coverageNote} onReplay={() => go(0)} shareTo={shareTo} />
+        {/* A visual cue only: the content below is in the reading order already, so assistive technology skips it. */}
+        <div className="wr-more" aria-hidden="true">
+          <span className="wr-more-chip">
+            <span className="wr-more-label">More below</span>
+            <ChevronDownIcon size={16} />
+          </span>
+        </div>
       </div>
       {/* The period is in every sheet's title; only the quiet-period note sits under the sheet. */}
       {view.quietYear && (
@@ -104,7 +138,15 @@ export function Player({ view, exitTo, exitLabel, shareTo }: { view: WrappedView
           <span>Previous</span>
         </button>
         <nav className="wr-progress" aria-label="Story progress">
-          <ol>
+          {/* Phones: one row of segments and "n / m" (the jump buttons below need 44px each and are hidden there). */}
+          <div className="wr-meter">
+            <span className="wr-meter-bar" aria-hidden="true">
+              {screens.map((s, i) => <span key={s.id} className={i === pos ? "wr-seg wr-seg-current" : i < pos ? "wr-seg wr-seg-seen" : "wr-seg"} />)}
+            </span>
+            <span className="wr-meter-text" aria-hidden="true">{pos + 1} / {count}</span>
+            <span className="sr-only">Screen {pos + 1} of {count}</span>
+          </div>
+          <ol className="wr-dots">
             {screens.map((s, i) => (
               <li key={s.id}>
                 <button

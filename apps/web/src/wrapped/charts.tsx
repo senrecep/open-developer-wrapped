@@ -62,6 +62,44 @@ export function BarChart({ data, caption, labelEvery = 1, height = 120 }: { data
 
 const LEVEL_TEXT = ["No activity", "Light", "Moderate", "Busy", "Busiest"] as const;
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+export interface MonthTick {
+  /** Week column of the heatmap. */
+  col: number;
+  /** Zero-based month (0 = January). */
+  month: number;
+  /** The short month name, or null for a tick without a label (too close to the right edge or to the next tick). */
+  label: string | null;
+}
+
+/**
+ * Month ticks for a week-column heatmap: a tick on the column holding each month's first day, and one on the first
+ * column when the period starts mid-month and the next tick is far enough away. A label needs `room` columns to its
+ * right, so a label never runs past the chart's edge.
+ */
+export function monthTicks(cells: readonly { date: string; x: number }[], step: number, columns: number, room = 4): MonthTick[] {
+  const byCol = new Map<number, { month: number; first: boolean }>();
+  for (const [i, c] of cells.entries()) {
+    const m = /^\d{4}-(\d{2})-(\d{2})/.exec(c.date);
+    if (!m) continue;
+    const month = Number(m[1]) - 1;
+    const first = m[2] === "01";
+    if (month < 0 || month > 11 || (!first && i !== 0)) continue;
+    const col = Math.round(c.x / step);
+    // A month's first day wins over a mid-month period start in the same column.
+    if (!byCol.has(col) || first) byCol.set(col, { month, first });
+  }
+  const sorted = [...byCol.entries()].sort((x, y) => x[0] - y[0]);
+  // A period that starts mid-month gets a tick on its first column only when the next month is far enough away.
+  const [head, second] = sorted;
+  if (head && !head[1].first && (second?.[0] ?? columns) - head[0] < room) sorted.shift();
+  return sorted.map(([col, t], i) => {
+    const next = sorted[i + 1]?.[0] ?? columns;
+    return { col, month: t.month, label: next - col >= room ? (MONTHS[t.month] ?? null) : null };
+  });
+}
+
 /** A small calendar heatmap; levels come from the view model (0-4), so the chart never computes a value itself. */
 export function MiniHeatmap({ days, caption }: { days: readonly { date: string; level: 0 | 1 | 2 | 3 | 4 }[]; caption: string }) {
   const cell = 9;
@@ -70,13 +108,31 @@ export function MiniHeatmap({ days, caption }: { days: readonly { date: string; 
   if (layout.cells.length === 0) return null;
   const counts = [0, 0, 0, 0, 0];
   for (const c of layout.cells) counts[c.level] = (counts[c.level] ?? 0) + 1;
+  const columns = Math.round((layout.width + gap) / (cell + gap));
+  // On a phone every other label is hidden, counted among the labelled ticks so the first label always stays.
+  let labelled = 0;
+  const ticks = new Map(monthTicks(layout.cells, cell + gap, columns).map((t) => [t.col, { ...t, alt: t.label !== null && labelled++ % 2 === 1 }]));
   return (
     <figure className="wr-chart">
-      <svg className="wr-heat" viewBox={`0 0 ${layout.width} ${layout.height}`} width="100%" aria-hidden="true" focusable="false">
-        {layout.cells.map((c) => (
-          <rect key={c.date} className={`wr-heat-${c.level}`} x={c.x} y={c.y} width={cell} height={cell} />
-        ))}
-      </svg>
+      <div className={columns <= 8 ? "wr-heat-wrap wr-heat-short" : "wr-heat-wrap"} aria-hidden="true">
+        {/* One grid cell per week column, so a tick lines up with its column at any width without inline styles. */}
+        <ol className="wr-months">
+          {Array.from({ length: columns }, (_, col) => {
+            const t = ticks.get(col);
+            if (!t) return <li key={col} />;
+            return (
+              <li key={col} className={t.alt ? "wr-month wr-month-alt" : "wr-month"}>
+                {t.label && <span className="wr-month-label">{t.label}</span>}
+              </li>
+            );
+          })}
+        </ol>
+        <svg className="wr-heat" viewBox={`0 0 ${layout.width} ${layout.height}`} width="100%" focusable="false">
+          {layout.cells.map((c) => (
+            <rect key={c.date} className={`wr-heat-${c.level}`} x={c.x} y={c.y} width={cell} height={cell} />
+          ))}
+        </svg>
+      </div>
       <figcaption className="wr-chart-caption">{caption}</figcaption>
       <div className="sr-only">
         <table>

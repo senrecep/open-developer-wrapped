@@ -47,11 +47,39 @@ for (const persona of ["full", "partial", "quiet"] as const) {
       expect(await smallTargets(page, "[data-wrapped]"), `small targets on ${title}`).toEqual([]);
     });
     if (persona === "full") expect(screens).toBe(11);
-    // The progress list wraps instead of overflowing its own box.
-    const list = await page.locator("[data-wrapped] .wr-progress ol").evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
-    expect(list.scroll).toBeLessThanOrEqual(list.client);
+    await expectOneRowProgress(page, view);
   });
 }
+
+/** On a phone the progress is one row of segments (one per screen) inside its own box, with "n / m" beside it. */
+async function expectOneRowProgress(page: Page, view: { screens: readonly { state: string }[] }) {
+  const meter = await page.locator("[data-wrapped] .wr-progress .wr-meter").evaluate((el) => {
+    const segs = [...el.querySelectorAll(".wr-seg")].map((s) => s.getBoundingClientRect());
+    const box = el.getBoundingClientRect();
+    return {
+      count: segs.length,
+      rows: new Set(segs.map((r) => Math.round(r.top + r.height / 2))).size,
+      inside: segs.every((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5),
+      scroll: el.scrollWidth,
+      client: el.clientWidth,
+      dotsShown: getComputedStyle(el.parentElement?.querySelector(".wr-dots") ?? el).display !== "none",
+    };
+  });
+  expect(meter.count).toBe(view.screens.filter((s) => s.state === "shown").length);
+  expect(meter.rows, "progress segments on one row").toBe(1);
+  expect(meter.inside).toBe(true);
+  expect(meter.scroll).toBeLessThanOrEqual(meter.client);
+  expect(meter.dotsShown, "the 44px jump list is hidden on a phone").toBe(false);
+  await expect(page.locator("[data-wrapped] .wr-meter-text")).toHaveText(/^\d+ \/ \d+$/);
+}
+
+test("the progress is one row at 320×640", async ({ page, mock }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const view = await openPersona(page, mock, "full");
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+  await expectOneRowProgress(page, view);
+});
 
 test("the Wrapped list fits a phone and its controls are 44px", async ({ page, mock }) => {
   mock.wrappedList = { ...mock.wrappedList, reports: [{ id: "wr-a", kind: "wrapped", periodLabel: "2025", periodStart: "2025-01-01", periodEnd: "2025-12-31", createdAt: "2026-01-02T10:00:00.000Z" }] };
