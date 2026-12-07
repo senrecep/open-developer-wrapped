@@ -185,8 +185,13 @@ export interface ConnectionsService {
   setOptIn(id: string, capability: string, body: unknown): OptInView;
   /** Names the connection (`{ label: string }`, 1-64 characters) or clears its name (`{ label: null }`). */
   rename(id: string, body: unknown): ConnectionView;
-  /** Drops every pending device and web flow (shutdown). */
+  /**
+   * Drops every pending device and web flow (shutdown, delete everything) and starts a new wipe epoch: a connect still waiting on its provider when
+   * "Delete everything" runs fails with 409 `instance_reset` instead of storing a connection after the wipe.
+   */
   clearFlows(): void;
+  /** The ODW_PUBLIC_URL origin the OAuth redirect URI is built from (routes compare request origins against it). */
+  readonly publicOrigin?: string;
 }
 
 const idSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/);
@@ -280,6 +285,8 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
   const webFlows = new Map<string, WebFlow>();
   const now = () => o.clock.now().getTime();
   const redirectUri = `${o.publicOrigin}${OAUTH_CALLBACK_PATH}`;
+  /** Bumped by clearFlows (delete everything, shutdown). A connect that started under an older epoch never stores. */
+  let wipeEpoch = 0;
 
   function prune(): void {
     const t = now();
@@ -385,8 +392,17 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     }
   }
 
-  /** Validates `creds`, stores the connection and its encrypted credentials, and queues the initial sync. */
-  async function finishConnect(target: ProviderTarget, descriptor: AuthMethodDescriptor, creds: Credentials, signal: AbortSignal): Promise<ConnectionView> {
+  /**
+   * Validates `creds`, stores the connection and its encrypted credentials, and queues the initial sync. `epoch` is the
+   * wipe epoch the request started under: if a wipe ran while the provider was answering, nothing is stored.
+   */
+  async function finishConnect(
+    target: ProviderTarget,
+    descriptor: AuthMethodDescriptor,
+    creds: Credentials,
+    signal: AbortSignal,
+    epoch: number,
+  ): Promise<ConnectionView> {
     let adapter: ProviderAdapter;
     let validation: Awaited<ReturnType<AuthStrategy['validate']>>;
     let checkScopes: string[] | undefined;
@@ -412,6 +428,8 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     };
     let created: ConnectionRecord;
     let reconnected: ConnectionRecord['status'] | undefined;
+    // Synchronous from this check through create, store and requestSync: a wipe cannot land in between.
+    if (epoch !== wipeEpoch) throw new ConnectionError(409, 'instance_reset');
     try {
       created = o.connections.create(fields);
     } catch (err) {
@@ -538,6 +556,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     },
 
     async connectWithToken(body, signal) {
+      const epoch = wipeEpoch;
       const parsed = tokenBodySchema.safeParse(body);
       if (!parsed.success) throw invalidBody();
       const { provider, authMethodId, token, acknowledgeWriteScope, instanceBaseUrl } = parsed.data;
@@ -561,7 +580,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       if (descriptor.access === 'read_write' && acknowledgeWriteScope !== true) throw new ConnectionError(422, 'write_scope_not_acknowledged');
       const target = newTarget(provider, authMethodId, factory);
       const creds: Credentials = { kind: 'token', authMethodId, token: createSecret(token), ...extras };
-      return finishConnect(target, descriptor, creds, signal);
+      return finishConnect(target, descriptor, creds, signal, epoch);
     },
 
     async startDevice(body, userId, signal) {
@@ -603,6 +622,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     },
 
     async pollDevice(body, userId, signal) {
+      const epoch = wipeEpoch;
       prune();
       const parsed = devicePollSchema.safeParse(body);
       if (!parsed.success) throw invalidBody();
@@ -638,7 +658,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
           case 'complete': {
             deviceFlows.delete(flowId);
             const creds: Credentials = { kind: 'oauth', authMethodId: flow.target.authMethodId, tokens: res.tokens };
-            return { status: 'complete', connection: await finishConnect(flow.target, flow.descriptor, creds, signal) };
+            return { status: 'complete', connection: await finishConnect(flow.target, flow.descriptor, creds, signal, epoch) };
           }
         }
       } finally {
@@ -661,6 +681,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     },
 
     async completeWeb(p, userId, signal) {
+      const epoch = wipeEpoch;
       prune();
       const flow = p.state !== undefined ? webFlows.get(p.state) : undefined;
       // Single use: the state is gone after the first callback, whatever its outcome.
@@ -682,7 +703,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
         throw mapped instanceof ConnectionError && mapped.status === 422 ? new ConnectionError(422, 'oauth_failed') : mapped;
       }
       const creds: Credentials = { kind: 'oauth', authMethodId: flow.target.authMethodId, tokens };
-      return finishConnect(flow.target, flow.descriptor, creds, signal);
+      return finishConnect(flow.target, flow.descriptor, creds, signal, epoch);
     },
 
     async disconnect(id, mode, signal) {
@@ -772,9 +793,12 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     },
 
     clearFlows() {
+      wipeEpoch += 1;
       deviceFlows.clear();
       webFlows.clear();
     },
+
+    publicOrigin: o.publicOrigin,
   };
 }
 
