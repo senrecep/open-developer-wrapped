@@ -108,6 +108,17 @@ describe('validate', () => {
       }
     });
 
+    it('another user (not the viewer) or a 403 lookup fails with unknown_resource_owner', async () => {
+      const unknown = { kind: 'Forbidden', cause: 'unknown', detail: 'unknown_resource_owner' };
+      useExchanges([
+        userEx,
+        { request: { method: 'GET', url: `${API}/users/octocat-2` }, response: { status: 200, body: { login: 'octocat-2', id: 10002, node_id: 'U_kgDOAAAnEg', type: 'User' } } },
+      ]);
+      expect(await failure(setup().auth.validate(withOwner('octocat-2'), signal()))).toEqual(unknown);
+      useExchanges([userEx, { request: { method: 'GET', url: `${API}/users/example-org` }, response: { status: 403, body: { message: 'Forbidden' } } }]);
+      expect(await failure(setup().auth.validate(withOwner('example-org'), signal()))).toEqual(unknown);
+    });
+
     it('validateConnection reports unknown_resource_owner as a check code', async () => {
       useExchanges([userEx, { request: { method: 'GET', url: `${API}/users/nobody-here` }, response: { status: 404, body: { message: 'Not Found' } } }]);
       const { adapter } = setup(withOwner('nobody-here'));

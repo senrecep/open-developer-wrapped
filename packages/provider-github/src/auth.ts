@@ -389,8 +389,8 @@ export class GithubAuth implements AuthStrategy {
   }
 
   /**
-   * The canonical login of a fine-grained token's resource owner: the viewer itself, or a user or organization that
-   * exists (GET /users/{login}). A malformed or unknown owner fails with `unknown_resource_owner`; the owner is never
+   * The canonical login of a fine-grained token's resource owner: the viewer itself, or an organization that exists
+   * (GET /users/{login}; another user's login is refused). A malformed or unknown owner fails with `unknown_resource_owner`; the owner is never
    * logged.
    */
   private async resourceOwner(creds: Credentials, viewer: string, raw: string, signal: AbortSignal): Promise<string> {
@@ -403,13 +403,16 @@ export class GithubAuth implements AuthStrategy {
       this.authorize({ method: 'GET', url: this.ctx.apiUrl(`/users/${encodeURIComponent(owner)}`), headers: {} }, creds),
       signal,
     );
-    if (res.status === 404) throw unknown();
+    // 403: the token may not look the owner up (or the instance hides it): still about the owner the user typed.
+    if (res.status === 404 || res.status === 403) throw unknown();
     if (res.status === 401) throw new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
     if (res.status === 429 || res.status >= 500) {
       throw new ProviderFailure(res.status === 429 ? { kind: 'RateLimited', scope: 'unknown', retryAfterMs: 60_000 } : { kind: 'Transient', status: res.status, retryable: true });
     }
     if (res.status !== 200) throw new ProviderFailure({ kind: 'InvalidResponse', detail: `http_${res.status}` });
     const found = parseOrThrow(restUser, parseJson(res.bodyText, 'user'), 'user');
+    // A fine-grained token's resource owner is its own user or an organization, never another user.
+    if (found.type !== 'Organization') throw unknown();
     return found.login;
   }
 
