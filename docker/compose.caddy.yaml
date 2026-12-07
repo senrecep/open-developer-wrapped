@@ -4,6 +4,13 @@
 # odw trusts exactly that address for X-Forwarded-For, so the login lockout is per client. The subnet and address are
 # fixed values: change them together (both addresses must be inside the subnet and not the gateway, .1; odw is pinned
 # too so Docker never hands Caddy's address to it) if 172.31.255.0/24 clashes with a network you use.
+# Caveat: "per client" holds only while Caddy sees each client's real address as the TCP peer. If Docker's port
+# publishing rewrites the source (userland proxy for IPv6 into this IPv4-only network, Docker Desktop, OrbStack),
+# distinct clients arrive from the network gateway (172.31.255.1) and share ONE login-lockout bucket: five failed
+# sign-ins from anyone then lock everyone out (availability only, no throttle bypass). Check: after deploying, read
+# remote_ip in Caddy's access log (or odw's session ip_address) for two clients on different networks; if both show
+# the gateway address, apply a mitigation: enable IPv6 on the Docker daemon/network, disable the userland proxy
+# (daemon option "userland-proxy": false), or publish 80/443 with long syntax and mode: host.
 services:
   odw:
     ports: !reset []
