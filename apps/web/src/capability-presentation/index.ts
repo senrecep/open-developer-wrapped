@@ -95,8 +95,8 @@ const METHODS: Record<string, Record<string, MethodPresentation>> = {
       summary: "Read-only token for one account or organization. No app registration needed.",
       steps: [
         "Open the token page on GitHub or your GitHub Enterprise Server (link below) and choose the resource owner: your account or one organization.",
-        "Under Repository access, choose All repositories (or the repositories you want included).",
-        "Grant only read permissions: Metadata, Contents and Pull requests (Contents is needed for commit history; file contents are never downloaded). If the resource owner is your account, also grant Email addresses (read) under Account permissions. An organization token has no such permission: leave its Organizations permissions empty; your emails then come from your own account's token or the Identity page.",
+        "Under Repository access, choose All repositories (or Only select repositories). The default, Public repositories, leaves your private repositories out.",
+        "Under Permissions, choose Add permissions. On the Repositories tab grant read access to Metadata, Contents and Pull requests (Contents is needed for commit history; file contents are never downloaded). For your own account, also grant Email addresses (read) on the Account tab. For an organization, add nothing on the Organizations tab; your emails then come from your own account's token or the Identity page.",
         "Generate the token, paste it below, enter the same resource owner (your username or the organization) and connect. Add one connection per resource owner: a token for another owner of the same account becomes its own connection.",
       ],
       raiseCoverage:
