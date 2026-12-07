@@ -1,8 +1,9 @@
 # Sharing a Wrapped
 
 A Wrapped can be turned into a share card: a single image that summarises the period without exposing private
-details. Sharing happens entirely on your instance and in your browser. ODW has no public links, no share service and
-no third-party renderer; you download a file and decide yourself where it goes.
+details. Sharing happens on your instance and in your browser: you download a file and decide yourself where it goes.
+ODW has no share service and no third-party renderer. If you want a link instead of a file, you can publish the card
+as a [public page](#public-page) on your own instance and revoke it at any time.
 
 The design decisions behind this page are recorded in the
 [P6 amendments](RESEARCH_AND_ARCHITECTURE_REPORT.md#p6-amendments-2026-12-06) (P6-A2 to P6-A11) and in report §11.5.
@@ -92,6 +93,39 @@ How the rules are applied:
 Producing any of these makes **zero external requests**: no fonts, images or scripts are loaded from anywhere but
 your instance, and the card uses system fonts (P5-A7).
 
+## Public page
+
+The **Public page** panel on the Share screen publishes the card as a page on your own instance that anyone with the
+link can open without signing in: `https://wrapped.example.invalid/p/<slug>`. Nothing is published until you confirm.
+
+**Publishing.** **Publish public page** opens a dialog that lists exactly what becomes public: the same "What's in
+this image" list as the composer, for the options selected at that moment. **Publish** stores those options with the
+Wrapped and returns the link. One Wrapped has at most one live page.
+
+**What the page shows.** Only the share projection the card is drawn from, never the Wrapped itself: the display name
+(or initials), the period, the six readings, at most three top repositories under the same naming rules as the card,
+and the languages. It offers the card as PNG downloads in every size and theme, plus embed code. Private repository
+names, owners and the activity pattern follow your options exactly as on the card. The page uses no session, sets no
+cookie, loads nothing from another origin, and asks search engines not to index it (`robots: noindex`).
+
+**Embedding.** The panel and the page both offer three snippets: README markdown, HTML, and the bare image URL. They
+point at `/embed/<slug>/card.png` (or `.svg`), which serves the landscape card by default; add `?size=square` or
+`?size=story` and `&theme=night` or `&theme=survey` for the others. Card images are cacheable for 5 minutes.
+
+**Updating.** When the composer options differ from the published ones, **Update to current options** shows the list
+for the new options and republishes under the same link.
+
+**Revoking.** **Revoke** asks first, then removes the page at once: the page, its JSON and its images answer "not
+found" from that moment. A browser or proxy that already fetched an image may keep showing it for up to 5 minutes. A
+revoked link never comes back; publishing again creates a new one.
+
+**Stale and missing.** When the Wrapped behind a page goes stale, its data is deleted, or the slug never existed, the
+page answers the same "not found" in every case, so a visitor cannot tell which. The panel marks a stale page and
+offers the update.
+
+**Origin.** Links and snippets are built from `ODW_PUBLIC_URL`, so that variable must be the address visitors use.
+Operator notes (reverse-proxy caching, rate limits, restores) are in [security.md](security.md#operator-checklist).
+
 ## Stale Wrapped
 
 A Wrapped is a snapshot. When newer synced data or a changed setting makes it stale, it cannot be shared: the
@@ -100,7 +134,8 @@ This keeps a card from showing figures that no longer match what the instance ho
 
 ## What sharing does not do
 
-- It does not publish anything. There is no public URL, no link shortener and no upload.
+- Downloading does not publish anything. A public URL exists only after you choose **Publish public page**
+  ([Public page](#public-page)); there is no link shortener and no upload to anyone else.
 - It does not contact any third party, including the providers.
 - It does not change the Wrapped or store the options.
 

@@ -1,0 +1,328 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T15:30:35Z",
+  "title": "Design System: Open Developer Wrapped (Climate Record)",
+  "extensions": {
+    "colorMeta": {
+      "paper": {
+        "role": "neutral",
+        "displayName": "Cream Paper",
+        "canonical": "#f4f1e8",
+        "tonalRamp": [
+          "#0d1726",
+          "#111d30",
+          "#24324a",
+          "#c9cfd6",
+          "#e6e2d8",
+          "#f4f1e8",
+          "#f7f5ee"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Navy Ink",
+        "canonical": "#0f1a2b",
+        "tonalRamp": [
+          "#0f1a2b",
+          "#1d3557",
+          "#3f4c5e",
+          "#5b7fa6",
+          "#c9cfd6",
+          "#e6e2d8",
+          "#f4f1e8"
+        ]
+      },
+      "blue": {
+        "role": "primary",
+        "displayName": "Survey Blue",
+        "canonical": "#2f5486",
+        "tonalRamp": [
+          "#dfe3e6",
+          "#b6c6da",
+          "#8fa9c6",
+          "#5b7fa6",
+          "#2f5486",
+          "#1d3557",
+          "#0f1a2b"
+        ]
+      },
+      "survey": {
+        "role": "secondary",
+        "displayName": "Chart Cyan-Blue",
+        "canonical": "#5b7fa6",
+        "tonalRamp": [
+          "#14223a",
+          "#1d4a63",
+          "#2a7896",
+          "#5b7fa6",
+          "#5ec8e5",
+          "#8fa9c6",
+          "#b6c6da"
+        ]
+      },
+      "navy": {
+        "role": "secondary",
+        "displayName": "Rail Navy",
+        "canonical": "#1d3557",
+        "tonalRamp": [
+          "#0f1a2b",
+          "#14223a",
+          "#1d3557",
+          "#2f5486",
+          "#5b7fa6",
+          "#b9c4d3",
+          "#f4f1e8"
+        ]
+      },
+      "record": {
+        "role": "semantic",
+        "displayName": "Record Red",
+        "canonical": "#d1495b",
+        "tonalRamp": [
+          "#a8323f",
+          "#d1495b",
+          "#ff6b7d",
+          "#ff8592"
+        ]
+      },
+      "partial": {
+        "role": "semantic",
+        "displayName": "Partial Ochre",
+        "canonical": "#a87512",
+        "tonalRamp": [
+          "#2a2110",
+          "#7a5410",
+          "#a87512",
+          "#d9a441",
+          "#e3b965",
+          "#f3e8cc"
+        ]
+      },
+      "danger-ink": {
+        "role": "semantic",
+        "displayName": "Danger Rust",
+        "canonical": "#8c3418",
+        "tonalRamp": [
+          "#8c3418",
+          "#f2a58e"
+        ]
+      },
+      "ok-ink": {
+        "role": "semantic",
+        "displayName": "OK Green",
+        "canonical": "#2c6a3f",
+        "tonalRamp": [
+          "#2c6a3f",
+          "#8fd19e"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Wrapped titles, archetype name, public page name (Fraunces 600)."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Page h1 (Fraunces 600, 22px)."
+      },
+      "reading": {
+        "displayName": "Reading",
+        "purpose": "Instrument readings and every figure (Plex Mono 500). Large Wrapped figure uses clamp(64px,14vw,168px)."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Interface and prose (Plex Sans, 15px)."
+      },
+      "small": {
+        "displayName": "Small",
+        "purpose": "Footnotes, meta, captions (13px)."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Reading labels, table heads, rail groups, badges (11px uppercase)."
+      }
+    },
+    "shadows": [
+      {
+        "name": "none",
+        "value": "none",
+        "purpose": "Surfaces are flat; depth is hairline frames and tonal layers."
+      },
+      {
+        "name": "card-preview-hairline",
+        "value": "0 1px 0 var(--rule-soft)",
+        "purpose": "Only shadow in the app, under a share-card preview."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-expo",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "All authored motion."
+      },
+      {
+        "name": "dur-1",
+        "value": "120ms",
+        "purpose": "Control colour transitions."
+      },
+      {
+        "name": "dur-2",
+        "value": "240ms",
+        "purpose": "Drawer slide."
+      },
+      {
+        "name": "dur-3",
+        "value": "480ms",
+        "purpose": "Wrapped sheet entrance, NumberFlow count-in. All durations are 0 under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "phone",
+        "value": "640px"
+      },
+      {
+        "name": "tablet",
+        "value": "768px"
+      },
+      {
+        "name": "rail",
+        "value": "1024px"
+      },
+      {
+        "name": "wide",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main action, e.g. Play Wrapped.",
+      "html": "<button class=\"ds-btn\">Play Wrapped</button>",
+      "css": ".ds-btn{font:500 15px var(--font-sans);min-height:44px;min-width:44px;padding:8px 16px;border:1px solid var(--blue);border-radius:2px;background:var(--blue);color:var(--paper-solid);cursor:pointer}.ds-btn:hover{background:var(--navy);border-color:var(--navy)}.ds-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Supporting action, e.g. Share.",
+      "html": "<button class=\"ds-btn-2\">Share</button>",
+      "css": ".ds-btn-2{font:500 15px var(--font-sans);min-height:44px;min-width:44px;padding:8px 16px;border:1px solid var(--rule);border-radius:2px;background:var(--paper-solid);color:var(--blue);cursor:pointer}.ds-btn-2:hover{background:var(--paper);color:var(--ink)}.ds-btn-2:focus-visible{outline:2px solid var(--focus);outline-offset:2px}"
+    },
+    {
+      "name": "Instrument Panel with Readings",
+      "kind": "card",
+      "refersTo": "instrument-panel",
+      "description": "Hairline frame, ruled title bar, hairline-celled readings.",
+      "html": "<section class=\"ds-panel\"><header class=\"ds-head\"><h3>Activity</h3><span>2025</span></header><dl class=\"ds-row\"><div class=\"ds-r\"><dt>Commits</dt><dd>1,284</dd></div><div class=\"ds-r\"><dt>Active days</dt><dd>212</dd></div></dl></section>",
+      "css": ".ds-panel{background:var(--paper-solid);border:1px solid var(--rule);border-radius:2px}.ds-head{display:flex;justify-content:space-between;align-items:baseline;padding:8px 16px;border-bottom:1px solid var(--rule)}.ds-head h3{margin:0;font:600 15px var(--font-sans)}.ds-head span{font:500 11px var(--font-sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2)}.ds-row{display:grid;grid-template-columns:repeat(2,1fr);margin:16px;border-top:1px solid var(--rule-soft);border-left:1px solid var(--rule-soft)}.ds-r{padding:8px 16px;border-right:1px solid var(--rule-soft);border-bottom:1px solid var(--rule-soft)}.ds-r dt{font:600 11px var(--font-sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2)}.ds-r dd{margin:4px 0 0;font:500 32px/1.1 var(--font-mono);color:var(--ink)}"
+    },
+    {
+      "name": "Partial Reading",
+      "kind": "custom",
+      "refersTo": "reading",
+      "description": "Lower-bound figure with ochre mark and footnote.",
+      "html": "<div class=\"ds-pr\"><span class=\"ds-mark\"></span>&ge; 12 <a href=\"#fn1\">1</a></div>",
+      "css": ".ds-pr{font:500 32px/1.1 var(--font-mono);color:var(--ink)}.ds-mark{display:inline-block;width:8px;height:8px;margin-right:6px;background:var(--partial);border-radius:1px}.ds-pr a{font:12px var(--font-mono);color:var(--blue);vertical-align:super}"
+    },
+    {
+      "name": "Record Stamp",
+      "kind": "chip",
+      "refersTo": "record-stamp",
+      "description": "The only red element.",
+      "html": "<span class=\"ds-stamp\">Record: busiest day</span>",
+      "css": ".ds-stamp{display:inline-block;font:600 12px var(--font-mono);text-transform:uppercase;letter-spacing:.06em;color:var(--record-ink);border:1px solid var(--record);border-radius:2px;padding:2px 8px;transform:rotate(-1.2deg)}"
+    },
+    {
+      "name": "Badge",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Square tag with full hairline.",
+      "html": "<span class=\"ds-badge\">Partial</span>",
+      "css": ".ds-badge{display:inline-block;font:600 11px var(--font-sans);letter-spacing:.06em;text-transform:uppercase;color:var(--partial-ink);border:1px solid currentColor;border-radius:2px;padding:2px 8px}"
+    },
+    {
+      "name": "Banner",
+      "kind": "custom",
+      "refersTo": "banner-warning",
+      "description": "Full frame with icon and title.",
+      "html": "<div class=\"ds-banner\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 3 2 20h20L12 3z\"/><path d=\"M12 10v4M12 17h.01\"/></svg><div><strong>Some data is partial</strong><p>Provider limits hid part of the year.</p></div></div>",
+      "css": ".ds-banner{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--partial-ink);border-radius:2px;padding:8px 16px;background:var(--partial-bg);color:var(--ink)}.ds-banner svg{flex:none;margin-top:2px;color:var(--partial-ink)}.ds-banner p{margin:4px 0 0}"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "rail",
+      "description": "Navy rail; current page inverted.",
+      "html": "<nav class=\"ds-rail\"><a href=\"#\" aria-current=\"page\">Dashboard</a><a href=\"#\">Wrapped</a></nav>",
+      "css": ".ds-rail{display:grid;gap:2px;width:208px;padding:16px;background:var(--navy)}.ds-rail a{display:flex;align-items:center;min-height:44px;padding:0 8px;color:var(--rail-ink);text-decoration:none;border:1px solid transparent;border-radius:2px}.ds-rail a:hover{border-color:var(--rail-ink-2)}.ds-rail a[aria-current=page]{background:var(--rail-ink);color:var(--navy);font-weight:600}.ds-rail a:focus-visible{outline:2px solid var(--focus-on-navy);outline-offset:2px}"
+    },
+    {
+      "name": "Band",
+      "kind": "custom",
+      "refersTo": "instrument-panel",
+      "description": "Reconciling stacked bar with a visible sum.",
+      "html": "<figure class=\"ds-band\"><svg viewBox=\"0 0 100 24\" width=\"100%\" height=\"24\" preserveAspectRatio=\"none\"><rect width=\"60\" height=\"24\" fill=\"var(--cat-1)\"/><rect x=\"60\" width=\"28\" height=\"24\" fill=\"var(--cat-2)\"/><rect x=\"88\" width=\"12\" height=\"24\" fill=\"var(--other)\"/></svg><figcaption>60 + 28 + 12 = 100</figcaption></figure>",
+      "css": ".ds-band{margin:0;display:grid;gap:8px}.ds-band svg{display:block}.ds-band figcaption{font:13px var(--font-sans);color:var(--ink-2)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Climate Record",
+    "overview": "The year is a record of observations, not a slideshow of KPI cards. The interface reads like an instrument log: figures on graph paper, ruled tables, hairline instrument frames, footnoted caveats. Every number is a reading taken from the owner's own repositories, and every split reconciles to its total. Nothing is ranked against other people. Colour carries meaning first and decoration never.",
+    "keyCharacteristics": [
+      "Graph-paper ground on a 20px step; flat, no shadows, no glass.",
+      "Hairline (1px) frames with 2px corners.",
+      "Tabular, lining figures everywhere; readings in IBM Plex Mono.",
+      "One ink, one meaning: red only for records, ochre only for partial coverage.",
+      "Gaps are shown, never hidden: hatch for unavailable, dashed for not collected, ochre mark plus footnote for partial."
+    ],
+    "rules": [
+      {
+        "name": "The One Ink One Meaning Rule",
+        "body": "Red marks a record and nothing else, never an error or emphasis. Ochre marks partial coverage and always comes with the word \"partial\" and a footnote, never colour alone.",
+        "section": "colors"
+      },
+      {
+        "name": "The Theme Mirror Rule",
+        "body": "The prefers-color-scheme dark block and the [data-theme=\"dark\"] block stay identical; a test enforces it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Floor Rule",
+        "body": "WCAG 2.2 AA in both themes: body text 4.5:1, focus ring and every data mark 3:1. Change a token and let the test decide.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Numeral Rule",
+        "body": "All numbers use tabular-nums lining-nums; readings and chart labels use the mono face and slashed-zero.",
+        "section": "typography"
+      },
+      {
+        "name": "The No Shadow Rule",
+        "body": "Surfaces are flat and square-ish. No glow, blur, glass or floating card.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use only token values; the frontmatter and tokens.css are the source.",
+      "Do put the word and a footnote on every partial figure, and a hatch or dashed cell on unavailable or not-collected ones.",
+      "Do make every split add up and show the sum line.",
+      "Do keep every control at 44px and give each chart a caption and a text equivalent.",
+      "Do use inline SVG icons only, with aria-hidden.",
+      "Do check any new colour pair against the floor in both themes before it ships."
+    ],
+    "donts": [
+      "Don't use record red for anything but a personal record.",
+      "Don't show rankings, percentiles or comparisons with other people.",
+      "Don't add eyebrow text above headings.",
+      "Don't use Unicode symbols or emoji as icons.",
+      "Don't use side-stripe borders, gradient text, glass or blur panels, or rounded floating cards.",
+      "Don't use inline style attributes; the CSP has no 'unsafe-inline'.",
+      "Don't load third-party fonts or assets."
+    ]
+  }
+}

@@ -216,11 +216,34 @@ A share card is the only way to take a Wrapped off the instance in a form meant 
 - Private repositories appear as `Private repo #n` unless you reveal a name; their owners are hidden unless you show
   them. Email addresses, commit messages, pull request titles and avatars are never included.
 - The activity pattern is hidden automatically when any private repository contributed to it.
-- The card is produced in your browser (PNG, a static HTML page with no scripts, or Print / PDF). There are no public
-  links, the server stores nothing about the card, and producing it makes no external request.
+- The card is produced in your browser (PNG, a static HTML page with no scripts, or Print / PDF). Producing it makes
+  no external request, and downloading stores nothing on the server.
 - A stale Wrapped cannot be shared.
 
 Once you have downloaded a card, where it goes is up to you.
+
+### Public pages
+
+Nothing is public until you choose **Publish public page** on the Share screen and confirm the list of what will be
+shown ([sharing.md](sharing.md#public-page)). Then:
+
+- **What a visitor sees.** At `/p/<slug>`, anyone with the link sees the share projection for the options you
+  published: display name or initials, the period, six figures, at most three top repositories under the card's
+  naming rules, languages, the card images and embed code. Never the Wrapped itself, email addresses, commit
+  messages, pull request titles, avatars, or a private repository name or owner you did not reveal.
+- **What the server stores.** One `publication` row: a random 22-character slug, the Wrapped it belongs to, the
+  options you published, and when it was created, updated and revoked. Nothing about visitors is stored.
+- **No tracking.** The page sets no cookie, uses no session, runs no analytics and loads nothing from another origin.
+  It asks search engines not to index it. The slug is the only key to the page, so it is never written to the logs:
+  request paths are logged as `/p/:slug`, `/embed/:slug/...` and `/api/public/:slug`.
+- **Revoking.** Revoke removes the page at once; images that a browser or proxy already fetched may be shown from a
+  cache for up to 5 minutes. A revoked slug is never reused.
+- **Export.** "Export my data" includes the `publication` rows (slugs, options and dates), so treat the export as
+  holding live links.
+- **Deletion.** Deleting the Wrapped, deleting the data it was built from, or "Delete everything" takes its public
+  page down: the link answers "not found". Delete everything removes every `publication` row.
+- **Backups.** A backup holds the `publication` rows as they were. Restoring an older backup brings back pages that
+  were live when it was taken, including ones you revoked later; revoke them again after a restore.
 
 ## Export my data
 
