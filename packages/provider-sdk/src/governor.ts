@@ -2,6 +2,7 @@
 // manifest, corrected by rate-limit headers, persisted through a GovernorStore. All waiting goes through clock.sleep.
 import { toInstantUtc } from '@odw/domain';
 import { abortError, isAbortError, throwIfAborted } from './abort.js';
+import { ProviderFailure } from './errors.js';
 import type { BucketKey, BucketState, Clock, GovernorStore, RateBucketSeed, RateGovernor, RateObservation } from './infra.js';
 
 const DEFAULT_PERSIST_EVERY = 20;
@@ -9,6 +10,14 @@ const DEFAULT_LEASE_MS = 120_000;
 /** Minimum back-off after a secondary/unknown limit without Retry-After (common provider guidance: at least one minute). */
 const MIN_LIMIT_BACKOFF_MS = 60_000;
 const MIN_PRIMARY_BACKOFF_MS = 1_000;
+/**
+ * Upper bound on any reset adopted from a provider or a stored snapshot. Real provider windows are at most one hour;
+ * the cap leaves margin so a legitimate reset is never shortened, while a hostile or broken value (Retry-After of
+ * weeks, a reset far in the future) cannot block a key indefinitely.
+ */
+export const MAX_RATE_BACKOFF_MS = 2 * 3_600_000;
+/** Default longest in-process wait in acquire(); a longer wait throws RateLimited so the caller can park the job. */
+const DEFAULT_MAX_WAIT_MS = 60_000;
 
 export interface RateGovernorOptions {
   clock: Clock;
@@ -18,6 +27,12 @@ export interface RateGovernorOptions {
   persistEvery?: number;
   /** A concurrency slot not released by observe/release within this time is reclaimed. Default 120 s. */
   leaseMs?: number;
+  /**
+   * Longest wait for budget acquire() sleeps through. A longer wait releases the slot and rejects with a
+   * ProviderFailure RateLimited carrying `resetAt`, so the sync engine parks the job instead of holding a worker.
+   * Default 60 s.
+   */
+  maxWaitMs?: number;
 }
 
 export type SnapshotRateGovernor = RateGovernor & {
@@ -73,6 +88,8 @@ export function createRateGovernor(o: RateGovernorOptions): SnapshotRateGovernor
   if (!Number.isInteger(persistEvery) || persistEvery < 1) throw new RangeError('persistEvery must be a positive integer');
   const leaseMs = o.leaseMs ?? DEFAULT_LEASE_MS;
   if (!(leaseMs > 0)) throw new RangeError('leaseMs must be positive');
+  const maxWaitMs = o.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
+  if (!(maxWaitMs >= 0)) throw new RangeError('maxWaitMs must be non-negative');
   const seeds = new Map<string, RateBucketSeed>();
   for (const seed of o.seeds) {
     if (seeds.has(seed.bucket)) throw new Error(`duplicate rate bucket seed: ${seed.bucket}`);
@@ -110,7 +127,12 @@ export function createRateGovernor(o: RateGovernorOptions): SnapshotRateGovernor
     const stored = o.store?.load(key);
     if (stored !== undefined) {
       const storedReset = Date.parse(stored.resetAt);
-      if (Number.isFinite(storedReset) && storedReset > t && Number.isFinite(stored.remaining)) {
+      if (
+        Number.isFinite(storedReset) &&
+        storedReset > t &&
+        storedReset <= t + MAX_RATE_BACKOFF_MS &&
+        Number.isFinite(stored.remaining)
+      ) {
         st.remaining = Math.min(Math.max(stored.remaining, 0), seed.capacity);
         st.resetAt = storedReset;
         st.updatedAt = Date.parse(stored.updatedAt) || t;
@@ -242,8 +264,13 @@ export function createRateGovernor(o: RateGovernorOptions): SnapshotRateGovernor
           st.updatedAt = t;
           break;
         }
+        const wait = Math.max(1, st.resetAt - t);
+        if (wait > maxWaitMs) {
+          // Too long to hold a worker: hand the wait back to the caller (the catch below frees the slot).
+          throw new ProviderFailure({ kind: 'RateLimited', scope: 'primary', resetAt: toInstantUtc(new Date(st.resetAt)) });
+        }
         try {
-          await o.clock.sleep(Math.max(1, st.resetAt - t), signal);
+          await o.clock.sleep(wait, signal);
         } catch (e) {
           if (signal.aborted) throw abortError(signal);
           throw e;
@@ -271,7 +298,9 @@ export function createRateGovernor(o: RateGovernorOptions): SnapshotRateGovernor
     releaseSlot(st);
     expireLeases(st, t);
     if (obs.limit !== undefined && Number.isFinite(obs.limit) && obs.limit > 0) st.capacity = obs.limit;
-    const obsReset = obs.resetAt === undefined ? undefined : Date.parse(obs.resetAt);
+    const cap = t + MAX_RATE_BACKOFF_MS;
+    const parsedReset = obs.resetAt === undefined ? NaN : Date.parse(obs.resetAt);
+    const obsReset = Number.isFinite(parsedReset) ? Math.min(parsedReset, cap) : undefined;
     const scope =
       obs.limited ?? (obs.status === 429 ? 'unknown' : obs.status === 403 && obs.remaining === 0 ? 'primary' : undefined);
     if (scope !== undefined) {
@@ -284,7 +313,7 @@ export function createRateGovernor(o: RateGovernorOptions): SnapshotRateGovernor
         until = Math.max(obsReset ?? 0, t + MIN_LIMIT_BACKOFF_MS);
       }
       st.remaining = 0;
-      st.resetAt = until;
+      st.resetAt = Math.min(until, cap);
       st.updatedAt = t;
       st.synced = true;
       persist();

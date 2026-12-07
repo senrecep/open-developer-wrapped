@@ -62,6 +62,10 @@ describe('parseRetryAfterMs', () => {
     ['soon', undefined],
     ['-5', undefined],
     ['1.5', undefined],
+    // Capped at two hours: a hostile server cannot ask for weeks.
+    ['2000000', 7_200_000],
+    ['99999999999999999999999', 7_200_000],
+    ['Tue, 01 Jun 2027 00:00:00 GMT', 7_200_000],
   ])('%j -> %j', (value, expected) => {
     expect(parseRetryAfterMs(value, NOW)).toBe(expected);
   });

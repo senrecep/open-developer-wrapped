@@ -1,6 +1,6 @@
 // Job queue, state machine and run lifecycle (§12.1-§12.3). Single process; event-driven pump.
 import { enqueueJob, type EnqueueJobResult } from '@odw/db';
-import { isProviderFailure, type ProviderAdapter, type ProviderError, type ProviderRegistry } from '@odw/provider-sdk';
+import { isProviderFailure, MAX_RATE_BACKOFF_MS, type ProviderAdapter, type ProviderError, type ProviderRegistry } from '@odw/provider-sdk';
 import { DEFAULT_BOUNDARY_K, DEFAULT_FILTERED_THRESHOLD_PER_YEAR, repoCommits } from './handlers/commits.js';
 import { coverageCheck } from './handlers/coverage.js';
 import type { ConnectionRow, HandlerContext, HandlerResult } from './handlers/context.js';
@@ -33,6 +33,13 @@ export const MAX_ATTEMPTS = 6;
 const BACKOFF_BASE_MS = 2_000;
 const BACKOFF_CAP_MS = 15 * 60_000;
 const MIN_RATE_WAIT_MS = 60_000;
+/**
+ * Longest a rate-limited job is parked; provider windows are at most an hour, so a longer hint is hostile or broken.
+ * The same bound the rate governor applies to adopted resets (`MAX_RATE_BACKOFF_MS`).
+ */
+const MAX_RATE_WAIT_MS = MAX_RATE_BACKOFF_MS;
+/** Largest delay a Node timer honours; a longer one overflows and fires after 1 ms. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /** Deterministic backoff after the n-th failed attempt (n >= 1): 2s * 2^(n-1), capped at 15 min. */
 export function backoffMs(attempt: number): number {
@@ -339,8 +346,10 @@ class Engine implements TestableSyncEngine {
       `SELECT MIN(run_after) AS run_after FROM sync_job WHERE state IN ${CLAIMABLE}`,
     );
     if (next?.run_after == null || this.running.size >= this.maxParallel) return;
-    const delay = Date.parse(next.run_after) - this.nowMs();
-    if (delay <= 0) return;
+    const due = Date.parse(next.run_after) - this.nowMs();
+    if (!(due > 0)) return;
+    // pump() re-arms on wake, so a clamped delay just wakes early and sleeps again.
+    const delay = Math.min(due, MAX_TIMER_DELAY_MS);
     const ac = new AbortController();
     this.timer = ac;
     this.deps.clock.sleep(delay, ac.signal).then(
@@ -537,7 +546,8 @@ class Engine implements TestableSyncEngine {
     switch (err.kind) {
       case 'RateLimited': {
         const fromReset = err.resetAt !== undefined ? Date.parse(err.resetAt) - this.nowMs() : 0;
-        const wait = Math.max(MIN_RATE_WAIT_MS, err.retryAfterMs ?? 0, fromReset);
+        const finite = (ms: number | undefined): number => (ms !== undefined && Number.isFinite(ms) ? ms : 0);
+        const wait = Math.min(MAX_RATE_WAIT_MS, Math.max(MIN_RATE_WAIT_MS, finite(err.retryAfterMs), finite(fromReset)));
         this.setStatus(job.connection_id, 'rate_limited');
         return {
           state: 'waiting',

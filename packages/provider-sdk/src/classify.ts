@@ -4,6 +4,7 @@ import { toInstantUtc } from '@odw/domain';
 import type { InstantUtc } from '@odw/domain';
 import { ProviderFailure, type ProviderError } from './errors.js';
 import type { HttpResponse } from './infra.js';
+import { MAX_RATE_BACKOFF_MS } from './governor.js';
 
 /** Classifies a response by status into a ProviderError, or null when the adapter has to decide. */
 export type ResponseClassifier = (res: HttpResponse) => ProviderError | null;
@@ -29,18 +30,21 @@ export function classifyCommon(res: HttpResponse): ProviderError | null {
   }
 }
 
-/** Retry-After as milliseconds from `now`: delta-seconds or an HTTP-date; undefined when absent or unparsable. */
+/**
+ * Retry-After as milliseconds from `now`: delta-seconds or an HTTP-date; undefined when absent or unparsable. Capped
+ * at {@link MAX_RATE_BACKOFF_MS} so a hostile or broken server cannot ask for a wait of days.
+ */
 export function parseRetryAfterMs(value: string | undefined, now: Date): number | undefined {
   if (value === undefined) return undefined;
   const v = value.trim();
-  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  if (/^\d+$/.test(v)) return Math.min(Number(v) * 1000, MAX_RATE_BACKOFF_MS);
   // An HTTP-date always names the weekday and month; bare numbers like "-5" or "1.5" are not dates.
   if (!/^[A-Za-z]{3,9}[, ]/.test(v)) return undefined;
   // asctime() dates carry no zone but are GMT by definition (RFC 9110 §5.6.7).
   const asctime = /^[A-Za-z]{3} [A-Za-z]{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(v);
   const at = Date.parse(asctime ? `${v} GMT` : v);
   if (!Number.isFinite(at)) return undefined;
-  return Math.max(0, at - now.getTime());
+  return Math.min(Math.max(0, at - now.getTime()), MAX_RATE_BACKOFF_MS);
 }
 
 /** The HTTP `Date` header as an InstantUtc, when present and valid. */

@@ -29,7 +29,7 @@ export {
   serverDateOf,
   type ResponseClassifier,
 } from './classify.js';
-export { createRateGovernor, type RateGovernorOptions, type SnapshotRateGovernor } from './governor.js';
+export { createRateGovernor, MAX_RATE_BACKOFF_MS, type RateGovernorOptions, type SnapshotRateGovernor } from './governor.js';
 export * from './http/index.js';
 export {
   nextLinkUrl,

@@ -2,7 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import type { InstantUtc } from '@odw/domain';
 import { isAbortError } from './abort.js';
-import { createRateGovernor } from './governor.js';
+import { failureFromResponse } from './classify.js';
+import { isProviderFailure, type ProviderFailure } from './errors.js';
+import { createRateGovernor, MAX_RATE_BACKOFF_MS } from './governor.js';
 import type { BucketKey, BucketState, GovernorStore, RateBucketSeed } from './infra.js';
 import { createFakeClock, type FakeClock } from './testkit/clock.js';
 
@@ -39,9 +41,16 @@ function track(p: Promise<void>) {
   return s;
 }
 
-function setup(seeds: RateBucketSeed[] = [seed()], extra: { store?: GovernorStore; persistEvery?: number; leaseMs?: number } = {}) {
+/**
+ * These suites cover the in-process wait itself, so they lift the park threshold; the default (park any wait over
+ * 60 s) is covered by 'createRateGovernor: bounded waits'.
+ */
+function setup(
+  seeds: RateBucketSeed[] = [seed()],
+  extra: { store?: GovernorStore; persistEvery?: number; leaseMs?: number; maxWaitMs?: number } = {},
+) {
   const clock: FakeClock = createFakeClock(START);
-  const gov = createRateGovernor({ clock, seeds, ...extra });
+  const gov = createRateGovernor({ clock, seeds, maxWaitMs: Number.POSITIVE_INFINITY, ...extra });
   const remaining = (k: BucketKey = KEY) => gov.snapshot().find((s) => s.bucket === k.bucket && s.providerUserId === k.providerUserId)?.remaining;
   return { clock, gov, remaining };
 }
@@ -229,7 +238,7 @@ describe('createRateGovernor: persistence', () => {
     const p = track(gov.acquire(KEY, 1, live()));
     clock.advance(600_000);
     await flush();
-    expect(p.done).toBe(true);
+    expect(p).toEqual({ done: true, error: undefined });
     // synced: a later observation with the same reset only lowers remaining
     gov.observe(KEY, { remaining: 1000 });
     expect(remaining()).toBe(99);
@@ -369,5 +378,136 @@ describe('createRateGovernor: options', () => {
 
   it('rejects a non-positive lease', () => {
     expect(() => createRateGovernor({ clock: createFakeClock(), seeds: [seed()], leaseMs: 0 })).toThrow(RangeError);
+  });
+});
+
+describe('createRateGovernor: bounded waits', () => {
+  const DAY = 24 * HOUR;
+  const CAP = MAX_RATE_BACKOFF_MS;
+
+  /** A governor with the production defaults (no lifted park threshold). */
+  function strict(seeds: RateBucketSeed[] = [seed()], store?: GovernorStore) {
+    const clock = createFakeClock(START);
+    const gov = createRateGovernor({ clock, seeds, ...(store ? { store } : {}) });
+    const resetAt = () => Date.parse(gov.snapshot()[0]?.resetAt ?? '');
+    return { clock, gov, resetAt };
+  }
+
+  /** The RateLimited error an acquire rejects with, or a failure when it does not reject at once. */
+  async function rejection(p: Promise<void>) {
+    const s = track(p);
+    await flush();
+    expect(s.done).toBe(true);
+    expect(isProviderFailure(s.error)).toBe(true);
+    const err = (s.error as ProviderFailure).error;
+    expect(err.kind).toBe('RateLimited');
+    return err as Extract<typeof err, { kind: 'RateLimited' }>;
+  }
+
+  it('caps at two hours, above every real provider window', () => {
+    expect(CAP).toBe(2 * HOUR);
+  });
+
+  it('clamps a GitLab-style 429 with Retry-After: 2000000 (about 23 days)', () => {
+    const { clock, gov, resetAt } = strict();
+    // Same path as the GitLab transport: classify the response, then observe with the classifier's retryAfterMs.
+    const failure = failureFromResponse({ status: 429, headers: { 'retry-after': '2000000' }, bodyText: '' }, clock.now());
+    const err = failure.error as Extract<typeof failure.error, { kind: 'RateLimited' }>;
+    gov.observe(KEY, { status: 429, limited: err.scope, ...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}) });
+    expect(resetAt()).toBeLessThanOrEqual(T0 + CAP);
+  });
+
+  it('clamps a raw retryAfterMs beyond the cap even when the classifier did not', () => {
+    const { gov, resetAt } = strict();
+    gov.observe(KEY, { status: 429, retryAfterMs: 2_000_000_000 });
+    expect(resetAt()).toBe(T0 + CAP);
+  });
+
+  it.each<[string, Parameters<ReturnType<typeof strict>['gov']['observe']>[1]]>([
+    ['primary 403 with a far reset', { status: 403, remaining: 0, resetAt: iso(T0 + 30 * DAY) }],
+    ['secondary limit with a far reset', { limited: 'secondary', resetAt: iso(T0 + 30 * DAY) }],
+  ])('clamps the limited branch: %s', (_name, observation) => {
+    const { gov, resetAt } = strict();
+    gov.observe(KEY, observation);
+    expect(resetAt()).toBe(T0 + CAP);
+  });
+
+  it('clamps a 200 with remaining 0 and a reset 30 days ahead (first observation)', () => {
+    const { gov, resetAt } = strict();
+    gov.observe(KEY, { status: 200, remaining: 0, resetAt: iso(T0 + 30 * DAY) });
+    expect(resetAt()).toBe(T0 + CAP);
+  });
+
+  it('clamps a 200 with remaining 0 and a reset 30 days ahead (already synced key)', () => {
+    const { gov, resetAt } = strict();
+    gov.observe(KEY, { status: 200, remaining: 10, resetAt: iso(T0 + HOUR) });
+    gov.observe(KEY, { status: 200, remaining: 0, resetAt: iso(T0 + 30 * DAY) });
+    expect(resetAt()).toBe(T0 + CAP);
+  });
+
+  it('keeps a legitimate one-hour reset untouched', () => {
+    const { gov, resetAt } = strict();
+    gov.observe(KEY, { status: 403, remaining: 0, resetAt: iso(T0 + HOUR) });
+    expect(resetAt()).toBe(T0 + HOUR);
+  });
+
+  it('ignores an unparsable reset on a primary limit instead of storing NaN', () => {
+    const { gov, resetAt } = strict();
+    gov.observe(KEY, { limited: 'primary', resetAt: 'not-a-date' as InstantUtc });
+    expect(Number.isFinite(resetAt())).toBe(true);
+    expect(resetAt()).toBeLessThanOrEqual(T0 + CAP);
+  });
+
+  it('discards a stored state whose reset lies beyond the cap', () => {
+    const stored: BucketState = { ...KEY, remaining: 0, resetAt: iso(T0 + 30 * DAY), updatedAt: START };
+    const store: GovernorStore = { load: () => stored, save: () => undefined };
+    const { gov, resetAt } = strict([seed()], store);
+    gov.observe(KEY, {});
+    expect(resetAt()).toBe(T0 + HOUR);
+    expect(gov.snapshot()[0]?.remaining).toBe(50);
+  });
+
+  it("rejects a second job's acquire with RateLimited{resetAt} instead of sleeping", async () => {
+    const { clock, gov } = strict();
+    gov.observe(KEY, { status: 429, retryAfterMs: 2_000_000_000 });
+    const err = await rejection(gov.acquire(KEY, 1, live()));
+    expect(err.resetAt).toBe(iso(T0 + CAP));
+    expect(clock.pending()).toBe(0);
+  });
+
+  it('frees the concurrency slot when it rejects, and serves again after the reset', async () => {
+    const { clock, gov } = strict([seed({ maxConcurrency: 1 })]);
+    gov.observe(KEY, { status: 403, remaining: 0, resetAt: iso(T0 + 10 * 60_000) });
+    await rejection(gov.acquire(KEY, 1, live()));
+    // A held slot would leave this one queued forever instead of rejecting at once.
+    await rejection(gov.acquire(KEY, 1, live()));
+    clock.advance(10 * 60_000);
+    const s = track(gov.acquire(KEY, 1, live()));
+    await flush();
+    expect(s).toEqual({ done: true, error: undefined });
+  });
+
+  it('rejects with the window reset when the budget is simply spent', async () => {
+    const { clock, gov } = strict();
+    await acquireN(gov, 50); // cold start: half of 100
+    const err = await rejection(gov.acquire(KEY, 1, live()));
+    expect(err.resetAt).toBe(iso(T0 + HOUR));
+    expect(clock.pending()).toBe(0);
+  });
+
+  it('still sleeps in place for a wait of at most a minute', async () => {
+    const { clock, gov } = strict();
+    gov.observe(KEY, { status: 429 }); // 60 s minimum back-off
+    const s = track(gov.acquire(KEY, 1, live()));
+    await flush();
+    expect(s.done).toBe(false);
+    expect(clock.pending()).toBe(1);
+    clock.advance(60_000);
+    await flush();
+    expect(s).toEqual({ done: true, error: undefined });
+  });
+
+  it('rejects an invalid maxWaitMs', () => {
+    expect(() => createRateGovernor({ clock: createFakeClock(START), seeds: [seed()], maxWaitMs: -1 })).toThrow(RangeError);
   });
 });
