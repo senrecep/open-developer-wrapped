@@ -66,7 +66,7 @@ flow. Without either, the GitHub App method is shown as unavailable and only tok
    Identity page.
 6. Generate the token and paste it into **Connections → Add connection → GitHub → Fine-grained token**. Enter the
    same **Resource owner** you chose in step 2 (your username, or the organization, for example `example-org`).
-   ODW checks that the user or organization exists.
+   ODW checks that it is your own username or an organization that exists.
 
 ### Several tokens for one account
 
