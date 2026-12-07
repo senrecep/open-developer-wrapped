@@ -47,6 +47,18 @@ describe('vendored raster fonts', () => {
     expect(inkPixels(rasterizeSvg(blank, 100).pixels)).toBe(0);
   });
 
+  it('sets the display face as wide as the web card (the opsz 14 instance, not a lighter display-size one)', () => {
+    // The browser card uses the @fontsource Fraunces 600 static, which is the opsz 14 instance. A display-size instance
+    // (opsz 72) draws this string about 5% narrower and visibly lighter: its ink ends near x=303, the opsz 14 one near 318.
+    const svg = textOnly('Fraunces', 600).replace('Ag 8,412 Record', 'ODW 2025');
+    const px = rasterizeSvg(svg, 600).pixels;
+    let right = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (Math.abs(px[i]! - BG[0]) > 40 || Math.abs(px[i + 2]! - BG[2]) > 40) right = Math.max(right, (i / 4) % 600);
+    }
+    expect(right).toBeGreaterThan(311);
+  });
+
   it('renders the sans, mono and display families with different shapes', () => {
     const sans = rasterizeSvg(textOnly('IBM Plex Sans', 600), 600).pixels;
     const mono = rasterizeSvg(textOnly('IBM Plex Mono', 600), 600).pixels;
