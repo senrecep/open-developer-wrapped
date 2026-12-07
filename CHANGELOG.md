@@ -9,6 +9,50 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
+A redesign of the panel ("Climate Record"), an opt-in public page with embeds, corrected dashboard readings and a
+round of security hardening. Migration `0009` adds the table for public pages; nothing is published until the owner
+turns it on.
+
+### Added
+
+- Opt-in public page at `/p/<slug>`: a random, revocable slug that shows only an allow-listed projection of the
+  report. An unknown and a revoked slug get the same not-found answer. Publishing, updating and revoking are
+  owner-only and CSRF-guarded.
+- Live SVG and PNG embeds for a public page. PNGs are rendered on the server with resvg, cached, and rate-limited.
+- Share cards in landscape, square and story formats with paper, survey and night themes.
+- Wrapped story: month ticks on the activity strip, a "More below" cue on screens that scroll, and a single-row
+  progress meter on phones.
+- A favicon (SVG with a light and dark variant, plus `/favicon.ico`).
+
+### Changed
+
+- The dashboard, Wrapped story and share screens follow the new Climate Record design system (graph-paper ground,
+  Fraunces, IBM Plex Sans and IBM Plex Mono; record red only for records and ochre only for partial coverage), in
+  light and dark themes, at WCAG 2.2 AA. See `DESIGN.md`.
+- The web app loads each screen on demand: the sign-in and public pages no longer download the dashboard, Wrapped or
+  share code. The main script is about a third smaller.
+- The server-rendered card uses the text-size cut of Fraunces 600, so the wordmark and year match the browser.
+
+### Fixed
+
+- Dashboard: December no longer falls outside the monthly chart; reviews count pull requests reviewed separately
+  from review submissions; languages show the top six plus "Other", with undetected files on their own line; line
+  statistics leave out root commits (noted in a footnote).
+- The sign-in wordmark lines up with the sign-in sheet, and the public page theme menu stays on one line on phones.
+- `THIRD_PARTY_NOTICES` no longer depends on the platform it was generated on.
+- A flaky end-to-end test that read the mock's call log before the request was recorded.
+
+### Security
+
+- Sign-in throttling evicts old entries instead of growing without bound.
+- Sync bounds provider rate-limit waits and parks long waits instead of holding a worker; the commit walk has a
+  default page budget.
+- A connection that finishes after an instance wipe is rejected.
+- The OAuth start endpoint requires a same-origin request.
+- Provider response bodies are capped in size.
+
 ## [1.0.0] - 2026-12-06
 
 The first stable release, covering phases P1 to P8. Supported providers are GitHub (github.com and GitHub Enterprise
