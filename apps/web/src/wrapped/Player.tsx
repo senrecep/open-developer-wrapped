@@ -2,6 +2,8 @@ import type { WrappedViewModel } from "@odw/reports";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { internalHref } from "../dashboard/format";
+import { ChevronLeftIcon, ChevronRightIcon } from "../ui/icons";
+import { EmptyState } from "../ui/primitives";
 import { announcement, applyAction, clampIndex, keyAction, shownScreens } from "./model";
 import { ScreenView } from "./screens";
 import "./wrapped.css";
@@ -71,13 +73,12 @@ export function Player({ view, exitTo, exitLabel, shareTo }: { view: WrappedView
   if (view.status === "no_data" || count === 0) {
     const cta = view.noData ? internalHref(view.noData.cta.href) : "/connections";
     return (
-      <section className="card stack wr-empty" data-wrapped="" data-status="no_data" aria-labelledby="wr-empty-title">
-        <h1 id="wr-empty-title">{view.noData?.title ?? "Nothing to show yet"}</h1>
-        <p>{view.noData?.body ?? "There is no activity in this period yet."}</p>
-        <p>
-          <Link className="btn" to={cta ?? "/connections"}>Connect a provider</Link>
-        </p>
-        <p><Link className="tap" to={exitTo}>{exitLabel}</Link></p>
+      <section className="wr-sheet wr-empty" data-wrapped="" data-status="no_data" aria-labelledby="wr-empty-title">
+        <h1 id="wr-empty-title" className="wr-title">{view.noData?.title ?? "Nothing to show yet"}</h1>
+        <EmptyState title="No readings for this period" action={<Link className="btn" to={cta ?? "/connections"}>Connect a provider</Link>}>
+          <p>{view.noData?.body ?? "There is no activity in this period yet."}</p>
+        </EmptyState>
+        <p className="wr-exit"><Link className="wr-link" to={exitTo}>{exitLabel}</Link></p>
       </section>
     );
   }
@@ -88,42 +89,45 @@ export function Player({ view, exitTo, exitLabel, shareTo }: { view: WrappedView
 
   return (
     <div className="wr-player" data-wrapped="" data-kind={view.kind} data-status={view.status}>
-      <p className="wr-period muted">
-        {view.period.label}
-        {view.quietYear && <span className="wr-badge">A quiet period</span>}
-      </p>
-      <div className="wr-stage" key={screen.id} data-pos={pos}>
+      <div className="wr-sheet wr-stage" key={screen.id} data-pos={pos}>
         <ScreenView screen={screen} headingRef={headingRef} coverageNote={coverageNote} onReplay={() => go(0)} shareTo={shareTo} />
       </div>
+      {/* The period is in every sheet's title; only the quiet-period note sits under the sheet. */}
+      {view.quietYear && (
+        <p className="wr-period">
+          <span className="wr-badge">A quiet period</span>
+        </p>
+      )}
       <div className="wr-controls">
         <button type="button" className="btn secondary wr-nav-btn" onClick={() => go(pos - 1)} disabled={pos === 0}>
-          Previous
+          <ChevronLeftIcon size={20} />
+          <span>Previous</span>
         </button>
-        <p className="wr-counter" aria-hidden="true">{pos + 1} / {count}</p>
+        <nav className="wr-progress" aria-label="Story progress">
+          <ol>
+            {screens.map((s, i) => (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  className={i === pos ? "wr-dot wr-dot-current" : i < pos ? "wr-dot wr-dot-seen" : "wr-dot"}
+                  aria-current={i === pos ? "step" : undefined}
+                  aria-label={`Screen ${i + 1} of ${count}: ${s.title}`}
+                  onClick={() => go(i)}
+                >
+                  <span aria-hidden="true">{i + 1}</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </nav>
         <button type="button" className="btn wr-nav-btn" onClick={() => go(pos + 1)} disabled={pos === count - 1}>
-          Next
+          <span>Next</span>
+          <ChevronRightIcon size={20} />
         </button>
       </div>
-      <nav className="wr-progress" aria-label="Story progress">
-        <ol>
-          {screens.map((s, i) => (
-            <li key={s.id}>
-              <button
-                type="button"
-                className={i === pos ? "wr-dot wr-dot-current" : i < pos ? "wr-dot wr-dot-seen" : "wr-dot"}
-                aria-current={i === pos ? "step" : undefined}
-                aria-label={`Screen ${i + 1} of ${count}: ${s.title}`}
-                onClick={() => go(i)}
-              >
-                <span aria-hidden="true">{i + 1}</span>
-              </button>
-            </li>
-          ))}
-        </ol>
-      </nav>
-      <p className="wr-hint muted">Use the arrow keys or Space to move, Home and End to jump, Escape to leave.</p>
+      <p className="wr-hint">Arrow keys or Space move between screens; Home and End jump; Escape leaves.</p>
       <div className="sr-only" aria-live="polite" aria-atomic="true" data-live-region="">{live}</div>
-      <p className="wr-exit"><Link className="tap" to={exitTo}>{exitLabel}</Link></p>
+      <p className="wr-exit"><Link className="wr-link" to={exitTo}>{exitLabel}</Link></p>
     </div>
   );
 }

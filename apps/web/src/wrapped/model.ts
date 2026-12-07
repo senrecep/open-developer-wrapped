@@ -1,7 +1,8 @@
 // Pure helpers for the Wrapped story player: navigation over shown screens, figure text, count-up frames, chart
-// layout and month arithmetic. No DOM and no React, so they run under Vitest in a node environment.
+// layout, record stamps and month arithmetic. No DOM and no React, so they run under Vitest in a node environment.
 import type { InsightText, WrappedFigure, WrappedScreen, WrappedViewModel } from "@odw/reports";
 import { resolveProviderToken } from "../capability-presentation";
+import type { BandSegment, BandTone } from "../ui/primitives/band";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Screens and navigation
@@ -129,29 +130,73 @@ export function figureSentence(label: string, figure: WrappedFigure): string {
   }
 }
 
-/** True for figures whose number counts up (only real numbers do). */
-export function countsUp(figure: WrappedFigure): figure is Extract<WrappedFigure, { kind: "value" | "lower_bound" }> {
-  return figure.kind === "value" || figure.kind === "lower_bound";
-}
+const integer = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0, useGrouping: true });
 
-export const COUNT_UP_MS = 900;
-
-const integer = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
-
-export function easeOutCubic(t: number): number {
-  const c = Math.min(1, Math.max(0, t));
-  return 1 - (1 - c) ** 3;
+/** The number a count-up runs to, with the "≥ " prefix for lower bounds. */
+export interface CountUpTarget {
+  value: number;
+  prefix: "" | "≥ ";
+  /** The server's display string without the prefix; what the animation ends on. */
+  final: string;
 }
 
 /**
- * One frame of a count-up. Before the end it shows a rounded intermediate number (with "≥" for lower bounds); at
- * progress 1 it returns `finalText` verbatim, so the last frame always equals the server's display string.
+ * The count-up target of a figure, or null when the number must render as static text. A figure counts up only when
+ * it is a whole, finite number whose en-US grouped form is exactly the server's display string (after "≥"), so the
+ * animated digits always end on the text the server chose. Unavailable and not-collected figures never count up.
  */
-export function countUpText(value: number, finalText: string, progress: number, lowerBound: boolean): string {
-  if (!(progress < 1) || !Number.isFinite(value)) return finalText;
-  const n = Math.round(value * easeOutCubic(progress));
-  const text = integer.format(n);
-  return lowerBound ? `${LOWER_BOUND_PREFIX} ${text}` : text;
+export function countUpTarget(figure: WrappedFigure): CountUpTarget | null {
+  if (figure.kind !== "value" && figure.kind !== "lower_bound") return null;
+  if (!Number.isFinite(figure.value) || !Number.isInteger(figure.value) || figure.value < 0) return null;
+  const final = figure.display.trim().replace(/^≥\s*/, "");
+  if (integer.format(figure.value) !== final) return null;
+  return { value: figure.value, prefix: figure.kind === "lower_bound" ? `${LOWER_BOUND_PREFIX} ` : "", final };
+}
+
+/** A plain whole-number count-up target (for numbers the view model gives as numbers, such as streak days). */
+export function numberTarget(value: number, lowerBound: boolean): CountUpTarget | null {
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) return null;
+  return { value, prefix: lowerBound ? `${LOWER_BOUND_PREFIX} ` : "", final: integer.format(value) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Record stamps: personal records only, on three screens. No ranking against other people, no percentiles.
+// ---------------------------------------------------------------------------------------------------------------
+
+function countWord(n: number, one: string, many = `${one}s`): string {
+  return n === 1 ? one : many;
+}
+
+/** The number part of a stamp: the server's text with "≥ " for lower bounds; null when there is no number to stamp. */
+function stampNumber(figure: WrappedFigure): { text: string; value: number; lowerBound: boolean } | null {
+  if (figure.kind !== "value" && figure.kind !== "lower_bound") return null;
+  if (!Number.isFinite(figure.value) || figure.value <= 0) return null;
+  return { text: figureText(figure), value: figure.value, lowerBound: figure.kind === "lower_bound" };
+}
+
+/** busiest_day: "<date> · 31 commits in one day" (the text after the stamp's own "RECORD · "). */
+export function busiestDayStampText(dateLabel: string, count: WrappedFigure): string | null {
+  const n = stampNumber(count);
+  const date = dateLabel.trim();
+  if (!n || date === "") return null;
+  return `${date} · ${n.text} ${n.lowerBound ? "commits" : countWord(n.value, "commit")} in one day`;
+}
+
+/** longest_streak: "23-day streak, 2 March – 24 March"; "≥ 23-day" when the streak may run past the data. */
+export function longestStreakStampText(days: number, startLabel: string, endLabel: string, mayBeLonger: boolean): string | null {
+  if (!Number.isFinite(days) || days <= 0) return null;
+  const range = startLabel.trim() !== "" && endLabel.trim() !== "" ? `, ${startLabel.trim()} – ${endLabel.trim()}` : "";
+  return `${mayBeLonger ? `${LOWER_BOUND_PREFIX} ` : ""}${integer.format(days)}-day streak${range}`;
+}
+
+/** busiest_month: the peak bar(s), "October · 187 commits in one month". Null without a peak bar or a number. */
+export function busiestMonthStampText(bars: readonly { label: string; value: number; peak: boolean }[], count: WrappedFigure): string | null {
+  const n = stampNumber(count);
+  const peaks = bars.filter((b) => b.peak && Number.isFinite(b.value) && b.value > 0);
+  if (!n || peaks.length === 0) return null;
+  const months = peaks.map((b) => b.label.trim()).filter((l) => l !== "");
+  if (months.length === 0) return null;
+  return `${months.join(", ")} · ${n.text} ${n.lowerBound ? "commits" : countWord(n.value, "commit")} in one month`;
 }
 
 /** Insight text with the `{provider}` token resolved through capability-presentation (the only place names live). */
@@ -219,24 +264,24 @@ export function heatmapCells(days: readonly { date: string; level: 0 | 1 | 2 | 3
   return { cells, width: (maxCol + 1) * (cell + gap) - gap, height: 7 * (cell + gap) - gap };
 }
 
-export interface DonutArc { length: number; dashOffset: number }
+const LANGUAGE_TONES: readonly BandTone[] = ["cat-1", "cat-2", "cat-3", "cat-4", "cat-5", "cat-6", "cat-7"];
 
 /**
- * Ring segments for shares, starting at 12 o'clock and running clockwise, expressed as stroke-dasharray lengths and
- * offsets (no rotate transform, so the computed transform of every element stays 'none').
+ * Band segments for language shares, in the view model's order. A language named "Other", and any remainder the list
+ * leaves unlisted, take the neutral tone; the rest take the categorical tones in turn. Non-positive shares are dropped.
  */
-export function donutArcs(shares: readonly number[], r: number): DonutArc[] {
-  const c = 2 * Math.PI * r;
-  const clean = shares.map((s) => (Number.isFinite(s) && s > 0 ? s : 0));
-  const total = clean.reduce((a, b) => a + b, 0);
-  const scale = total > 1 ? 1 / total : 1;
-  let start = 0;
-  return clean.map((s) => {
-    const length = s * scale * c;
-    const arc = { length, dashOffset: c / 4 - start };
-    start += length;
-    return arc;
-  });
+export function languageSegments(items: readonly { name: string; share: number }[]): BandSegment[] {
+  let tone = 0;
+  const segments: BandSegment[] = items
+    .filter((i) => Number.isFinite(i.share) && i.share > 0)
+    .map((i, index) => {
+      const other = i.name.trim().toLowerCase() === "other";
+      const t: BandTone = other ? "other" : (LANGUAGE_TONES[tone++ % LANGUAGE_TONES.length] ?? "other");
+      return { key: `${index}-${i.name}`, label: i.name, value: i.share, tone: t };
+    });
+  const sum = segments.reduce((a, s) => a + s.value, 0);
+  if (segments.length > 0 && sum < 0.995) segments.push({ key: "unlisted", label: "Not listed", value: 1 - sum, tone: "other" });
+  return segments;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -271,6 +316,11 @@ export function currentYearMonth(now: Date = new Date()): YearMonth {
 
 export function compareYearMonth(a: YearMonth, b: YearMonth): number {
   return a.year * 12 + a.month - (b.year * 12 + b.month);
+}
+
+/** The create request of the Wrapped list: the year, plus a scope only when one other than the stored settings ("") was chosen. */
+export function createWrappedRequest(year: number, scope: string): { year: number; scope?: string } {
+  return scope === "" ? { year } : { year, scope };
 }
 
 /** Readable month name for links: "March 2026". */

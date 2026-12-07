@@ -17,8 +17,7 @@ export function ArchetypeScreen({ screen, headingRef, coverageNote }: ScreenProp
   const a = screen.archetype;
   return (
     <Frame screen={screen} headingRef={headingRef} coverageNote={coverageNote}>
-      <div className="wr-card-flip" data-archetype={a.id}>
-        <p className="wr-kicker">You are</p>
+      <div className="wr-archetype" data-archetype={a.id}>
         <p className="wr-archetype-name">{a.name}</p>
         <p>{a.because}</p>
         {a.fallbackNote && <p className="wr-fig-note">{a.fallbackNote}</p>}
@@ -33,14 +32,14 @@ export function ArchetypeScreen({ screen, headingRef, coverageNote }: ScreenProp
       )}
       {a.evaluations.length > 0 && (
         <details className="wr-details">
-          <summary className="tap">How this was decided</summary>
+          <summary className="wr-summary-toggle">How this was decided</summary>
           <ul className="wr-evals">
             {a.evaluations.map((e) => (
               <li key={e.id}>
                 <strong>{e.name}</strong>: {STATUS[e.status] ?? e.status}
                 {e.metrics.length > 0 && (
                   <ul>
-                    {e.metrics.map((m) => <li key={m.key} className="muted">{metricText(m)}</li>)}
+                    {e.metrics.map((m) => <li key={m.key} className="wr-fig-detail">{metricText(m)}</li>)}
                   </ul>
                 )}
               </li>

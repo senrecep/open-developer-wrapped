@@ -5,17 +5,21 @@ import {
   applyAction,
   clampIndex,
   compareYearMonth,
-  countsUp,
-  countUpText,
+  createWrappedRequest,
+  busiestDayStampText,
+  busiestMonthStampText,
+  countUpTarget,
   currentYearMonth,
-  donutArcs,
   figureSentence,
   figureText,
   formatYearMonth,
   heatmapCells,
   insightDisplay,
   keyAction,
+  languageSegments,
+  longestStreakStampText,
   nextIndex,
+  numberTarget,
   parseYearMonth,
   prevIndex,
   shareText,
@@ -115,6 +119,51 @@ describe("keyboard mapping", () => {
   });
 });
 
+describe("record stamps", () => {
+  const v = (n: number, display = n.toLocaleString("en-US")): WrappedFigure => ({ kind: "value", value: n, display });
+  const lb: WrappedFigure = { kind: "lower_bound", value: 31, display: "31", note: "" };
+  const na: WrappedFigure = { kind: "unavailable", display: "Not available", caveat: "", providerIds: [] };
+  const nc: WrappedFigure = { kind: "not_collected", display: "Not collected", reason: "out_of_scope", cta: { label: "", href: "" } };
+
+  it("stamps the busiest day in commits, with singular and lower-bound wording", () => {
+    expect(busiestDayStampText("Tuesday, 14 October", v(31))).toBe("Tuesday, 14 October · 31 commits in one day");
+    expect(busiestDayStampText("Monday, 1 June", v(1))).toBe("Monday, 1 June · 1 commit in one day");
+    expect(busiestDayStampText("Tuesday, 14 October", lb)).toBe("Tuesday, 14 October · ≥ 31 commits in one day");
+    expect(busiestDayStampText("Tuesday, 14 October", v(1204))).toBe("Tuesday, 14 October · 1,204 commits in one day");
+  });
+
+  it("stamps nothing without a real number or a date", () => {
+    expect(busiestDayStampText("Tuesday, 14 October", na)).toBeNull();
+    expect(busiestDayStampText("Tuesday, 14 October", nc)).toBeNull();
+    expect(busiestDayStampText("Tuesday, 14 October", v(0))).toBeNull();
+    expect(busiestDayStampText("  ", v(31))).toBeNull();
+  });
+
+  it("stamps the longest streak with its range, and ≥ when it may be longer", () => {
+    expect(longestStreakStampText(23, "2 March", "24 March", false)).toBe("23-day streak, 2 March – 24 March");
+    expect(longestStreakStampText(23, "2 March", "24 March", true)).toBe("≥ 23-day streak, 2 March – 24 March");
+    expect(longestStreakStampText(1, "2 March", "2 March", false)).toBe("1-day streak, 2 March – 2 March");
+    expect(longestStreakStampText(400, "", "", false)).toBe("400-day streak");
+    expect(longestStreakStampText(0, "2 March", "2 March", false)).toBeNull();
+    expect(longestStreakStampText(Number.NaN, "a", "b", false)).toBeNull();
+  });
+
+  it("stamps the peak bar of the busiest month, ties included", () => {
+    const bars = [{ label: "Sep", value: 120, peak: false }, { label: "Oct", value: 187, peak: true }];
+    expect(busiestMonthStampText(bars, v(187))).toBe("Oct · 187 commits in one month");
+    expect(busiestMonthStampText([...bars, { label: "Nov", value: 187, peak: true }], v(187))).toBe("Oct, Nov · 187 commits in one month");
+    expect(busiestMonthStampText(bars, { kind: "lower_bound", value: 187, display: "187", note: "" })).toBe("Oct · ≥ 187 commits in one month");
+    expect(busiestMonthStampText(bars.map((b) => ({ ...b, peak: false })), v(187))).toBeNull();
+    expect(busiestMonthStampText(bars, na)).toBeNull();
+    expect(busiestMonthStampText([], v(187))).toBeNull();
+  });
+
+  it("never ranks against other people", () => {
+    const texts = [busiestDayStampText("Tuesday, 14 October", v(31)), longestStreakStampText(23, "2 March", "24 March", true), busiestMonthStampText([{ label: "Oct", value: 187, peak: true }], v(187))];
+    for (const t of texts) expect(t).not.toMatch(/top|%|percentile|rank|than others/i);
+  });
+});
+
 describe("figure formatting", () => {
   const value: WrappedFigure = { kind: "value", value: 1204, display: "1,204" };
   const lower: WrappedFigure = { kind: "lower_bound", value: 980, display: "980", note: "3 repositories could not be read" };
@@ -140,17 +189,22 @@ describe("figure formatting", () => {
     expect(figureSentence("Reviews", notCollected)).toBe("Reviews: Not collected");
   });
 
-  it("counts up only real numbers and ends on the display verbatim", () => {
-    expect(countsUp(value)).toBe(true);
-    expect(countsUp(lower)).toBe(true);
-    expect(countsUp(unavailable)).toBe(false);
-    expect(countsUp(notCollected)).toBe(false);
-    expect(countUpText(1204, "1,204", 0, false)).toBe("0");
-    expect(countUpText(1204, "1,204", 0.5, false)).toBe("1,054");
-    expect(countUpText(1204, "1.204", 1, false)).toBe("1.204");
-    expect(countUpText(980, "≥ 980", 0.2, true)).toMatch(/^≥ \d/);
-    expect(countUpText(980, "≥ 980", 1, true)).toBe("≥ 980");
-    expect(countUpText(Number.NaN, "?", 0.3, false)).toBe("?");
+  it("counts up only whole numbers whose grouped form is the display, and never unavailable figures", () => {
+    expect(countUpTarget(value)).toEqual({ value: 1204, prefix: "", final: "1,204" });
+    expect(countUpTarget(lower)).toEqual({ value: 980, prefix: "≥ ", final: "980" });
+    expect(countUpTarget(lowerPrefixed)).toEqual({ value: 980, prefix: "≥ ", final: "980" });
+    expect(countUpTarget(unavailable)).toBeNull();
+    expect(countUpTarget(notCollected)).toBeNull();
+    // The display is the server's text: when the grouped number would differ, the text stays static.
+    expect(countUpTarget({ kind: "value", value: 1204, display: "1.204" })).toBeNull();
+    expect(countUpTarget({ kind: "value", value: 6.5, display: "6.5" })).toBeNull();
+    expect(countUpTarget({ kind: "value", value: Number.NaN, display: "?" })).toBeNull();
+    expect(countUpTarget({ kind: "value", value: -3, display: "-3" })).toBeNull();
+    expect(countUpTarget({ kind: "value", value: 0, display: "0" })).toEqual({ value: 0, prefix: "", final: "0" });
+    expect(numberTarget(23, false)).toEqual({ value: 23, prefix: "", final: "23" });
+    expect(numberTarget(1500, true)).toEqual({ value: 1500, prefix: "≥ ", final: "1,500" });
+    expect(numberTarget(Number.POSITIVE_INFINITY, false)).toBeNull();
+    expect(numberTarget(2.5, false)).toBeNull();
   });
 
   it("formats shares without rounding small ones to 0%", () => {
@@ -208,18 +262,20 @@ describe("chart layout", () => {
     expect(heatmapCells([], 10, 2)).toEqual({ cells: [], width: 0, height: 0 });
   });
 
-  it("starts donut arcs at the top and runs them back to back", () => {
-    const r = 10;
-    const c = 2 * Math.PI * r;
-    const arcs = donutArcs([0.5, 0.25, 0.25], r);
-    expect(arcs[0]?.length).toBeCloseTo(c / 2);
-    expect(arcs[0]?.dashOffset).toBeCloseTo(c / 4);
-    expect(arcs[1]?.dashOffset).toBeCloseTo(c / 4 - c / 2);
-    expect(arcs[2]?.dashOffset).toBeCloseTo(c / 4 - (3 * c) / 4);
-    // Shares that add up to more than 1 are scaled to fit the ring.
-    const over = donutArcs([1, 1], r);
-    expect((over[0]?.length ?? 0) + (over[1]?.length ?? 0)).toBeCloseTo(c);
-    expect(donutArcs([-1, Number.NaN], r).every((a) => a.length === 0)).toBe(true);
+  it("turns language shares into band segments with a neutral Other", () => {
+    const segs = languageSegments([{ name: "TypeScript", share: 0.48 }, { name: "Go", share: 0.27 }, { name: "Shell", share: 0.15 }, { name: "Other", share: 0.1 }]);
+    expect(segs.map((s) => [s.label, s.tone])).toEqual([["TypeScript", "cat-1"], ["Go", "cat-2"], ["Shell", "cat-3"], ["Other", "other"]]);
+    const partial = languageSegments([{ name: "Rust", share: 0.6 }, { name: "Zig", share: 0 }, { name: "C", share: Number.NaN }]);
+    expect(partial.map((s) => s.label)).toEqual(["Rust", "Not listed"]);
+    expect(partial.reduce((a, s) => a + s.value, 0)).toBeCloseTo(1);
+    expect(languageSegments([])).toEqual([]);
+  });
+});
+
+describe("create request", () => {
+  it("sends the scope only when one was chosen", () => {
+    expect(createWrappedRequest(2024, "")).toEqual({ year: 2024 });
+    expect(createWrappedRequest(2024, "default_branch")).toEqual({ year: 2024, scope: "default_branch" });
   });
 });
 

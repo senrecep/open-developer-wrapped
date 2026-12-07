@@ -1,10 +1,13 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
-import { api, ApiError, errorMessage, type Me, type MonthlyReportResponse, type WrappedListResponse, type WrappedReportResponse } from "../api-client";
-import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { api, ApiError, errorMessage, type MonthlyReportResponse, type WrappedListResponse, type WrappedReportResponse } from "../api-client";
+import { isUnauthorized } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 import { useAsync } from "../components/useAsync";
 import { ErrorText } from "../ui";
-import { compareYearMonth, currentYearMonth, formatYearMonth, parseYearMonth, shiftMonth, yearMonthLabel } from "./model";
+import { PlayIcon, PlusIcon, ShareIcon } from "../ui/icons";
+import { Banner, Button, EmptyState, ErrorState, LoadingState, RuledTable, Select, type RuledColumn } from "../ui/primitives";
+import { compareYearMonth, createWrappedRequest, currentYearMonth, formatYearMonth, parseYearMonth, shiftMonth, yearMonthLabel } from "./model";
 import { Player } from "./Player";
 import "./wrapped.css";
 
@@ -19,19 +22,24 @@ function dateText(iso: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// /wrapped: stored snapshots, year picker and Create
+// /wrapped (Operate shell): the create form and the stored snapshots
 // ---------------------------------------------------------------------------------------------------------------
 
-export function WrappedListScreen() {
-  return <SessionGate>{(me) => <WrappedList me={me} />}</SessionGate>;
-}
+/** "" keeps the stored branch settings: the request then carries no scope at all. */
+const SCOPE_OPTIONS = [
+  { value: "", label: "Your branch settings" },
+  { value: "all_branches", label: "All branches" },
+  { value: "default_branch", label: "Default branch only" },
+] as const;
 
-function WrappedList({ me }: { me: Me }) {
+type SnapshotRow = { period: ReactNode; created: string; status: string; actions: ReactNode };
+
+export function WrappedListScreen() {
   const navigate = useNavigate();
-  const yearId = useId();
   const [reload, setReload] = useState(0);
   const state = useAsync(() => api.listWrapped(), [reload]);
   const [year, setYear] = useState<number | null>(null);
+  const [scope, setScope] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
@@ -49,7 +57,7 @@ function WrappedList({ me }: { me: Me }) {
     setBusy(true);
     setError(null);
     try {
-      const { id } = await api.createWrapped({ year });
+      const { id } = await api.createWrapped(createWrappedRequest(year, scope));
       navigate(`/wrapped/${encodeURIComponent(id)}`);
     } catch (e) {
       if (isUnauthorized(e)) setUnauthorized(true);
@@ -69,76 +77,99 @@ function WrappedList({ me }: { me: Me }) {
     }
   }
 
-  const month = formatYearMonth(shiftMonth(currentYearMonth(), -1));
+  const lastMonth = shiftMonth(currentYearMonth(), -1);
+  const columns: RuledColumn<SnapshotRow>[] = [
+    { key: "period", header: "Period" },
+    { key: "created", header: "Created" },
+    { key: "status", header: "Status" },
+    { key: "actions", header: "Actions", align: "right" },
+  ];
+  const rows: SnapshotRow[] = (list?.reports ?? []).map((r) => {
+    const href = `/wrapped/${encodeURIComponent(r.id)}`;
+    return {
+      period: (
+        <span className="wr-period-cell">
+          <Link className="wr-link" to={href}>{r.periodLabel}</Link>
+        </span>
+      ),
+      created: dateText(r.createdAt),
+      status: "Saved",
+      actions: (
+        <span className="wr-row-actions">
+          <Link className="btn quiet" to={href} aria-label={`Play Wrapped ${r.periodLabel}`}>
+            <PlayIcon size={18} />
+            <span>Play</span>
+          </Link>
+          <Link className="btn quiet" to={`${href}/share`} aria-label={`Share Wrapped ${r.periodLabel}`}>
+            <ShareIcon size={18} />
+            <span>Share</span>
+          </Link>
+          <Button variant="danger" onClick={() => void remove(r.id)} aria-label={`Delete Wrapped ${r.periodLabel}`}>
+            Delete
+          </Button>
+        </span>
+      ),
+    };
+  });
+
   return (
-    <>
-      <AppHeader me={me} />
-      <section className="card stack" aria-labelledby="wr-list-title" data-wrapped-list="">
-        <h1 id="wr-list-title">Wrapped</h1>
-        <p className="muted">A year of your activity as a short story, made from the data synced into this app.</p>
-        {state.status === "loading" && <p role="status">Loading...</p>}
-        {state.status === "error" && <ErrorText message={errorMessage(state.error)} />}
-        {list && (
-          <>
+    <div className="wr-list-page" data-wrapped-list="">
+      <PageHeader title="Wrapped" meta={<p>A year of your activity as a short story, made from the data synced into this app.</p>} />
+      {state.status === "loading" && <LoadingState />}
+      {state.status === "error" && <ErrorState title="Could not load your Wrapped" retry={() => setReload((n) => n + 1)}>{errorMessage(state.error)}</ErrorState>}
+      {list && (
+        <>
+          <section className="wr-create" aria-labelledby="wr-create-title">
+            <h2 id="wr-create-title" className="wr-section-title">Create</h2>
             {list.availableYears.length === 0 ? (
-              <p>No synced activity yet. <Link to="/connections">Connect a provider</Link> and run a sync first.</p>
+              <EmptyState title="No synced activity yet" action={<Link className="btn" to="/connections">Connect a provider</Link>}>
+                <p>Connect a provider and run a sync first.</p>
+              </EmptyState>
             ) : (
-              <div className="row-start">
-                <div className="field">
-                  <label htmlFor={yearId}>Year</label>
-                  <select id={yearId} value={year ?? ""} onChange={(e) => setYear(Number(e.target.value))}>
-                    {list.availableYears.map((y) => <option key={y} value={y}>{y}</option>)}
-                  </select>
-                </div>
-                <button type="button" className="btn" disabled={busy || year === null} onClick={() => void create()}>
-                  {busy ? "Creating..." : "Create Wrapped"}
-                </button>
+              <div className="wr-create-form">
+                <Select
+                  label="Year"
+                  value={year === null ? "" : String(year)}
+                  onChange={(v) => setYear(Number(v))}
+                  options={list.availableYears.map((y) => ({ value: String(y), label: String(y) }))}
+                />
+                <Select label="Scope" value={scope} onChange={setScope} options={SCOPE_OPTIONS} />
+                <Button icon={<PlusIcon size={18} />} loading={busy} disabled={year === null} onClick={() => void create()}>
+                  Create Wrapped
+                </Button>
               </div>
             )}
             <ErrorText message={error} />
-            <h2>Saved</h2>
-            {list.reports.length === 0 ? (
-              <p className="muted">No Wrapped saved yet.</p>
+          </section>
+          <section className="wr-saved" aria-labelledby="wr-saved-title">
+            <h2 id="wr-saved-title" className="wr-section-title">Saved</h2>
+            {rows.length === 0 ? (
+              <p className="wr-fig-detail">No Wrapped saved yet.</p>
             ) : (
-              <ul className="wr-list">
-                {list.reports.map((r) => (
-                  <li key={r.id} className="wr-list-item" data-report-id={r.id}>
-                    <div>
-                      <Link className="tap" to={`/wrapped/${encodeURIComponent(r.id)}`}>{r.periodLabel}</Link>
-                      <p className="muted">Made {dateText(r.createdAt)}</p>
-                    </div>
-                    <div className="row-start">
-                      <Link className="btn small secondary tap" to={`/wrapped/${encodeURIComponent(r.id)}/share`} aria-label={`Share Wrapped ${r.periodLabel}`}>
-                        Share
-                      </Link>
-                      <button type="button" className="btn small danger" onClick={() => void remove(r.id)} aria-label={`Delete Wrapped ${r.periodLabel}`}>
-                        Delete
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <RuledTable caption="Saved Wrapped snapshots" columns={columns} rows={rows} rowKey={(_, i) => list.reports[i]?.id ?? i} rowAttrs={(_, i) => ({ "data-report-id": list.reports[i]?.id })} />
             )}
-          </>
-        )}
-        <p><Link className="tap" to={`/reports/monthly/${month}`}>Monthly report for {yearMonthLabel(shiftMonth(currentYearMonth(), -1))}</Link></p>
-      </section>
-    </>
+          </section>
+        </>
+      )}
+      <p className="wr-monthly-link">
+        <Link className="wr-link" to={`/reports/monthly/${formatYearMonth(lastMonth)}`}>Monthly report for {yearMonthLabel(lastMonth)}</Link>
+      </p>
+    </div>
   );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// /wrapped/:reportId: one stored snapshot in the player, with the stale banner
+// /wrapped/:reportId (Stage shell): one stored snapshot in the player, with the stale banner
 // ---------------------------------------------------------------------------------------------------------------
 
 // Keyed by the route parameter so moving to another snapshot starts from a clean state (no frame of the previous
 // snapshot under the new URL, and the player starts again at screen 1).
 export function WrappedReportScreen() {
   const { reportId = "" } = useParams();
-  return <SessionGate>{(me) => <WrappedReport key={reportId} me={me} reportId={reportId} />}</SessionGate>;
+  return <WrappedReport key={reportId} reportId={reportId} />;
 }
 
-function WrappedReport({ me, reportId }: { me: Me; reportId: string }) {
+function WrappedReport({ reportId }: { reportId: string }) {
   const navigate = useNavigate();
   const state = useAsync<WrappedReportResponse>(() => api.getWrapped(reportId), [reportId]);
   const [busy, setBusy] = useState(false);
@@ -159,46 +190,47 @@ function WrappedReport({ me, reportId }: { me: Me; reportId: string }) {
     }
   }
 
+  if (state.status === "loading") return <LoadingState />;
+  if (state.status === "error") {
+    const missing = state.error instanceof ApiError && state.error.status === 404;
+    return (
+      <StageProblem title={missing ? "Wrapped not found" : "Could not load this Wrapped"} text={missing ? "It may have been deleted." : errorMessage(state.error)} />
+    );
+  }
   return (
-    <>
-      <AppHeader me={me} />
-      {state.status === "loading" && <p role="status">Loading...</p>}
-      {state.status === "error" && (
-        <section className="card stack" aria-labelledby="wr-err-title">
-          <h1 id="wr-err-title">{state.error instanceof ApiError && state.error.status === 404 ? "Wrapped not found" : "Could not load this Wrapped"}</h1>
-          <p>{state.error instanceof ApiError && state.error.status === 404 ? "It may have been deleted." : errorMessage(state.error)}</p>
-          <p><Link className="tap" to="/wrapped">Back to Wrapped</Link></p>
-        </section>
-      )}
-      {state.status === "ok" && (
-        <div className="stack">
-          {state.value.stale.stale && (
-            <div className="banner warning row" role="status" data-stale-banner="">
-              <span>{STALE_TEXT[state.value.stale.reason ?? ""] ?? "This Wrapped may be out of date."}</span>
-              <button type="button" className="btn small secondary" disabled={busy} onClick={() => void refresh(state.value.meta.config)}>
-                {busy ? "Creating..." : "Create a fresh one"}
-              </button>
-            </div>
-          )}
-          <ErrorText message={error} />
-          <Player view={state.value.view} exitTo="/wrapped" exitLabel="Back to Wrapped" shareTo={`/wrapped/${encodeURIComponent(reportId)}/share`} />
+    <div className="wr-stage-page">
+      {state.value.stale.stale && (
+        <div className="wr-stale">
+          <Banner
+            data-stale-banner=""
+            tone="warning"
+            role="status"
+            title={STALE_TEXT[state.value.stale.reason ?? ""] ?? "This Wrapped may be out of date."}
+            action={
+              <Button variant="secondary" loading={busy} onClick={() => void refresh(state.value.meta.config)}>
+                Create a fresh one
+              </Button>
+            }
+          />
         </div>
       )}
-    </>
+      <ErrorText message={error} />
+      <Player view={state.value.view} exitTo="/wrapped" exitLabel="Back to Wrapped" shareTo={`/wrapped/${encodeURIComponent(reportId)}/share`} />
+    </div>
   );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// /reports/monthly/:yyyy-mm: the live monthly report in the same player, with previous and next month links
+// /reports/monthly/:yyyy-mm (Stage shell): the live monthly report in the same player, with month links
 // ---------------------------------------------------------------------------------------------------------------
 
 // Keyed by the month for the same reason as the snapshot page: a new month never shows the previous one's numbers.
 export function MonthlyReportScreen() {
   const raw = useParams()["yyyyMm"];
-  return <SessionGate>{(me) => <MonthlyReport key={raw ?? ""} me={me} raw={raw} />}</SessionGate>;
+  return <MonthlyReport key={raw ?? ""} raw={raw} />;
 }
 
-function MonthlyReport({ me, raw }: { me: Me; raw: string | undefined }) {
+function MonthlyReport({ raw }: { raw: string | undefined }) {
   const ym = parseYearMonth(raw);
   const state = useAsync<MonthlyReportResponse | null>(() => (ym ? api.getMonthly(formatYearMonth(ym)) : Promise.resolve(null)), [raw]);
 
@@ -209,44 +241,42 @@ function MonthlyReport({ me, raw }: { me: Me; raw: string | undefined }) {
   const next = ym ? shiftMonth(ym, 1) : null;
   const nav = ym && prev && next && (
     <nav className="wr-month-nav" aria-label="Months">
-      <Link className="tap" to={`/reports/monthly/${formatYearMonth(prev)}`}>Previous: {yearMonthLabel(prev)}</Link>
-      {compareYearMonth(next, now) <= 0 && <Link className="tap" to={`/reports/monthly/${formatYearMonth(next)}`}>Next: {yearMonthLabel(next)}</Link>}
+      <Link className="wr-link wr-month-link" to={`/reports/monthly/${formatYearMonth(prev)}`}>Previous: {yearMonthLabel(prev)}</Link>
+      {compareYearMonth(next, now) <= 0 && <Link className="wr-link wr-month-link" to={`/reports/monthly/${formatYearMonth(next)}`}>Next: {yearMonthLabel(next)}</Link>}
     </nav>
   );
 
   let body;
   if (!ym || (state.status === "ok" && state.value === null)) {
-    body = <MonthlyProblem title="Month not understood" text="Monthly reports use a year and month such as 2026-03." />;
+    body = <StageProblem title="Month not understood" text="Monthly reports use a year and month such as 2026-03." />;
   } else if (state.status === "loading") {
-    body = <p role="status">Loading...</p>;
+    body = <LoadingState />;
   } else if (state.status === "error") {
     const future = state.error instanceof ApiError && state.error.code === "future_period";
     body = future ? (
-      <MonthlyProblem title="That month has not happened yet" text={`${yearMonthLabel(ym)} is still ahead.`} />
+      <StageProblem title="That month has not happened yet" text={`${yearMonthLabel(ym)} is still ahead.`} />
     ) : (
-      <MonthlyProblem title="Could not load this month" text={errorMessage(state.error)} />
+      <StageProblem title="Could not load this month" text={errorMessage(state.error)} />
     );
   } else if (state.value) {
     body = <Player view={state.value.view} exitTo="/wrapped" exitLabel="Back to Wrapped" />;
   }
 
   return (
-    <>
-      <AppHeader me={me} />
-      <div className="stack">
-        {nav}
-        {body}
-      </div>
-    </>
+    <div className="wr-stage-page">
+      {nav}
+      {body}
+    </div>
   );
 }
 
-function MonthlyProblem({ title, text }: { title: string; text: string }) {
+/** A problem page in the story world: one sheet with the heading, the reason and the way back. */
+function StageProblem({ title, text }: { title: string; text: string }) {
   return (
-    <section className="card stack" aria-labelledby="wr-month-problem">
-      <h1 id="wr-month-problem">{title}</h1>
+    <section className="wr-sheet wr-problem" aria-labelledby="wr-problem-title">
+      <h1 id="wr-problem-title" className="wr-title">{title}</h1>
       <p>{text}</p>
-      <p><Link className="tap" to="/wrapped">Back to Wrapped</Link></p>
+      <p><Link className="wr-link" to="/wrapped">Back to Wrapped</Link></p>
     </section>
   );
 }
