@@ -90,13 +90,23 @@ A `token` method describes what the connect form asks for:
 
 - `tokenLabel`: the label of the secret field;
 - `expiry`: `mandatory`, `optional` or `none`, shown next to the field;
-- `extraFields`: additional values the provider needs besides the token, from `email` and `username`.
+- `extraFields`: additional values the provider needs besides the token, from `email`, `username` and
+  `resourceOwner`.
 
 `GET /api/providers` returns all three for each token method. The connect request carries the extra values as
-`username` and `email` (trimmed, 1 to 254 characters; `email` must be a valid address). A value is **required
+`username` and `email` (trimmed, 1 to 254 characters; `email` must be a valid address) and `resourceOwner` (trimmed,
+1 to 100 characters). A value is **required
 exactly when the method lists it** (a missing one is a `400` with code `missing_field`) and **rejected with a `400`
 when it does not**. The extra values are part of the credential: they are stored encrypted with the token (a
-`username` as the Basic-auth user name) and reach the adapter only through `AuthStrategy.authorize`.
+`username` as the Basic-auth user name) and reach the adapter only through `AuthStrategy.authorize`. The exception is
+`resourceOwner`: it is not stored with the credential. `validate` uses it to build the credential scope key and returns
+it in `AuthValidation.resourceOwner`, and the server stores it in `provider_connection.resource_owner`.
+
+A token connect that would replace the credential of a live connection with the same natural key answers
+`409 would_replace` with `{ connectionId, label, login }`. If the validation returns a `legacyCredentialScopeKey` and
+only a connection with that key exists, it answers `409 legacy_owner_choice`. The client resubmits with
+`confirm: "replace"` (re-key and replace the token, keeping the connection's data) or `confirm: "add"` (a new
+connection). Connections in `needs_reauth` or `disabled` are repaired without asking.
 
 Bitbucket's API token method uses `extraFields: ['username']` to carry the **Atlassian account email**, which
 Bitbucket expects as the Basic-auth user name; the web app labels the field "Atlassian account email" in its

@@ -5876,5 +5876,5 @@ Superseded and closed entries (the rows above are unchanged):
 
 | Question | Status | Fallback in force |
 |---|---|---|
-| Is `GET /users/{username}` reachable with every fine-grained token, including ones restricted to an organization that blocks them? | Not verified against GitHub | A `404` blocks the connect with `unknown_resource_owner`. Any other refusal fails the connect check, and the user can retry |
+| Does `GET /users/{username}` answer for an organization login when the token's organization blocks fine-grained tokens? | Partly verified: GitHub lists `GET /users/{username}` under "Endpoints available for fine-grained personal access tokens" **[Verified]**. The answer under an organization block was not tested | A `404` blocks the connect with `unknown_resource_owner`. Any other refusal fails the connect check, and the user can retry |
 | Asking before replacement in device and web OAuth flows | Not implemented | They re-authorize the account's connection silently, as before |
