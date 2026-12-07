@@ -3,6 +3,7 @@ import { ConnectionError, type DisconnectMode } from '../../connections/ports.js
 import type { ConnectionsService } from '../../connections/service.js';
 import type { Logger } from '../../logger.js';
 import type { ApiEnv } from '../env.js';
+import { isSameOriginNavigation } from '../security.js';
 import { handle, jsonBody } from './errors.js';
 
 const DATA_MODES: Readonly<Record<string, DisconnectMode>> = { keep: 'keep_data', delete: 'delete_data' };
@@ -46,7 +47,13 @@ export function connectionRoutes(service: ConnectionsService, logger: Logger): H
     }
   });
 
+  // Starting a flow mints state the callback accepts, so only a navigation from ODW itself may start one. The
+  // callback stays unguarded: the provider's redirect back is always cross-site.
   r.get('/oauth/:provider/start', async (c) => {
+    if (!isSameOriginNavigation((name) => c.req.header(name), service.publicOrigin)) {
+      logger.warn({ event: 'connection.oauth_start_refused' }, 'OAuth start refused: not a same-origin navigation');
+      return c.redirect(returnUrl('error', 'csrf'), 302);
+    }
     try {
       const url = await service.startWeb(
         c.req.param('provider'),

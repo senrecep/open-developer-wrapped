@@ -76,3 +76,55 @@ export function csrfGuard(publicOrigin: string): MiddlewareHandler {
     return next();
   };
 }
+
+/** True when `value` (an Origin or Referer header) has exactly the `publicOrigin` origin. `null` and unparseable never match. */
+export function matchesPublicOrigin(value: string, publicOrigin: string): boolean {
+  if (value === 'null') return false;
+  try {
+    return new URL(value).origin === publicOrigin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when browsers treat `publicOrigin` as a secure context and therefore send fetch metadata (`Sec-Fetch-Site`):
+ * an https origin, or a loopback host (localhost, 127.0.0.1, ::1) over http.
+ */
+export function sendsFetchMetadata(publicOrigin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(publicOrigin);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'https:') return true;
+  if (url.protocol !== 'http:') return false;
+  const host = url.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+}
+
+/**
+ * Whether a state-changing GET navigation (the OAuth start) came from ODW itself. `Sec-Fetch-Site` decides when the
+ * browser sends it: only `same-origin` and `none` (typed URL, bookmark) pass. Without it, any Origin or Referer present
+ * must name `publicOrigin` (an unknown public origin fails closed). A request with none of the three passes as a legacy
+ * client only when `publicOrigin` is a secure context ({@link sendsFetchMetadata}): there a current browser always
+ * sends `Sec-Fetch-Site`. On a plain-http, non-loopback origin browsers omit fetch metadata and `Referrer-Policy:
+ * no-referrer` strips the Referer, so a cross-site navigation would look header-less too: it is refused.
+ */
+export function isSameOriginNavigation(header: (name: string) => string | undefined, publicOrigin: string | undefined): boolean {
+  const site = header('sec-fetch-site');
+  if (site !== undefined) {
+    const s = site.trim().toLowerCase();
+    return s === 'same-origin' || s === 'none';
+  }
+  let named = false;
+  for (const name of ['origin', 'referer']) {
+    const value = header(name);
+    if (value === undefined) continue;
+    if (publicOrigin === undefined || !matchesPublicOrigin(value, publicOrigin)) return false;
+    named = true;
+  }
+  if (named) return true;
+  return publicOrigin !== undefined && sendsFetchMetadata(publicOrigin);
+}

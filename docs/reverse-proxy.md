@@ -9,6 +9,11 @@ Whatever proxy you use, ODW needs four things:
 1. **`ODW_PUBLIC_URL`** set to the external `https://` URL, for example `https://odw.example.com`. It is the origin
    for the CSRF check and for Better Auth, and it switches cookies to `__Host-` names with `Secure`. With an
    `https://` public URL, ODW also sends `Strict-Transport-Security: max-age=31536000`.
+   Connecting a provider with OAuth needs an `https://` public URL (or a loopback one such as
+   `http://localhost:3000`). The OAuth start is a GET navigation, and ODW only accepts it when the browser shows it
+   came from ODW itself. On a plain-`http://` non-loopback URL browsers send no `Sec-Fetch-Site` header and, with
+   `Referrer-Policy: no-referrer`, no `Referer` either, so a request without `Sec-Fetch-Site`, `Origin` or `Referer`
+   is refused and the connections page shows `?error=csrf`. Token and device-flow connections are not affected.
 2. **`ODW_ALLOWED_HOSTS`** containing the host name the browser uses (`odw.example.com`). It defaults to the host of
    `ODW_PUBLIC_URL`. Requests with any other `Host` header get `400 {"error":"invalid_host"}`.
 3. The proxy **passes the `Host` header unchanged** and sets **`X-Forwarded-For`**.
