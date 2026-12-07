@@ -96,7 +96,7 @@ const METHODS: Record<string, Record<string, MethodPresentation>> = {
       steps: [
         "Open the token page on GitHub or your GitHub Enterprise Server (link below) and choose the resource owner: your account or one organization.",
         "Under Repository access, choose All repositories (or the repositories you want included).",
-        "Grant only read permissions: Metadata, Contents and Pull requests (Contents is needed for commit history; file contents are never downloaded). Under Account permissions, grant Email addresses (read).",
+        "Grant only read permissions: Metadata, Contents and Pull requests (Contents is needed for commit history; file contents are never downloaded). If the resource owner is your account, also grant Email addresses (read) under Account permissions. An organization token has no such permission: leave its Organizations permissions empty; your emails then come from your own account's token or the Identity page.",
         "Generate the token, paste it below and connect. Add one connection per organization.",
       ],
       raiseCoverage:

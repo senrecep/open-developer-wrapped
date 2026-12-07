@@ -59,8 +59,11 @@ flow. Without either, the GitHub App method is shown as unavailable and only tok
    connection) per owner.
 3. **Expiration**: set one. Reconnect with a new token when it expires.
 4. **Repository access**: **All repositories**, or the ones you want counted.
-5. **Permissions**, all **Read-only**: Repository → Metadata (added automatically), Contents, Pull requests; Account →
-   Email addresses.
+5. **Permissions**, all **Read-only**: Repository → Metadata (added automatically), Contents, Pull requests. For a
+   token owned by your account, also Account → Email addresses. A token owned by an organization has no Account
+   permissions (GitHub shows Organizations permissions instead); grant none there. Commits linked to your GitHub
+   account are still attributed; your verified emails come from your own account's token, or add them on the
+   Identity page.
 6. Generate the token and paste it into **Connections → Add connection → GitHub → Fine-grained token**.
 
 ### Organization approval
