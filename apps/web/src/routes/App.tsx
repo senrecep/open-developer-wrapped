@@ -1,17 +1,23 @@
+import { lazy } from "react";
 import { Navigate, Route, Routes } from "react-router";
 import { AuthLayout, OperateLayout, PublicLayout, StageLayout } from "../components/shell";
-import { AboutDataScreen } from "../screens/AboutDataScreen";
-import { ConnectionsScreen } from "../screens/ConnectionsScreen";
-import { DataSettingsScreen } from "../screens/DataSettingsScreen";
-import { DashboardScreen } from "../screens/DashboardScreen";
-import { IdentityScreen } from "../screens/IdentityScreen";
 import { LoginScreen } from "../screens/LoginScreen";
-import { ReposScreen } from "../screens/ReposScreen";
-import { SecuritySettingsScreen } from "../screens/SecuritySettingsScreen";
 import { SetupScreen } from "../screens/SetupScreen";
-import { SyncScreen } from "../screens/SyncScreen";
-import { ShareScreen } from "../share/ShareScreen";
-import { MonthlyReportScreen, WrappedListScreen, WrappedReportScreen } from "../wrapped/WrappedRoutes";
+
+// Operate and Stage screens load on demand; sign-in, setup and the public page never fetch them. Each screen is a
+// named export, so the module is mapped to a default export for React.lazy.
+const AboutDataScreen = lazy(() => import("../screens/AboutDataScreen").then((m) => ({ default: m.AboutDataScreen })));
+const ConnectionsScreen = lazy(() => import("../screens/ConnectionsScreen").then((m) => ({ default: m.ConnectionsScreen })));
+const DataSettingsScreen = lazy(() => import("../screens/DataSettingsScreen").then((m) => ({ default: m.DataSettingsScreen })));
+const DashboardScreen = lazy(() => import("../screens/DashboardScreen").then((m) => ({ default: m.DashboardScreen })));
+const IdentityScreen = lazy(() => import("../screens/IdentityScreen").then((m) => ({ default: m.IdentityScreen })));
+const ReposScreen = lazy(() => import("../screens/ReposScreen").then((m) => ({ default: m.ReposScreen })));
+const SecuritySettingsScreen = lazy(() => import("../screens/SecuritySettingsScreen").then((m) => ({ default: m.SecuritySettingsScreen })));
+const SyncScreen = lazy(() => import("../screens/SyncScreen").then((m) => ({ default: m.SyncScreen })));
+const ShareScreen = lazy(() => import("../share/ShareScreen").then((m) => ({ default: m.ShareScreen })));
+const MonthlyReportScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.MonthlyReportScreen })));
+const WrappedListScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.WrappedListScreen })));
+const WrappedReportScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.WrappedReportScreen })));
 
 /**
  * Four layouts: Operate (rail + main column), Stage (full-bleed Wrapped story and monthly report), Auth (setup and

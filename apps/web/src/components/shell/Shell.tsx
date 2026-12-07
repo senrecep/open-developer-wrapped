@@ -1,12 +1,20 @@
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { authClient, type Me } from "../../api-client";
-import { PublicPage } from "../../public/PublicPage";
 import { CloseIcon, MenuIcon } from "../../ui/icons";
+import { LoadingState } from "../../ui/primitives";
 import { SessionGate } from "../AppShell";
 import { ThemeMenu } from "./ThemeMenu";
 import "./shell.css";
+
+// The public page is only ever needed on /p/:slug, so it stays out of the sign-in and app chunks.
+const PublicPage = lazy(() => import("../../public/PublicPage").then((m) => ({ default: m.PublicPage })));
+
+/** Keeps the layout chrome on screen while a route chunk loads: a quiet status line, no spinner. */
+function RouteSuspense({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<LoadingState />}>{children}</Suspense>;
+}
 
 interface NavItem {
   to: string;
@@ -189,7 +197,9 @@ export function OperateLayout() {
           </header>
           <main id="main" tabIndex={-1} className="operate-main">
             <div className="shell">
+              <RouteSuspense>
               <Outlet />
+            </RouteSuspense>
             </div>
           </main>
         </div>
@@ -210,7 +220,9 @@ export function StageLayout() {
             <ThemeMenu side="bottom" />
           </header>
           <main id="main" tabIndex={-1} className="stage-main">
-            <Outlet />
+            <RouteSuspense>
+              <Outlet />
+            </RouteSuspense>
           </main>
         </div>
       )}
@@ -230,7 +242,9 @@ export function AuthLayout() {
         </span>
       </header>
       <main id="main" tabIndex={-1} className="auth-sheet">
-        <Outlet />
+        <RouteSuspense>
+              <Outlet />
+            </RouteSuspense>
       </main>
     </div>
   );
@@ -240,7 +254,9 @@ export function AuthLayout() {
 export function PublicLayout() {
   return (
     <main id="main" tabIndex={-1} className="public-main">
-      <PublicPage />
+      <RouteSuspense>
+        <PublicPage />
+      </RouteSuspense>
     </main>
   );
 }
