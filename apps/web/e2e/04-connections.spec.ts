@@ -43,8 +43,12 @@ test("dashboard links to connections and sync", async ({ page, mock }) => {
   await page.getByRole("link", { name: "Connect a code host" }).click();
   await expect(page).toHaveURL(/\/connections$/);
   await expect(page.getByRole("heading", { name: "Add connection" })).toBeVisible();
+  // The Sync heading renders before the overview fetch leaves its effect, so wait for the request itself rather than
+  // reading the mock's call log right after the heading appears. Registered before the click so it cannot be missed.
+  const syncLoaded = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/sync");
   await nav.getByRole("link", { name: "Sync" }).click();
   await expect(page.getByRole("heading", { name: "Sync", level: 1 })).toBeVisible();
+  await syncLoaded;
   expect(mock.callsTo("GET", "/api/sync").length).toBeGreaterThan(0);
 });
 
