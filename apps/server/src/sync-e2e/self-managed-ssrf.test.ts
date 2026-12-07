@@ -14,6 +14,7 @@ import { PROVIDER_ADDRESS, TEST_DEPS_SDK } from '../test-support/p2-harness.js';
 import {
   GHES_ROOT,
   GL_ROOT,
+  LOGIN,
   METHOD_IDS,
   PROVIDER_IDS,
   ghesDiscoveryHandlers,
@@ -33,6 +34,8 @@ interface SelfManagedCase {
   root: string;
   authMethodId: string;
   token: () => string;
+  /** Extra fields of the method (the fine-grained token's resource owner). */
+  extra?: Record<string, string>;
   /** Fresh MSW setup for one harness. */
   provider: () => { exchanges?: FixtureExchange[]; graphqlDocuments?: Record<string, string>; handlers: RequestHandler[] };
 }
@@ -43,6 +46,7 @@ const CASES: SelfManagedCase[] = [
     root: GHES_ROOT,
     authMethodId: GITHUB_AUTH_METHOD.fineGrained,
     token: syntheticToken,
+    extra: { resourceOwner: LOGIN },
     provider: () => ({ exchanges: loadGhesExchanges(), handlers: ghesDiscoveryHandlers().handlers }),
   },
   {
@@ -100,7 +104,7 @@ describe('self-managed provider hosts on a private network', () => {
     it('refuses the connect with 502 provider_unavailable and sends no provider request', async () => {
       const { h: hh, validated } = await harness(false);
       const cookie = await hh.signIn();
-      const res = await hh.post('/api/connections/token', { provider: c.providerId, authMethodId: c.authMethodId, token: c.token() }, cookie);
+      const res = await hh.post('/api/connections/token', { provider: c.providerId, authMethodId: c.authMethodId, token: c.token(), ...c.extra }, cookie);
       expect(res.status).toBe(502);
       const body = (await res.json()) as { error?: unknown };
       expect(body.error).toBe('provider_unavailable');
@@ -118,7 +122,7 @@ describe('self-managed provider hosts on a private network', () => {
     it('connects when private provider hosts are allowed', async () => {
       const { h: hh, validated } = await harness(true);
       const cookie = await hh.signIn();
-      const res = await hh.post('/api/connections/token', { provider: c.providerId, authMethodId: c.authMethodId, token: c.token() }, cookie);
+      const res = await hh.post('/api/connections/token', { provider: c.providerId, authMethodId: c.authMethodId, token: c.token(), ...c.extra }, cookie);
       expect(res.status).toBe(201);
       const requests = await hh.requests();
       expect(requests.length).toBeGreaterThan(0);

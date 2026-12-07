@@ -33,7 +33,7 @@ describe('initial sync through the server with fixture-backed provider HTTP', ()
   beforeAll(async () => {
     h = await createE2eHarness({ providerId: PROVIDER_ID, exchanges: loadExchanges(), graphqlDocuments: GRAPHQL_DOCUMENTS });
     cookie = await h.signIn();
-    const res = await h.post('/api/connections/token', { provider: PROVIDER_ID, authMethodId: AUTH_METHOD.fineGrained, token }, cookie);
+    const res = await h.post('/api/connections/token', { provider: PROVIDER_ID, authMethodId: AUTH_METHOD.fineGrained, token, resourceOwner: LOGIN }, cookie);
     const body = (await res.json()) as { connection?: ConnectionView; error?: unknown };
     if (res.status !== 201 || body.connection === undefined) throw new Error(`connect failed: ${res.status} ${JSON.stringify(body)}`);
     connection = body.connection;

@@ -23,9 +23,10 @@ export interface ConnectionStore {
   /**
    * Re-authorizes the connection with `c`'s natural key, whatever its status (a live one is renewing its credential):
    * deletes its credentials, stores the new login and scopes and sets it active, keeping its synced data. Undefined
-   * when no connection has the key; otherwise the updated connection and the status it had.
+   * when no connection has the key; otherwise the updated connection and the status it had. `fromCredentialScopeKey`
+   * re-keys the connection stored under that earlier key to `c`'s key (throws {@link DuplicateConnection} when taken).
    */
-  reconnect(c: NewConnection): { connection: ConnectionRecord; previousStatus: ConnectionStatus } | undefined;
+  reconnect(c: NewConnection, fromCredentialScopeKey?: string): { connection: ConnectionRecord; previousStatus: ConnectionStatus } | undefined;
   get(id: ConnectionId): ConnectionRecord | undefined;
   list(): ConnectionRecord[];
   setStatus(id: ConnectionId, status: ConnectionStatus): void;
@@ -92,6 +93,8 @@ export class ConnectionError extends Error {
   constructor(
     readonly status: 400 | 404 | 409 | 422 | 502,
     readonly code: string,
+    /** Extra non-secret fields of the error body (the connection a 409 is about). */
+    readonly details?: Readonly<Record<string, string | null>>,
   ) {
     super(code);
   }

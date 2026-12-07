@@ -111,6 +111,7 @@ export interface TokenConnectBody {
   token: string;
   username?: string;
   email?: string;
+  resourceOwner?: string;
   acknowledgeWriteScope?: boolean;
 }
 

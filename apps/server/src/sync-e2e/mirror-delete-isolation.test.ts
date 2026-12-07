@@ -3,7 +3,7 @@
 // instant or date kind that only the deleted connection supplied stays behind (docs/privacy.md, "Delete data").
 import { AUTH_METHOD, githubProvider } from '@odw/provider-github';
 import { describe, expect, it } from 'vitest';
-import { BB_USERNAME, METHOD_IDS, MIRROR_ONLY_SHA, MIRROR_SHARED_SHAS, PROVIDER_IDS, bbMirrorWorld, bitbucketWorld, loadExchanges, syntheticToken } from './fixtures/index.js';
+import { BB_USERNAME, LOGIN, METHOD_IDS, MIRROR_ONLY_SHA, MIRROR_SHARED_SHAS, PROVIDER_IDS, bbMirrorWorld, bitbucketWorld, loadExchanges, syntheticToken } from './fixtures/index.js';
 import { createE2eHarness, type E2eHarness, type E2eProviderSetup, type TokenConnectBody } from './harness.js';
 
 /** `first` is the GitHub copy, `second` the Bitbucket copy of the mirrored repository. */
@@ -27,7 +27,7 @@ async function run(sides: readonly Side[], deleteSide?: Side): Promise<unknown[]
     const cookie = await h.signIn();
     const bodies: TokenConnectBody[] = sides.map((s) =>
       s === 'first'
-        ? { provider: PROVIDER_IDS.github, authMethodId: AUTH_METHOD.fineGrained, token: syntheticToken() }
+        ? { provider: PROVIDER_IDS.github, authMethodId: AUTH_METHOD.fineGrained, token: syntheticToken(), resourceOwner: LOGIN }
         : { provider: PROVIDER_IDS.bitbucket, authMethodId: METHOD_IDS.bitbucketApiToken, token: world.token, username: BB_USERNAME },
     );
     const connections = await h.connectAll(cookie, bodies);

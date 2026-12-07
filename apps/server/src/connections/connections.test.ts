@@ -62,10 +62,10 @@ async function json<T = Record<string, unknown>>(res: Response): Promise<T> {
 }
 
 /** Connects a fine-grained token for `account` and returns the connection. */
-async function connectFineGrained(c: Ctx, account = OCTOCAT): Promise<{ conn: ConnectionJson; token: string }> {
+async function connectFineGrained(c: Ctx, account = OCTOCAT, extra: Record<string, unknown> = {}): Promise<{ conn: ConnectionJson; token: string }> {
   const token = fakeToken.fineGrained();
   c.hub.grant(token, account);
-  const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token }, c.cookie);
+  const res = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token, ...extra }, c.cookie);
   expect(res.status).toBe(201);
   return { conn: (await json<{ connection: ConnectionJson }>(res)).connection, token };
 }
@@ -231,8 +231,16 @@ describe('POST /api/connections/token', () => {
     const { conn } = await connectFineGrained(c);
     const before = c.h.engine.calls.requestSync.length;
     // A new token for the same account, before the old one expires (docs/bitbucket-setup.md "create a new token and
-    // reconnect"): not a 409, the same connection with the new credential and its history kept.
-    const { conn: again, token: newToken } = await connectFineGrained(c);
+    // reconnect"): first a 409 naming the live connection, which keeps its credential; confirmed, the same connection
+    // with the new credential and its history kept.
+    const first = fakeToken.fineGrained();
+    c.hub.grant(first, OCTOCAT);
+    const asked = await c.h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: first }, c.cookie);
+    expect(asked.status).toBe(409);
+    expect(await json(asked)).toEqual({ error: 'would_replace', connectionId: conn.id, label: null, login: 'octocat' });
+    expect(credentialRows(c.h)).toHaveLength(1);
+    expect(c.h.engine.calls.requestSync.length).toBe(before);
+    const { conn: again, token: newToken } = await connectFineGrained(c, OCTOCAT, { confirm: 'replace' });
     expect(again.id).toBe(conn.id);
     expect(again.status).toBe('active');
     expect(c.h.connections.list()).toHaveLength(1);
@@ -969,7 +977,7 @@ describe('PATCH /api/connections/:id', () => {
     const listed = await json<{ connections: ConnectionJson[] }>(await c.h.get('/api/connections', c.cookie));
     expect(listed.connections[0]?.label).toBe('Work account');
     // Connecting the same account again renews the credential in place and keeps the name.
-    await connectFineGrained(c);
+    await connectFineGrained(c, OCTOCAT, { confirm: 'replace' });
     expect(c.h.connections.get(asConnectionId(conn.id))?.label).toBe('Work account');
     const cleared = await rename(c, conn.id, { label: null });
     expect((await json<{ connection: ConnectionJson }>(cleared)).connection.label).toBeNull();

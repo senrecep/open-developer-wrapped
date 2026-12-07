@@ -38,7 +38,7 @@ describe('GitHub Enterprise Server initial sync through the server', () => {
       handlers: discovery.handlers,
     });
     cookie = await h.signIn();
-    connection = await h.connect(cookie, { provider: PROVIDER_ID, authMethodId: AUTH_METHOD.fineGrained, token });
+    connection = await h.connect(cookie, { provider: PROVIDER_ID, authMethodId: AUTH_METHOD.fineGrained, token, resourceOwner: LOGIN });
     await h.engine.settled();
     requests = await h.requests();
   });

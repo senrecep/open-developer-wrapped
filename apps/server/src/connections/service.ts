@@ -29,6 +29,7 @@ import {
   type ConnectionRecord,
   type ConnectionStore,
   type DisconnectMode,
+  type NewConnection as NewConnectionFields,
   type OptInStore,
   type SyncEnginePort,
 } from './ports.js';
@@ -59,7 +60,7 @@ export interface AuthMethodView {
   expiry?: 'mandatory' | 'optional' | 'none';
 }
 
-export type TokenExtraField = 'email' | 'username';
+export type TokenExtraField = 'email' | 'username' | 'resourceOwner';
 
 export interface ProviderView {
   id: string;
@@ -102,6 +103,8 @@ export interface ConnectionView {
   activeRun: RunView | null;
   /** The capabilities sync resolved for this connection on its last discover; null before the first one. */
   capabilities: ResolvedCapabilities | null;
+  /** The account or organization the credential was issued for, when the user named one on connect; else null. */
+  resourceOwner: string | null;
 }
 
 /** One opt-in capability of a connection with its cost preview (S4). */
@@ -205,8 +208,16 @@ const tokenBodySchema = z.object({
   acknowledgeWriteScope: z.boolean().optional(),
   username: z.string().trim().min(1).max(254).optional(),
   email: z.string().trim().max(254).pipe(z.email()).optional(),
+  // Syntax is the provider's to check (it knows its account name rules); this only bounds the value.
+  resourceOwner: z.string().trim().min(1).max(100).optional(),
+  /**
+   * The user's answer to a 409 from an earlier attempt: `replace` renews the credential of the live connection with
+   * the same key (`would_replace`) or of the connection under the earlier key (`legacy_owner_choice`); `add` keeps
+   * that earlier connection and creates a new one.
+   */
+  confirm: z.enum(['replace', 'add']).optional(),
 });
-const EXTRA_FIELDS: readonly TokenExtraField[] = ['username', 'email'];
+const EXTRA_FIELDS: readonly TokenExtraField[] = ['username', 'email', 'resourceOwner'];
 const deviceStartSchema = z.object({ provider: idSchema, authMethodId: idSchema, instanceBaseUrl: instanceSchema.optional() });
 /** Longest connection name. */
 export const MAX_CONNECTION_LABEL_LENGTH = 64;
@@ -234,7 +245,17 @@ export function estimatedHours(pendingItems: number, requestsPerItem: number, re
   return Math.ceil(((pendingItems * requestsPerItem) / requestsPerHour) * 10) / 10;
 }
 
-const KNOWN_CHECK_CODES = new Set(['auth_expired', 'missing_scope', 'forbidden_scope_present', 'pending_approval', 'instance_version_too_old']);
+const KNOWN_CHECK_CODES = new Set([
+  'auth_expired',
+  'missing_scope',
+  'forbidden_scope_present',
+  'pending_approval',
+  'instance_version_too_old',
+  'unknown_resource_owner',
+]);
+
+/** Statuses a same-key connect re-authorizes without asking: the connection has no usable credential. */
+const REPAIR_STATUSES: ReadonlySet<ConnectionRecord['status']> = new Set(['needs_reauth', 'disabled']);
 
 const invalidBody = () => new ConnectionError(400, 'invalid_body');
 const unknownInstance = () => new ConnectionError(400, 'unknown_instance');
@@ -367,6 +388,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       lastRun: finished[0] ?? null,
       activeRun: runs.find((r) => r.finishedAt === null) ?? null,
       capabilities: o.connections.capabilities(row.id),
+      resourceOwner: row.resourceOwner ?? null,
     };
   }
 
@@ -393,6 +415,31 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
   }
 
   /**
+   * The 409s of a pasted-token connect, or the earlier key to re-key when the user chose to replace that connection's
+   * token. A connection with the same key that still holds its credential (active, or held back by a failed or
+   * rate-limited sync) is renewed only with `confirm: replace`; one that needs re-authorization or was disconnected
+   * with its data kept is the repair path: no prompt. With no connection under
+   * the key but one under the provider's earlier key format (`legacyKey`), the user picks: `replace` re-keys that
+   * connection, `add` creates a new one beside it.
+   */
+  function replaceCheck(fields: NewConnectionFields, legacyKey: string | undefined, confirm: 'replace' | 'add' | undefined): string | undefined {
+    const sameAccount = o.connections
+      .list()
+      .filter((c) => c.provider === fields.provider && c.instanceBaseUrl === fields.instanceBaseUrl && c.externalAccountId === fields.externalAccountId);
+    const about = (c: ConnectionRecord) => ({ connectionId: c.id, label: c.label ?? null, login: c.login });
+    const same = sameAccount.find((c) => c.credentialScopeKey === fields.credentialScopeKey);
+    if (same !== undefined) {
+      if (!REPAIR_STATUSES.has(same.status) && confirm !== 'replace') throw new ConnectionError(409, 'would_replace', about(same));
+      return undefined;
+    }
+    if (legacyKey === undefined || legacyKey === fields.credentialScopeKey) return undefined;
+    const legacy = sameAccount.find((c) => c.credentialScopeKey === legacyKey);
+    if (legacy === undefined || confirm === 'add') return undefined;
+    if (confirm === 'replace') return legacyKey;
+    throw new ConnectionError(409, 'legacy_owner_choice', about(legacy));
+  }
+
+  /**
    * Validates `creds`, stores the connection and its encrypted credentials, and queues the initial sync. `epoch` is the
    * wipe epoch the request started under: if a wipe ran while the provider was answering, nothing is stored.
    */
@@ -402,6 +449,11 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     creds: Credentials,
     signal: AbortSignal,
     epoch: number,
+    /**
+     * Pasted tokens only (`ask`): a key held by a live connection, or a connection under the earlier key, answers 409
+     * until the user resubmits with `confirm`. OAuth flows cannot resubmit (single-use code) and re-authorize silently.
+     */
+    prompt: { ask: boolean; confirm?: 'replace' | 'add' | undefined } = { ask: false },
   ): Promise<ConnectionView> {
     let adapter: ProviderAdapter;
     let validation: Awaited<ReturnType<AuthStrategy['validate']>>;
@@ -423,6 +475,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       externalAccountId: validation.account.externalAccountId,
       login: validation.account.username,
       credentialScopeKey: validation.credentialScopeKey,
+      resourceOwner: validation.resourceOwner ?? null,
       scopes: [...(validation.scopes ?? checkScopes ?? [])],
       writeCapable: descriptor.access === 'read_write',
     };
@@ -430,10 +483,21 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     let reconnected: ConnectionRecord['status'] | undefined;
     // Synchronous from this check through create, store and requestSync: a wipe cannot land in between.
     if (epoch !== wipeEpoch) throw new ConnectionError(409, 'instance_reset');
+    // Checked before anything is written: a 409 leaves the existing connection and its credential untouched.
+    const upgradeFrom = prompt.ask ? replaceCheck(fields, validation.legacyCredentialScopeKey, prompt.confirm) : undefined;
     try {
-      created = o.connections.create(fields);
+      if (upgradeFrom !== undefined) {
+        const upgraded = o.connections.reconnect(fields, upgradeFrom);
+        if (upgraded === undefined) throw new ConnectionError(409, 'already_connected');
+        created = upgraded.connection;
+        reconnected = upgraded.previousStatus;
+        void o.credentials.invalidate(created.id);
+      } else {
+        created = o.connections.create(fields);
+      }
     } catch (err) {
       if (!(err instanceof DuplicateConnection)) throw err;
+      if (upgradeFrom !== undefined) throw new ConnectionError(409, 'already_connected');
       // The same account is connected already with the same kind of credential. The connection is re-authorized in
       // place, so its synced history stays (§12.3, K8): one that lost its credentials (needs_reauth), one disconnected
       // with its data kept, and a live one whose credential is renewed before it expires (bitbucket-setup.md).
@@ -559,7 +623,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       const epoch = wipeEpoch;
       const parsed = tokenBodySchema.safeParse(body);
       if (!parsed.success) throw invalidBody();
-      const { provider, authMethodId, token, acknowledgeWriteScope, instanceBaseUrl } = parsed.data;
+      const { provider, authMethodId, token, acknowledgeWriteScope, instanceBaseUrl, confirm } = parsed.data;
       if (factoryFor(provider) === undefined) throw invalidBody();
       // The instance's own factory: an extra instance has its own manifest (methods, routes) and no OAuth app.
       const factory = instanceFor(provider, instanceBaseUrl)?.factory ?? factoryFor(provider);
@@ -580,7 +644,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       if (descriptor.access === 'read_write' && acknowledgeWriteScope !== true) throw new ConnectionError(422, 'write_scope_not_acknowledged');
       const target = newTarget(provider, authMethodId, factory);
       const creds: Credentials = { kind: 'token', authMethodId, token: createSecret(token), ...extras };
-      return finishConnect(target, descriptor, creds, signal, epoch);
+      return finishConnect(target, descriptor, creds, signal, epoch, { ask: true, confirm });
     },
 
     async startDevice(body, userId, signal) {

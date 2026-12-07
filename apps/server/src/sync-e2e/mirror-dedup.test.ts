@@ -6,6 +6,7 @@ import { AUTH_METHOD, githubProvider } from '@odw/provider-github';
 import { describe, expect, it } from 'vitest';
 import {
   BB_USERNAME,
+  LOGIN,
   METHOD_IDS,
   MIRROR_ONLY_SHA,
   MIRROR_SHARED_SHAS,
@@ -42,7 +43,7 @@ async function run(sides: readonly Side[]): Promise<RunResult> {
     const cookie = await h.signIn();
     const bodies: TokenConnectBody[] = sides.map((s) =>
       s === 'first'
-        ? { provider: PROVIDER_IDS.github, authMethodId: AUTH_METHOD.fineGrained, token: syntheticToken() }
+        ? { provider: PROVIDER_IDS.github, authMethodId: AUTH_METHOD.fineGrained, token: syntheticToken(), resourceOwner: LOGIN }
         : { provider: PROVIDER_IDS.bitbucket, authMethodId: METHOD_IDS.bitbucketApiToken, token: world.token, username: BB_USERNAME },
     );
     const connections = await h.connectAll(cookie, bodies);

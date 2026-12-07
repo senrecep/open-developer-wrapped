@@ -33,7 +33,14 @@ export function dbConnectionStore(db: OdwDatabase): ConnectionStore {
         throw err;
       }
     },
-    reconnect: (c) => connectionsRepo.reconnect(db, c),
+    reconnect(c, fromCredentialScopeKey) {
+      try {
+        return connectionsRepo.reconnect(db, c, fromCredentialScopeKey);
+      } catch (err) {
+        if (err instanceof DuplicateConnectionError) throw new DuplicateConnection();
+        throw err;
+      }
+    },
     get: (id) => connectionsRepo.get(db, id),
     list: () => connectionsRepo.list(db),
     setStatus: (id, s) => connectionsRepo.setStatus(db, id, s),

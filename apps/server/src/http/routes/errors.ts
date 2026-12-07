@@ -4,7 +4,7 @@ import { BadBody, badBodyResponse, readJson } from '../body.js';
 
 /** `{error: code}` for the API's expected failures; anything else propagates to the app's 500 handler. */
 export function errorResponse(c: Context, err: unknown): Response {
-  if (err instanceof ConnectionError) return c.json({ error: err.code }, err.status);
+  if (err instanceof ConnectionError) return c.json({ ...err.details, error: err.code }, err.status);
   if (err instanceof BadBody) return badBodyResponse(c, err);
   throw err;
 }

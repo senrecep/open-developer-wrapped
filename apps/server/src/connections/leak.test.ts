@@ -83,8 +83,9 @@ describe('connection flows', () => {
     h.engine.failRequestSync = new Error(`queue rejected ${fg}`);
     expect((await h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: fg }, cookie)).status).toBe(201);
     h.engine.failRequestSync = undefined;
-    // Connecting the same account again renews its credential in place.
-    expect((await h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: fg }, cookie)).status).toBe(201);
+    // Connecting the same account again asks first (409, no token in the body), then renews its credential in place.
+    expect((await h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: fg }, cookie)).status).toBe(409);
+    expect((await h.post('/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token: fg, confirm: 'replace' }, cookie)).status).toBe(201);
     const classic = fakeToken.classic();
     pasted.push(classic);
     hub.grant(classic, { id: 2, login: 'hubot', scopes: 'repo, read:user, user:email' });
