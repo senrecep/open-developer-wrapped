@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 
 /**
- * A chart's scroll container (charts keep their natural width and scroll sideways on narrow screens) plus the
- * visually hidden data table that screen readers use instead of the drawing.
+ * A chart plus the visually hidden data table screen readers use instead of the drawing. With `scroll`, the drawing
+ * sits in a labelled, focusable region that scrolls sideways (narrow screens only); otherwise it fits its container.
  */
-export function ChartFrame({ label, children, table, scroll = true }: { label: string; children: ReactNode; table: ReactNode; scroll?: boolean }) {
+export function ChartFrame({ label, children, table, scroll = false }: { label: string; children: ReactNode; table: ReactNode; scroll?: boolean }) {
   return (
     <>
       {scroll ? (

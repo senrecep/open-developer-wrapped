@@ -2,7 +2,8 @@ import { useId, useMemo, useState } from "react";
 import { Navigate, useSearchParams } from "react-router";
 import { api, errorMessage, type ConnectionView, type Me, type RunView, type SyncOverview } from "../api-client";
 import { issueHint, issueLabel, jobTypeLabel, providerLabel, rateLimitBucketLabel } from "../capability-presentation";
-import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { isUnauthorized, SessionGate } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 import { connectionLabels } from "../connections/connection-labels";
 import { isRunActive, jobStateLabel, runProgress, runStatusLabel, triggerLabel } from "../components/labels";
 import { NoticeList, useNotices } from "../components/Notices";
@@ -75,8 +76,7 @@ function Sync({ me }: { me: Me }) {
 
   return (
     <div className="stack">
-      <AppHeader me={me} />
-      <h1>Sync</h1>
+      <PageHeader title="Sync" />
       <NoticeList notices={notices} onDismiss={dismiss} />
 
       <div className="row-start">
@@ -104,13 +104,13 @@ function Sync({ me }: { me: Me }) {
 
       {data && (
         <>
-          <section className="card stack" aria-labelledby="runs-h">
+          <section className="instrument panel-section stack" aria-labelledby="runs-h">
             <h2 id="runs-h">Runs</h2>
             {runs.length === 0 ? (
               <p className="muted">No sync runs yet.</p>
             ) : (
               <div className="table-wrap">
-                <table aria-label="Sync runs">
+                <table className="ruled" aria-label="Sync runs">
                   <thead>
                     <tr>
                       <th scope="col">Started</th><th scope="col">Connection</th><th scope="col">Trigger</th><th scope="col">Status</th>
@@ -151,13 +151,13 @@ function Sync({ me }: { me: Me }) {
           </section>
 
           {selected && (
-            <section className="card stack" aria-labelledby="jobs-h">
+            <section className="instrument panel-section stack" aria-labelledby="jobs-h">
               <h2 id="jobs-h">Jobs of the run started {formatDateTime(selected.startedAt)}</h2>
               {jobs.length === 0 ? (
                 <p className="muted">No jobs recorded for this run.</p>
               ) : (
                 <div className="table-wrap">
-                  <table aria-label="Jobs">
+                  <table className="ruled" aria-label="Jobs">
                     <thead>
                       <tr><th scope="col">Job</th><th scope="col">Repository</th><th scope="col">State</th><th scope="col">Attempt</th><th scope="col">Next attempt</th><th scope="col">Last error</th></tr>
                     </thead>
@@ -179,13 +179,13 @@ function Sync({ me }: { me: Me }) {
             </section>
           )}
 
-          <section className="card stack" aria-labelledby="issues-h">
+          <section className="instrument panel-section stack" aria-labelledby="issues-h">
             <h2 id="issues-h">Issues</h2>
             {data.issues.length === 0 ? (
               <p className="muted">No open issues.</p>
             ) : (
               <div className="table-wrap">
-                <table aria-label="Sync issues">
+                <table className="ruled" aria-label="Sync issues">
                   <thead>
                     <tr><th scope="col">Issue</th><th scope="col">Connection</th><th scope="col">Repository</th><th scope="col">Stream</th><th scope="col">Last seen</th><th scope="col">Detail</th></tr>
                   </thead>
@@ -209,13 +209,13 @@ function Sync({ me }: { me: Me }) {
             )}
           </section>
 
-          <section className="card stack" aria-labelledby="limits-h">
+          <section className="instrument panel-section stack" aria-labelledby="limits-h">
             <h2 id="limits-h">Rate limits</h2>
             {data.rateLimits.length === 0 ? (
               <p className="muted">No rate-limit data yet.</p>
             ) : (
               <div className="table-wrap">
-                <table aria-label="Rate limits">
+                <table className="ruled" aria-label="Rate limits">
                   <thead>
                     <tr><th scope="col">Connection</th><th scope="col">Bucket</th><th scope="col">Remaining</th><th scope="col">Resets</th></tr>
                   </thead>

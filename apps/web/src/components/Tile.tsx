@@ -1,18 +1,20 @@
-import { createContext, useContext, useId } from "react";
+import { createContext, useContext, useId, type ReactNode } from "react";
 import { Link } from "react-router";
 import { coverageReasonLabel, notCollectedReasonLabel, providerListLabel, unavailableReasonLabel } from "../capability-presentation";
-import { formatCount, internalHref, readable, tileDescription, type TileView } from "../dashboard/format";
+import { formatCount, internalHref, isLowerBoundDetail, readable, tileDescription, type TileView } from "../dashboard/format";
+import { PartialMark } from "../ui/primitives";
 
 /** True while the first sync of the selected connections is running; "not synced yet" tiles then say so. */
 export const FirstSyncContext = createContext(false);
 
 /**
- * One KPI tile. Every state is told apart by text and shape, never by colour alone: a plain number, a muted "0" with
- * "None in this period", "≥ N" with a PARTIAL corner badge, a hatched card with a glyph and no number, a dashed card
- * with a call to action, and a confirm-your-emails card. A tile shown beside the KPIs (co-authored commits) also
- * carries a short note under its label, such as "not included in totals".
+ * One reading. Every state is told apart by text and shape, never by colour alone: a plain number, a muted "0" with
+ * "None in this period", an ochre mark with "≥ N" and a footnote, a hatched cell with a glyph and no number, a dashed
+ * cell with a call to action, and a confirm-your-emails cell. A reading shown beside the KPIs (co-authored commits)
+ * also carries a short note under its label, such as "not included in totals". `footnoteRefs` are the superscript
+ * links to the panel's footnotes for this reading.
  */
-export function Tile({ tile, displayNames }: { tile: TileView; displayNames?: ReadonlyMap<string, string> }) {
+export function Tile({ tile, displayNames, footnoteRefs }: { tile: TileView; displayNames?: ReadonlyMap<string, string>; footnoteRefs?: ReactNode }) {
   const labelId = useId();
   const s = tile.state;
   const about = internalHref(tile.aboutHref);
@@ -39,23 +41,48 @@ export function Tile({ tile, displayNames }: { tile: TileView; displayNames?: Re
     );
   }
 
+  // A streak that may run on past the collected days is a lower bound: marked like a partial reading, explained in its footnote.
+  const lowerBound = isLowerBoundDetail(tile);
+  // "How it is counted" sits directly under the figure, before any list of missing repositories.
+  const aboutLink = about && s.kind !== "identity_unresolved" && s.kind !== "not_collected" ? (
+    <p className="tile-foot">
+      <Link className="tap" to={about} aria-label={`How ${tile.label} is counted`}>How it is counted</Link>
+    </p>
+  ) : null;
+  const unit = tile.unit ? <span className="tile-unit"> {tile.unit}</span> : null;
   return (
     <div {...common} aria-labelledby={labelId}>
       <h3 className="tile-label" id={labelId}>{tile.label}</h3>
       {tile.note && <p className="tile-note tile-aside-note">{tile.note}</p>}
       {s.kind === "value" && (
-        <p className="tile-value">{s.display || formatCount(s.value)}</p>
+        <p className="tile-value">
+          {lowerBound && <PartialMark srText="at least (the streak may be longer) " />}
+          <span className="num">{formatCount(s.value)}</span>
+          {unit}
+          {footnoteRefs}
+        </p>
       )}
+      {s.kind === "value" && aboutLink}
       {s.kind === "zero" && (
         <>
-          <p className="tile-value">0</p>
+          <p className="tile-value">
+            <span className="num">0</span>
+            {unit}
+            {footnoteRefs}
+          </p>
           <p className="tile-note">None in this period</p>
+          {aboutLink}
         </>
       )}
       {s.kind === "partial" && (
         <>
-          <span className="tile-corner">Partial</span>
-          <p className="tile-value">{s.display || `≥ ${formatCount(s.lowerBound)}`}</p>
+          <p className="tile-value">
+            <PartialMark srText="at least " />
+            <span className="num">{formatCount(s.lowerBound)}</span>
+            {unit}
+            {footnoteRefs}
+          </p>
+          {aboutLink}
           {s.missingRepos.length > 0 && (
             <details>
               <summary>
@@ -79,12 +106,7 @@ export function Tile({ tile, displayNames }: { tile: TileView; displayNames?: Re
           </p>
         </>
       )}
-      {tile.detail && <p className="tile-note">{readable(tile.detail)}</p>}
-      {about && s.kind !== "identity_unresolved" && s.kind !== "not_collected" && (
-        <p className="tile-foot">
-          <Link className="tap" to={about} aria-label={`How ${tile.label} is counted`}>How it is counted</Link>
-        </p>
-      )}
+      {tile.detail && !lowerBound && <p className="tile-note">{readable(tile.detail)}</p>}
     </div>
   );
 }

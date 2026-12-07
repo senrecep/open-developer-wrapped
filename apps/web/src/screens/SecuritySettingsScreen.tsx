@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Navigate } from "react-router";
 import { api, ApiError, errorMessage, tooManyAttemptsMessage, type AccountSecurity, type Me, type PasskeySummary } from "../api-client";
 import { ceremonyErrorMessage, createPasskey, passkeysSupported, type RegistrationResponseJSON } from "../account/webauthn";
-import { AppHeader, SessionGate } from "../components/AppShell";
+import { SessionGate } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 import { formatDate } from "../components/time";
 import { ErrorText, Field, onSubmit } from "../ui";
 
@@ -56,9 +57,8 @@ function SecuritySettings({ me }: { me: Me }) {
   if (unauthorized) return <Navigate to="/login" replace />;
   return (
     <>
-      <AppHeader me={me} />
       <div className="stack" data-security-settings="">
-        <h1>Security</h1>
+        <PageHeader title="Security" />
         {loadError ? <p role="alert" className="error">{loadError}</p> : null}
         {security === null && loadError === null ? <p role="status">Loading...</p> : null}
         {security !== null ? (
@@ -120,7 +120,7 @@ function PasskeysSection({ passkeys, fail, reload }: SectionProps & { passkeys: 
   }
 
   return (
-    <section className="card stack" aria-labelledby={titleId} data-passkeys="">
+    <section className="instrument panel-section stack" aria-labelledby={titleId} data-passkeys="">
       <h2 id={titleId} ref={headingRef} tabIndex={-1}>Passkeys</h2>
       <p className="muted">
         A passkey lets you sign in with this device's screen lock or a security key instead of your password. The sign-in
@@ -282,7 +282,7 @@ function PasswordSection({ fail, reload }: SectionProps) {
   }
 
   return (
-    <section className="card stack" aria-labelledby={titleId} data-change-password="">
+    <section className="instrument panel-section stack" aria-labelledby={titleId} data-change-password="">
       <h2 id={titleId}>Change password</h2>
       <p className="muted" id={hintId}>
         {PASSWORD_MIN_LENGTH} to {PASSWORD_MAX_LENGTH} characters. Changing it signs out every other browser and device; this one
@@ -347,7 +347,7 @@ function SessionsSection({ otherSessions, fail, reload }: SectionProps & { other
   }
 
   return (
-    <section className="card stack" aria-labelledby={titleId} data-other-sessions="">
+    <section className="instrument panel-section stack" aria-labelledby={titleId} data-other-sessions="">
       <h2 id={titleId}>Other sessions</h2>
       <p data-other-session-count="">
         {otherSessions === 0

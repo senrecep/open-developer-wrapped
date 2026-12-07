@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { api, errorCodeMessage, errorMessage, type ConnectionView, type Me } from "../api-client";
 import { providerLabel } from "../capability-presentation";
-import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { isUnauthorized, SessionGate } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 import { NoticeList, useNotices } from "../components/Notices";
 import { useAsync } from "../components/useAsync";
 import { ACTIVE_POLL_MS, IDLE_POLL_MS, usePolled } from "../components/usePolled";
@@ -92,8 +93,7 @@ function Connections({ me }: { me: Me }) {
 
   return (
     <div className="stack">
-      <AppHeader me={me} />
-      <h1>Connections</h1>
+      <PageHeader title="Connections" />
       <NoticeList notices={notices} onDismiss={dismiss} />
 
       <section className="stack" aria-labelledby="your-connections">
@@ -120,7 +120,7 @@ function Connections({ me }: { me: Me }) {
       </section>
 
       <AddConnectionPanel providers={providers} onConnected={connected} />
-      <section className="card stack" aria-labelledby="identity-link">
+      <section className="instrument panel-section stack" aria-labelledby="identity-link">
         <h2 id="identity-link">Your identity</h2>
         <p className="muted">
           Commits count as yours only when their author matches a confirmed alias. Review the emails and names suggested from these connections.

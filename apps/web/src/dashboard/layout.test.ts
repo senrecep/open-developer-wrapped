@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  bandWidths,
+  heatmapPitch,
+  labelRows,
+  normalLineY,
+  recordIndex,
+  streakBracket,
   barLayout,
   dayOf,
-  donutSegments,
   funnelWidths,
   heatmapLayout,
   monthByDay,
   monthOf,
   niceMax,
+  niceTickCount,
   punchRadius,
   ratioFraction,
   rowWeekdays,
@@ -17,7 +23,12 @@ import {
 } from "./layout";
 
 describe("niceMax", () => {
-  it("rounds up to 1, 2 or 5 times a power of ten", () => {
+  it("rounds up to 1, 2, 2.5 or 5 times a power of ten (2.5 from 25 up)", () => {
+    expect(niceMax(201)).toBe(250);
+    expect(niceMax(250)).toBe(250);
+    expect(niceMax(251)).toBe(500);
+    expect(niceMax(21)).toBe(25);
+    expect(niceMax(2.1)).toBe(5);
     expect(niceMax(1)).toBe(1);
     expect(niceMax(3)).toBe(5);
     expect(niceMax(7)).toBe(10);
@@ -32,6 +43,17 @@ describe("niceMax", () => {
     expect(niceMax(-5)).toBe(1);
     expect(niceMax(Number.NaN)).toBe(1);
     expect(niceMax(Number.POSITIVE_INFINITY)).toBe(1);
+  });
+});
+
+describe("niceTickCount", () => {
+  it("uses five whole steps for a 2.5 ceiling and four otherwise", () => {
+    expect(niceTickCount(250)).toBe(5);
+    expect(ticks(250, niceTickCount(250))).toEqual([0, 50, 100, 150, 200, 250]);
+    expect(niceTickCount(25)).toBe(5);
+    expect(niceTickCount(200)).toBe(4);
+    expect(niceTickCount(1)).toBe(4);
+    expect(niceTickCount(0)).toBe(4);
   });
 });
 
@@ -113,22 +135,6 @@ describe("heatmapLayout", () => {
   });
 });
 
-describe("donutSegments", () => {
-  it("splits the circumference by share with running offsets", () => {
-    const r = 10;
-    const c = 2 * Math.PI * r;
-    const segs = donutSegments([1, 3, 0], r);
-    expect(segs.map((s) => s.fraction)).toEqual([0.25, 0.75, 0]);
-    expect(segs[0]?.length).toBeCloseTo(c / 4);
-    expect(segs[1]?.offset).toBeCloseTo(c / 4);
-    expect(segs[2]?.offset).toBeCloseTo(c);
-  });
-  it("treats negatives and NaN as zero and an all-zero total as empty", () => {
-    const segs = donutSegments([-1, Number.NaN, 0], 5);
-    expect(segs.every((s) => s.length === 0 && s.fraction === 0)).toBe(true);
-  });
-});
-
 describe("punchRadius", () => {
   it("scales area with the value and keeps small values visible", () => {
     expect(punchRadius(0, 10, 8)).toBe(0);
@@ -176,5 +182,52 @@ describe("rowWeekdays", () => {
   it("marks rows without any date", () => {
     expect(rowWeekdays([[null, day("bad", 1)]])).toEqual([-1, -1]);
     expect(rowWeekdays([])).toEqual([]);
+  });
+});
+
+describe('climate record geometry', () => {
+  it('fits 12 bars inside any width', () => {
+    for (const width of [180, 240, 320, 600, 1200]) {
+      const bars = barLayout(Array.from({ length: 12 }, (_, i) => i + 1), width, 100, 12);
+      expect(bars).toHaveLength(12);
+      const last = bars[11]!;
+      expect(last.x + last.width).toBeLessThanOrEqual(width + 1e-9);
+      expect(bars[0]!.x).toBeGreaterThanOrEqual(0);
+    }
+  });
+  it('places the normal line at the scaled height', () => {
+    expect(normalLineY(50, 200, 100)).toBe(100);
+    expect(normalLineY(0, 200, 100)).toBe(200);
+    expect(normalLineY(150, 200, 100)).toBe(0);
+    expect(normalLineY(10, 200, 0)).toBe(200);
+  });
+  it('detects the record, earliest on ties, only among eligible values', () => {
+    expect(recordIndex([3, 9, 9, 1])).toBe(1);
+    expect(recordIndex([0, 0])).toBe(-1);
+    expect(recordIndex([3, 9, 12], [true, true, false])).toBe(1);
+    expect(recordIndex([])).toBe(-1);
+  });
+  it('band widths sum exactly to the width', () => {
+    for (const [values, width] of [[[1, 1, 1], 100], [[33, 33, 34], 317], [[5, 0, 2, 9, 1, 1, 1], 641], [[1], 50]] as const) {
+      const w = bandWidths(values, width);
+      expect(w.reduce((a, b) => a + b, 0)).toBe(width);
+      w.forEach((x) => expect(Number.isInteger(x)).toBe(true));
+    }
+    expect(bandWidths([0, 0], 100)).toEqual([0, 0]);
+  });
+  it('heatmap pitch fills the width and clamps', () => {
+    expect(heatmapPitch(53, 53 * 15 + 30, 30)).toBe(15);
+    expect(heatmapPitch(53, 300, 30)).toBe(12);
+    expect(heatmapPitch(53, 5000, 30)).toBe(22);
+  });
+  it('brackets the weeks of a streak', () => {
+    const day = (date: string) => ({ date, count: 1, level: 1 as const });
+    const weeks = [[day('2026-01-01'), day('2026-01-02')], [day('2026-01-08'), day('2026-01-09')], [day('2026-01-15')]];
+    expect(streakBracket(weeks, '2026-01-02', '2026-01-08', 10, 2)).toEqual({ x1: 0, x2: 18, weekStart: 0, weekEnd: 1 });
+    expect(streakBracket(weeks, '2027-01-01', '2027-01-02', 10, 2)).toBeNull();
+  });
+  it('staggers month labels only on narrow slots', () => {
+    expect(labelRows(4, 40)).toEqual([0, 0, 0, 0]);
+    expect(labelRows(4, 20)).toEqual([0, 1, 0, 1]);
   });
 });

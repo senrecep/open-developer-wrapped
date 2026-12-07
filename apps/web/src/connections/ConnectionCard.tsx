@@ -102,7 +102,7 @@ export function ConnectionCard({ connection: c, title, detail, method, providerN
   const coverageKey = `${c.id}:${c.lastRun?.runId ?? ""}:${c.lastRun?.finishedAt ?? ""}:${run?.runId ?? ""}:${progress?.done ?? ""}`;
 
   return (
-    <article className="card stack connection" data-connection-id={c.id} aria-labelledby={titleId}>
+    <article className="instrument panel-section stack connection" data-connection-id={c.id} aria-labelledby={titleId}>
       <div className="row">
         <h3 id={titleId}>{title ?? `${providerName} · ${c.login}`}</h3>
         <span className={`badge ${tone}`}>{connectionStatusLabel(c.status)}</span>

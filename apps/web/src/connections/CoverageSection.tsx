@@ -59,7 +59,7 @@ export function CoverageSection({
           </p>
           {shown.value.unreachable.length > 0 && (
             <div className="table-wrap">
-              <table aria-label={`Unreachable repositories for ${connection.login}`}>
+              <table className="ruled" aria-label={`Unreachable repositories for ${connection.login}`}>
                 <thead>
                   <tr><th scope="col">Repository</th><th scope="col">Reason</th><th scope="col">Found via</th></tr>
                 </thead>

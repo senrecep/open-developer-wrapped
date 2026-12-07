@@ -1,7 +1,8 @@
 import { useId, useState } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { api, ApiError, DELETE_EVERYTHING_PHRASE, errorMessage, tooManyAttemptsMessage, type Me } from "../api-client";
-import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { isUnauthorized, SessionGate } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 import { downloadBlob } from "../share/export";
 import { ErrorText, Field, onSubmit } from "../ui";
 
@@ -35,9 +36,8 @@ function DataSettings({ me }: { me: Me }) {
   if (unauthorized) return <Navigate to="/login" replace />;
   return (
     <>
-      <AppHeader me={me} />
       <div className="stack" data-data-settings="">
-        <h1>Data settings</h1>
+        <PageHeader title="Data settings" />
         <ExportSection onUnauthorized={() => setUnauthorized(true)} />
         <DeleteSection onUnauthorized={() => setUnauthorized(true)} />
       </div>
@@ -71,7 +71,7 @@ function ExportSection({ onUnauthorized }: { onUnauthorized: () => void }) {
   }
 
   return (
-    <section className="card stack" aria-labelledby={titleId} data-export-data="">
+    <section className="instrument panel-section stack" aria-labelledby={titleId} data-export-data="">
       <h2 id={titleId}>Export my data</h2>
       <p className="muted">
         Downloads one JSON file with the data this instance holds: connections, synced activity, identities, settings
@@ -126,7 +126,7 @@ function DeleteSection({ onUnauthorized }: { onUnauthorized: () => void }) {
   }
 
   return (
-    <section className="card stack" aria-labelledby={titleId} data-delete-everything="">
+    <section className="instrument panel-section stack" aria-labelledby={titleId} data-delete-everything="">
       <h2 id={titleId}>Delete everything</h2>
       <p>
         Deletes all data in this instance: your account, connections and their tokens, synced activity, identities,

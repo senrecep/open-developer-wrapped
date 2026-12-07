@@ -2,7 +2,8 @@ import { useId, useMemo, useState } from "react";
 import { Link, Navigate } from "react-router";
 import { api, errorMessage, type AliasView, type IdentityMutationResponse, type Me } from "../api-client";
 import { aliasKindLabel, aliasSourceLabel, providerLabel } from "../capability-presentation";
-import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { isUnauthorized, SessionGate } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 import { connectionLabels as namesOf } from "../connections/connection-labels";
 import { useAsync } from "../components/useAsync";
 import { IDLE_POLL_MS, usePolled } from "../components/usePolled";
@@ -66,8 +67,7 @@ function Identity({ me }: { me: Me }) {
 
   return (
     <div className="stack">
-      <AppHeader me={me} />
-      <h1>Identity</h1>
+      <PageHeader title="Identity" />
       <p className="muted">
         Commits count as yours only when their author email or name matches a confirmed alias. Review the suggestions, add any other email you
         commit with, and reject anything that is not you. Nothing here is sent to a code host.
@@ -101,7 +101,7 @@ function SuggestedAliases({ aliases, busy, act, connectionOf }: { aliases: Alias
   const confirmed = aliases.filter((a) => a.status === "confirmed").length;
   const rejected = aliases.filter((a) => a.status === "rejected").length;
   return (
-    <section className="card stack" aria-labelledby={headingId}>
+    <section className="instrument panel-section stack" aria-labelledby={headingId}>
       <h2 id={headingId}>Suggested aliases</h2>
       <p>{confirmed} confirmed, {rejected} rejected, {suggested.length} waiting for review.</p>
       {suggested.length === 0 ? (
@@ -109,7 +109,7 @@ function SuggestedAliases({ aliases, busy, act, connectionOf }: { aliases: Alias
       ) : (
         <>
           <div className="table-wrap">
-            <table aria-label="Suggested aliases">
+            <table className="ruled" aria-label="Suggested aliases">
               <thead>
                 <tr>
                   <th scope="col">Alias</th>
@@ -166,7 +166,7 @@ function AddEmail({ busy, act }: { busy: boolean; act: Act }) {
   }
 
   return (
-    <section className="card stack" aria-labelledby={headingId}>
+    <section className="instrument panel-section stack" aria-labelledby={headingId}>
       <h2 id={headingId}>Add an email</h2>
       <form className="stack" noValidate onSubmit={onSubmit(submit)}>
         <div className="field">
@@ -193,13 +193,13 @@ function AllAliases({ aliases, busy, act, connectionOf }: { aliases: AliasView[]
   const headingId = useId();
   const reviewed = aliases.filter((a) => a.status !== "suggested");
   return (
-    <section className="card stack" aria-labelledby={headingId}>
+    <section className="instrument panel-section stack" aria-labelledby={headingId}>
       <h2 id={headingId}>Your aliases</h2>
       {reviewed.length === 0 ? (
         <p className="muted">No confirmed or rejected aliases yet.</p>
       ) : (
         <div className="table-wrap">
-          <table aria-label="Your aliases">
+          <table className="ruled" aria-label="Your aliases">
             <thead>
               <tr>
                 <th scope="col">Alias</th>

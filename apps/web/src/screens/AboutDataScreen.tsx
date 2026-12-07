@@ -2,7 +2,8 @@ import { useEffect, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { ABOUT_ANCHORS, resolveAboutAnchor, type AboutSectionId } from "../about/anchors";
 import type { Me } from "../api-client";
-import { AppHeader, SessionGate } from "../components/AppShell";
+import { SessionGate } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 
 export function AboutDataScreen() {
   return <SessionGate>{(me) => <AboutData me={me} />}</SessionGate>;
@@ -217,8 +218,7 @@ function AboutData({ me }: { me: Me }) {
 
   return (
     <div className="stack">
-      <AppHeader me={me} />
-      <h1>About the data</h1>
+      <PageHeader title="About the data" />
       <p className="muted">
         How each number on the dashboard is counted, and why some are partial or not available. Everything is computed on this server from read-only data;
         source code is never collected.

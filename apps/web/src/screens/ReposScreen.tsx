@@ -15,7 +15,8 @@ import {
   type RepoSettingsPatch,
 } from "../api-client";
 import { issueBadgeLabel, issueHint, issueLabel, providerLabel } from "../capability-presentation";
-import { AppHeader, isUnauthorized, SessionGate } from "../components/AppShell";
+import { isUnauthorized, SessionGate } from "../components/AppShell";
+import { PageHeader } from "../components/shell";
 import { connectionLabels as namesOf } from "../connections/connection-labels";
 import { NoticeList, useNotices } from "../components/Notices";
 import { relativeTime } from "../components/time";
@@ -163,8 +164,7 @@ function Repos({ me }: { me: Me }) {
 
   return (
     <div className="stack">
-      <AppHeader me={me} />
-      <h1>Repositories</h1>
+      <PageHeader title="Repositories" />
       <p className="muted">
         Choose which branches count and which repositories are left out of your numbers. Changes apply to the next dashboard refresh; nothing is
         changed on the code host.
@@ -198,7 +198,7 @@ function Settings({ data, onSave }: { data: ReposResponse; onSave: (p: RepoSetti
   const scopeHelpId = useId();
   const modeName = useId();
   return (
-    <section className="card stack" aria-labelledby={headingId}>
+    <section className="instrument panel-section stack" aria-labelledby={headingId}>
       <h2 id={headingId}>Counting rules</h2>
       <div className="field">
         <label htmlFor={scopeId}>Branches counted by default</label>
@@ -250,7 +250,7 @@ function RepoTable({ data, issues, connectionOf, onPatch }: {
   // One legend line per caveat present in the table (the hints carry no provider wording, so any repository's will do).
   const legend = [...new Set([...caveatsOf.values()].flat())];
   return (
-    <section className="card stack" aria-labelledby={headingId}>
+    <section className="instrument panel-section stack" aria-labelledby={headingId}>
       <h2 id={headingId}>Your repositories</h2>
       {data.repos.length === 0 ? (
         <p className="muted">No repositories yet. They appear after the first sync of a connection.</p>
@@ -262,7 +262,7 @@ function RepoTable({ data, issues, connectionOf, onPatch }: {
             </p>
           ))}
           <div className="table-wrap">
-            <table className="repo-table" aria-label="Repositories">
+            <table className="ruled repo-table" aria-label="Repositories">
               <thead>
                 <tr>
                   <th scope="col">Repository</th>
@@ -361,7 +361,7 @@ function Groups({
   const toggle = (id: string, on: boolean) => setMembers((m) => (on ? [...m.filter((x) => x !== id), id] : m.filter((x) => x !== id)));
 
   return (
-    <section className="card stack" aria-labelledby={headingId}>
+    <section className="instrument panel-section stack" aria-labelledby={headingId}>
       <h2 id={headingId}>Repository groups</h2>
       <p className="muted">Group copies of the same project so their shared commits count once, and they show as one entry in top repositories.</p>
       {data.groups.length === 0 ? (

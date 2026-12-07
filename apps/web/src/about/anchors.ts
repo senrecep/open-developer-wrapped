@@ -9,7 +9,7 @@ export const ABOUT_ANCHORS = [
   { id: "streaks", aliases: ["longest-streak"] },
   { id: "current-streak", aliases: [] },
   { id: "repos", aliases: ["active-repos"] },
-  { id: "pull-requests", aliases: ["prs-merged"] },
+  { id: "pull-requests", aliases: ["prs-merged", "prs-opened"] },
   { id: "reviews", aliases: ["reviews-given"] },
   { id: "lines", aliases: ["lines-changed"] },
   { id: "languages", aliases: [] },

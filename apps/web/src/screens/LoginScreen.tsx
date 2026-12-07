@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { api, authClient, SIGN_IN_UNREACHABLE, signInErrorMessage } from "../api-client";
 import { useAsync } from "../components/useAsync";
-import { Card, ErrorText, Field, onSubmit } from "../ui";
+import { ErrorText, Field, onSubmit } from "../ui";
 
 export function LoginScreen() {
   const navigate = useNavigate();
@@ -48,7 +48,7 @@ export function LoginScreen() {
   return (
     <div className="stack">
       <h1>Log in</h1>
-      <Card>
+      <section className="stack auth-step">
         <form className="stack" onSubmit={onSubmit(signIn)}>
           <Field label="Email" type="email" autoComplete="username webauthn" required value={email} onChange={(e) => setEmail(e.target.value)} />
           <Field label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
@@ -58,7 +58,7 @@ export function LoginScreen() {
         {passkeyAvailable ? (
           <button type="button" className="btn secondary" disabled={busy} onClick={() => void passkey()}>Sign in with a passkey</button>
         ) : null}
-      </Card>
+      </section>
     </div>
   );
 }

@@ -1,16 +1,24 @@
 // Pure geometry for the hand-written SVG charts. No DOM, no React: everything here is unit-tested.
 
-/** Smallest "nice" number (1, 2 or 5 times a power of ten) that is >= n; 1 for n <= 0 so a scale never divides by 0. */
+/** Smallest "nice" number (1, 2, 2.5 or 5 times a power of ten; 2.5 from 25 up) that is >= n; 1 for n <= 0 so a scale never divides by 0. */
 export function niceMax(n: number): number {
   if (!Number.isFinite(n) || n <= 0) return 1;
   const exp = Math.floor(Math.log10(n));
   const base = 10 ** exp;
-  for (const step of [1, 2, 5, 10]) {
+  // 2.5 only from 25 up, so a count axis never gets fractional ticks (25 = 5 × 5, 250 = 5 × 50).
+  for (const step of exp >= 1 ? [1, 2, 2.5, 5, 10] : [1, 2, 5, 10]) {
     const candidate = step * base;
     // Tolerate float noise (e.g. 0.1 * 3) so an exact nice value is not pushed to the next step.
     if (candidate >= n - base * 1e-9) return Number(candidate.toPrecision(12));
   }
   return 10 * base;
+}
+
+/** How many tick intervals suit a niceMax ceiling: five for 25, 250, ... (whole steps), four otherwise. */
+export function niceTickCount(max: number): number {
+  if (!Number.isFinite(max) || max <= 0) return 4;
+  const mantissa = max / 10 ** Math.floor(Math.log10(max));
+  return Math.abs(mantissa - 2.5) < 1e-9 ? 5 : 4;
 }
 
 /** Evenly spaced ticks from 0 to `max` inclusive (`count` intervals). */
@@ -101,25 +109,6 @@ export function monthByDay(weeks: ReadonlyArray<ReadonlyArray<HeatmapDay | null>
   return grid;
 }
 
-export interface DonutSegment { value: number; fraction: number; length: number; offset: number }
-
-/**
- * stroke-dasharray segments for a donut of radius `r`: each has its arc `length` and the dash `offset` at which it
- * starts. Negative values count as 0; with a zero total every segment is empty.
- */
-export function donutSegments(values: readonly number[], r: number): DonutSegment[] {
-  const circumference = 2 * Math.PI * r;
-  const clean = values.map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
-  const total = clean.reduce((a, b) => a + b, 0);
-  let acc = 0;
-  return clean.map((value) => {
-    const fraction = total > 0 ? value / total : 0;
-    const seg = { value, fraction, length: fraction * circumference, offset: acc };
-    acc += seg.length;
-    return seg;
-  });
-}
-
 /** Punch-card dot radius: area proportional to the value, at least `minR` for any non-zero value, 0 for zero. */
 export function punchRadius(value: number, max: number, maxR: number, minR = 1.5): number {
   if (!(value > 0) || !(max > 0)) return 0;
@@ -159,4 +148,84 @@ export function rowWeekdays(weeks: ReadonlyArray<ReadonlyArray<HeatmapDay | null
     }
     return -1;
   });
+}
+
+/** y (in plot units, 0 = top) of the "normal" reference line for a plot of `height` scaled to `max`; clamped. */
+export function normalLineY(normal: number, height: number, max: number): number {
+  if (!(max > 0) || !Number.isFinite(normal)) return height;
+  const v = Math.min(Math.max(0, normal), max);
+  return height - (v / max) * height;
+}
+
+/** Index of the record (largest) value among `eligible` entries; ties go to the earliest; -1 when none is > 0. */
+export function recordIndex(values: readonly number[], eligible?: readonly boolean[]): number {
+  let best = -1;
+  values.forEach((v, i) => {
+    if (eligible && !eligible[i]) return;
+    if (!(Number.isFinite(v) && v > 0)) return;
+    if (best < 0 || v > (values[best] as number)) best = i;
+  });
+  return best;
+}
+
+/**
+ * Pixel widths for the segments of a 100% band of `width`. Rounded with the largest-remainder method so the widths
+ * are whole pixels and always sum exactly to `width` (or to 0 when every value is 0).
+ */
+export function bandWidths(values: readonly number[], width: number): number[] {
+  const clean = values.map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
+  const total = clean.reduce((a, b) => a + b, 0);
+  const w = Math.max(0, Math.round(width));
+  if (total <= 0 || w === 0) return clean.map(() => 0);
+  const exact = clean.map((v) => (v / total) * w);
+  const floors = exact.map(Math.floor);
+  let rest = w - floors.reduce((a, b) => a + b, 0);
+  const order = exact.map((e, i) => ({ i, r: e - Math.floor(e) })).sort((a, b) => b.r - a.r || a.i - b.i);
+  for (const { i } of order) {
+    if (rest <= 0) break;
+    floors[i] = (floors[i] as number) + 1;
+    rest -= 1;
+  }
+  return floors;
+}
+
+/**
+ * Cell pitch (cell + gap) that makes `weeks` columns fill `width` after a `labelWidth` gutter, clamped to
+ * [minPitch, maxPitch]. Below the minimum the grid keeps the minimum and scrolls inside its region.
+ */
+export function heatmapPitch(weeks: number, width: number, labelWidth: number, minPitch = 12, maxPitch = 22): number {
+  if (weeks <= 0 || !(width > 0)) return minPitch;
+  const fit = (width - labelWidth) / weeks;
+  return Math.min(maxPitch, Math.max(minPitch, Math.floor(fit * 100) / 100));
+}
+
+export interface StreakBracket { x1: number; x2: number; weekStart: number; weekEnd: number }
+
+/** Horizontal bracket (in px) under the weeks that hold a streak from `start` to `end`; null when not on the grid. */
+export function streakBracket(
+  weeks: ReadonlyArray<ReadonlyArray<HeatmapDay | null>>,
+  start: string,
+  end: string,
+  pitch: number,
+  gap: number,
+): StreakBracket | null {
+  let ws = -1;
+  let we = -1;
+  weeks.forEach((week, w) => {
+    for (const d of week) {
+      if (!d) continue;
+      if (d.date >= start && d.date <= end) {
+        if (ws < 0) ws = w;
+        we = w;
+      }
+    }
+  });
+  if (ws < 0) return null;
+  return { x1: ws * pitch, x2: we * pitch + pitch - gap, weekStart: ws, weekEnd: we };
+}
+
+/** Month labels stagger onto two rows when a slot is narrower than `minSlot`; row index per label. */
+export function labelRows(count: number, slot: number, minSlot = 30): number[] {
+  const stagger = slot < minSlot;
+  return Array.from({ length: count }, (_, i) => (stagger ? i % 2 : 0));
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, useLocation } from "react-router";
 import { api, authClient, errorMessage, SIGN_IN_UNREACHABLE, signInErrorMessage, type KeyInfo } from "../api-client";
-import { Card, ErrorText, Field, onSubmit } from "../ui";
+import { ErrorText, Field, onSubmit } from "../ui";
 
 type Step = "loading" | "admin" | "signin" | "key" | "timezone" | "done" | "finished";
 
@@ -44,11 +44,11 @@ export function SetupScreen() {
       {step === "key" && <KeyStep onDone={resolve} />}
       {step === "timezone" && <TimezoneStep onDone={() => setStep("done")} />}
       {step === "done" && (
-        <Card>
+        <section className="stack auth-step">
           <h2>Setup complete</h2>
           <p>Your instance is ready.</p>
           <Link to="/">Go to dashboard</Link>
-        </Card>
+        </section>
       )}
     </div>
   );
@@ -84,7 +84,7 @@ function AdminStep({ onDone, onSignInFailed }: { onDone: () => Promise<void>; on
   }
 
   return (
-    <Card>
+    <section className="stack auth-step">
       <h2>Create the admin account</h2>
       <p className="muted">The setup token is in the <code>setup-token</code> file inside the server data directory.</p>
       <form className="stack" onSubmit={onSubmit(submit)}>
@@ -95,7 +95,7 @@ function AdminStep({ onDone, onSignInFailed }: { onDone: () => Promise<void>; on
         <ErrorText message={error} />
         <button type="submit" className="btn" disabled={busy}>Create admin</button>
       </form>
-    </Card>
+    </section>
   );
 }
 
@@ -122,7 +122,7 @@ function SignInStep({ onDone }: { onDone: () => Promise<void> }) {
   }
 
   return (
-    <Card>
+    <section className="stack auth-step">
       <h2>Sign in to continue setup</h2>
       <form className="stack" onSubmit={onSubmit(submit)}>
         <Field label="Email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -130,7 +130,7 @@ function SignInStep({ onDone }: { onDone: () => Promise<void> }) {
         <ErrorText message={error} />
         <button type="submit" className="btn" disabled={busy}>Sign in</button>
       </form>
-    </Card>
+    </section>
   );
 }
 
@@ -154,7 +154,7 @@ function KeyStep({ onDone }: { onDone: () => Promise<void> }) {
   }
 
   return (
-    <Card>
+    <section className="stack auth-step">
       <h2>Back up your encryption key</h2>
       <p>Stored credentials are encrypted with a master key. Without it a restored database cannot be decrypted. Copy the key to a safe place that is separate from the database backups.</p>
       {info && (
@@ -173,7 +173,7 @@ function KeyStep({ onDone }: { onDone: () => Promise<void> }) {
         </label>
         <button type="submit" className="btn" disabled={!checked || !info}>Confirm backup</button>
       </form>
-    </Card>
+    </section>
   );
 }
 
@@ -199,7 +199,7 @@ function TimezoneStep({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <Card>
+    <section className="stack auth-step">
       <h2>Choose your timezone</h2>
       <p className="muted">Used to decide which calendar day your activity belongs to.</p>
       <form className="stack" onSubmit={onSubmit(submit)}>
@@ -212,6 +212,6 @@ function TimezoneStep({ onDone }: { onDone: () => void }) {
         <ErrorText message={error} />
         <button type="submit" className="btn">Finish setup</button>
       </form>
-    </Card>
+    </section>
   );
 }

@@ -57,6 +57,8 @@ describe("auth methods", () => {
 
   it("falls back to neutral text for an unknown provider or method", () => {
     expect(providerLabel("bitbucket")).toBe("Bitbucket");
+    // Pinned identically in apps/server/src/providers.test.ts (providerDisplayLabel), which mirrors this table.
+    expect(["github", "bitbucket", "gitlab"].map((id) => providerLabel(id))).toEqual(["GitHub", "Bitbucket", "GitLab"]);
     expect(providerLabel("prov-alpha")).toBe("Prov alpha");
     const p = authMethodPresentation("prov-alpha", "some_token", TOKEN_SHAPE);
     expect(p.title).toBe("Prov alpha access token");

@@ -44,7 +44,7 @@ export function AddConnectionPanel({ providers, onConnected }: { providers: Asyn
   const provider = list.find((p) => p.id === providerId) ?? list[0];
 
   return (
-    <section className="card stack" aria-labelledby={`${selectId}-h`}>
+    <section className="instrument panel-section stack" aria-labelledby={`${selectId}-h`}>
       <h2 id={`${selectId}-h`}>Add connection</h2>
       {providers.status === "loading" && <p role="status">Loading code hosts...</p>}
       {providers.status === "error" && <ErrorText message={errorMessage(providers.error)} />}

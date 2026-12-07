@@ -47,6 +47,14 @@ export function readable(text: string): string {
  */
 export type TileView = Omit<TileModel, "id"> & { id: string; note?: string };
 
+/** The server's detail on a longest streak that may run on past the collected days (`LONGEST_STREAK_MAY_BE_LONGER`). */
+export const STREAK_MAY_BE_LONGER = "may be longer";
+
+/** True when a counted reading is a lower bound by its detail (a streak that may be longer), not by coverage. */
+export function isLowerBoundDetail(tile: Pick<TileView, "state" | "detail">): boolean {
+  return tile.state.kind === "value" && tile.detail === STREAK_MAY_BE_LONGER;
+}
+
 /**
  * The co-authored tile of a dashboard answer, when it is present and well-formed; null for an older server (no field)
  * or anything malformed, so the dashboard then shows no tile rather than a broken one.
