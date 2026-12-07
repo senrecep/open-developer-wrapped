@@ -58,6 +58,23 @@ export const PROVIDER_LOADERS: ProviderLoaders = {
 export const DEFAULT_PROVIDER_IDS: readonly string[] = ['github', 'bitbucket', 'gitlab'];
 
 /**
+ * Display names of the built-in providers for server-rendered surfaces (share card raster and embeds). Mirrors
+ * PROVIDER_NAMES in apps/web/src/capability-presentation; both are pinned by tests, so a rename lands in both.
+ */
+const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = { github: 'GitHub', bitbucket: 'Bitbucket', gitlab: 'GitLab' };
+
+/** "self_hosted-x" → "Self hosted x"; the fallback for an id without a display name (same rule as the web app). */
+function humanizeProviderId(id: string): string {
+  const text = id.replace(/[_-]+/g, ' ').trim();
+  return text === '' ? 'Unknown' : text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Display name of a provider id: the built-in name, else the humanized id. */
+export function providerDisplayLabel(id: string): string {
+  return Object.hasOwn(PROVIDER_DISPLAY_NAMES, id) ? (PROVIDER_DISPLAY_NAMES[id] ?? humanizeProviderId(id)) : humanizeProviderId(id);
+}
+
+/**
  * Providers with a self-managed edition (GitHub Enterprise Server, GitLab self-managed): only these read
  * ODW_<ID>_BASE_URL. Bitbucket Cloud has no such edition, so ODW_BITBUCKET_BASE_URL is never read.
  */

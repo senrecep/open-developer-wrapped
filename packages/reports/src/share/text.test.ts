@@ -55,7 +55,7 @@ describe('static texts', () => {
 describe('templates', () => {
   it('figures', () => {
     expect(shareFigureText({ kind: 'exact', value: 1234, lowerBound: false })).toBe('1,234');
-    expect(shareFigureText({ kind: 'exact', value: 1234, lowerBound: true })).toBe('1,234+');
+    expect(shareFigureText({ kind: 'exact', value: 1234, lowerBound: true })).toBe('≥ 1,234');
     expect(shareFigureText({ kind: 'exact', value: 0, lowerBound: false })).toBe('0');
     expect(shareFigureText({ kind: 'bucket', floor: 0, lowerBound: false })).toBe('under 10');
     expect(shareFigureText({ kind: 'bucket', floor: 10, lowerBound: false })).toBe('10+');

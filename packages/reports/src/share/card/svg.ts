@@ -1,12 +1,23 @@
-import { SHARE_SIZES, type ShareSize } from "@odw/reports/share";
-import type { CardNode } from "./card-layout";
+import { SHARE_SIZES, type ShareSize } from '../types.js';
+import type { CardNode } from './layout.js';
+import { CARD_FONT_FAMILIES, isCardTheme, type CardTheme } from './themes.js';
 
 // Serializes the card nodes to a standalone SVG document (report §11.5). Presentation attributes only: no style
 // attribute or element, no href, no <image>, no <foreignObject>, no external URL. The only URL in the output is the
 // SVG namespace. Text goes through escapeXml, so a name can never open markup.
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
-export const CARD_FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+/**
+ * Root font stack: the card's sans family first (vendored for the server raster, self-hosted in the web app), then
+ * system fallbacks for an exported SVG opened where the family is not installed.
+ */
+export const CARD_FONT_FAMILY = `'${CARD_FONT_FAMILIES.sans}', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`;
+
+/** Stacks of the mono (every figure, tabular) and display (wordmark, title) faces, each with generic fallbacks. */
+const FONT_STACKS = {
+  mono: `'${CARD_FONT_FAMILIES.mono}', ui-monospace, Menlo, Consolas, monospace`,
+  display: `'${CARD_FONT_FAMILIES.display}', Georgia, 'Times New Roman', serif`,
+} as const;
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -32,6 +43,14 @@ function num(n: number): string {
 }
 
 const TEXT_ANCHOR = { start: "start", middle: "middle", end: "end" } as const;
+const WEIGHTS = new Set([400, 500, 600]);
+
+/** Path data the layout emits: absolute M/L/H/V/Z commands and numbers. Anything else is dropped. */
+const PATH_DATA = /^[MLHVZ0-9 .-]+$/;
+
+function fill(value: string): string {
+  return value === "none" ? "none" : colour(value);
+}
 
 function nodeToSvg(node: CardNode): string {
   switch (node.type) {
@@ -39,8 +58,18 @@ function nodeToSvg(node: CardNode): string {
       return `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(node.w)}" height="${num(node.h)}"${node.rx === undefined ? "" : ` rx="${num(node.rx)}"`} fill="${colour(node.fill)}"/>`;
     case "circle":
       return `<circle cx="${num(node.cx)}" cy="${num(node.cy)}" r="${num(node.r)}" fill="${colour(node.fill)}"/>`;
-    case "text":
-      return `<text x="${num(node.x)}" y="${num(node.y)}" font-size="${num(node.size)}" font-weight="${node.weight}" text-anchor="${TEXT_ANCHOR[node.anchor]}" fill="${colour(node.fill)}">${escapeXml(node.text)}</text>`;
+    case "line":
+      return `<line x1="${num(node.x1)}" y1="${num(node.y1)}" x2="${num(node.x2)}" y2="${num(node.y2)}" stroke="${colour(node.stroke)}" stroke-width="${num(node.width)}"/>`;
+    case "path": {
+      if (!PATH_DATA.test(node.d)) return "";
+      const stroke = node.stroke === undefined ? "" : ` stroke="${colour(node.stroke)}" stroke-width="${num(node.strokeWidth ?? 1)}"`;
+      return `<path d="${node.d}" fill="${fill(node.fill)}"${stroke}/>`;
+    }
+    case "text": {
+      const family = node.font === "mono" || node.font === "display" ? ` font-family="${escapeXml(FONT_STACKS[node.font])}"` : "";
+      const weight = WEIGHTS.has(node.weight) ? node.weight : 400;
+      return `<text x="${num(node.x)}" y="${num(node.y)}" font-size="${num(node.size)}" font-weight="${weight}" text-anchor="${TEXT_ANCHOR[node.anchor] ?? "start"}"${family} fill="${colour(node.fill)}">${escapeXml(node.text)}</text>`;
+    }
   }
 }
 
@@ -49,7 +78,12 @@ export function cardLabel(nodes: readonly CardNode[]): string {
   return nodes.flatMap((n) => (n.type === "text" ? [n.label ?? n.text] : [])).join(", ");
 }
 
-export function cardToSvg(nodes: readonly CardNode[], size: ShareSize): string {
+/**
+ * Serializes card nodes for `size`. The colours are already resolved by the layout for its theme; `theme` is checked
+ * here so a caller cannot pair nodes with an id the card does not know.
+ */
+export function cardToSvg(nodes: readonly CardNode[], size: ShareSize, theme: CardTheme): string {
+  if (!isCardTheme(theme)) throw new RangeError("Unknown card theme.");
   const { width, height } = SHARE_SIZES[size];
   const open = `<svg xmlns="${SVG_NS}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(cardLabel(nodes))}" font-family="${escapeXml(CARD_FONT_FAMILY)}">`;
   return `${open}${nodes.map(nodeToSvg).join("")}</svg>`;

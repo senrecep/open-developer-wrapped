@@ -9,7 +9,8 @@
   ],
   "exclude": [
     "src/**/*.test.ts",
-    "src/share/test-persona.ts"
+    "src/share/test-persona.ts",
+    "src/share/card/fixtures/**"
   ],
   "references": [
     {

@@ -1,28 +1,58 @@
-/* Share composer (/wrapped/:reportId/share). The card itself carries its own fixed colours (card-layout.ts). */
-.share-layout { display: grid; gap: var(--space-4); align-items: start; }
-@media (min-width: 960px) {
+/* Share composer (/wrapped/:reportId/share). The card carries its own fixed palette (packages/reports card/themes.ts);
+   this sheet only places it, and the print rules leave nothing but the card on the page. */
+.share-layout { display: grid; gap: var(--space-5, 2rem); align-items: start; }
+@media (min-width: 1024px) {
   .share-layout { grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); }
+  .share-options { position: sticky; top: var(--space-4); }
 }
+.share-intro { max-width: 68ch; margin: 0; }
 .share-status:empty { display: none; }
-.share-preview { display: flex; justify-content: center; min-height: 12rem; }
+.share-hint { font-size: 0.875rem; margin: var(--space-2) 0 0; max-width: 68ch; }
+
+.share-themes { display: block; }
+.share-theme { align-items: center; padding: var(--space-1) var(--space-2) var(--space-1) 0; }
+.share-theme input { margin-top: 0; }
+.share-swatch { inline-size: 1.25rem; block-size: 1.25rem; border-radius: 2px; border: var(--hairline) solid var(--rule); flex: none; }
+.share-swatch-paper { background: linear-gradient(135deg, #f4f1e8 0 60%, #1d3557 60% 100%); }
+.share-swatch-night { background: linear-gradient(135deg, #0d1726 0 60%, #7fb2e5 60% 100%); }
+.share-swatch-survey { background: linear-gradient(135deg, #1d3557 0 60%, #f4f1e8 60% 100%); }
+
+.share-figure { margin: 0; }
+.share-preview { display: flex; justify-content: center; align-items: flex-start; min-height: 12rem; padding: var(--space-3); background: var(--surface); border: var(--hairline) solid var(--rule-soft); border-radius: var(--radius); }
+.share-preview .skeleton { inline-size: min(100%, 22rem); }
+.share-card { display: block; block-size: auto; max-inline-size: 100%; box-shadow: 0 1px 0 var(--rule-soft); }
+.share-preview-story .share-card { inline-size: min(100%, 22rem); }
+.share-preview-square .share-card { inline-size: min(100%, 30rem); }
+.share-preview-landscape .share-card { inline-size: min(100%, 48rem); }
 .share-preview[aria-busy="true"] .share-card { opacity: 0.6; }
-.share-card { display: block; height: auto; max-width: 100%; border-radius: var(--radius); }
-.share-card-story { width: min(100%, 22rem); }
-.share-card-square { width: min(100%, 30rem); }
-.share-card-landscape { width: min(100%, 44rem); }
+@media (prefers-reduced-motion: no-preference) {
+  .share-preview .share-card { transition: opacity 150ms ease-out; }
+}
+.share-dims { display: block; text-align: center; font-size: 0.8125rem; margin-top: var(--space-2); }
+
+.share-actions { gap: var(--space-2); }
+.share-checklist h2 { font-size: 1rem; margin: 0; }
 .share-checklist ul { margin: 0; padding-left: 1.25em; }
 .share-checklist li + li { margin-top: var(--space-1); }
 .share-problem p { margin: 0; }
+.share-publish:empty { display: none; }
 
 @page { margin: 12mm; }
 @media print {
-  .topbar, .share-controls, .share-problem { display: none !important; }
-  .share-root { border: none; padding: 0; box-shadow: none; background: none; }
+  /* Scoped to the composer: other screens keep their own print rules. */
+  body:has([data-share-root]) .app-rail,
+  body:has([data-share-root]) .app-topbar,
+  body:has([data-share-root]) .skip-link { display: none !important; }
+  body:has([data-share-root]) .operate { display: block; }
+  body:has([data-share-root]) .operate-main,
+  body:has([data-share-root]) .shell { padding: 0; margin: 0; max-width: none; }
+  .share-controls, .share-problem, .share-root .tabs-list, .loading-state { display: none !important; }
+  .share-root .tabs-panel { padding: 0; }
   .share-layout { display: block; }
-  .share-preview { display: block; min-height: 0; }
+  .share-preview { display: block; min-height: 0; padding: 0; border: none; background: none; }
   /* A card still being rebuilt is stale (it may carry a private name the owner just hid): never print it. */
   .share-preview[aria-busy="true"] .share-card { display: none !important; }
   .share-preview[aria-busy="true"]::after { content: "The card is being updated. Print again once it is ready."; display: block; text-align: center; }
-  .share-card { width: 100%; height: auto; margin: 0 auto; border-radius: 0; break-inside: avoid; }
-  .share-card-story { width: auto; height: 260mm; max-width: 100%; }
+  .share-card, .share-preview-story .share-card, .share-preview-square .share-card, .share-preview-landscape .share-card { inline-size: 100%; block-size: auto; margin: 0 auto; box-shadow: none; break-inside: avoid; opacity: 1; }
+  .share-preview-story .share-card { inline-size: auto; block-size: 260mm; max-inline-size: 100%; }
 }

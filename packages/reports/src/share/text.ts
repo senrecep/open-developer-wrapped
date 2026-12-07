@@ -42,10 +42,18 @@ function bucketText(floor: number): string {
   return `${NUMBER.format(floor)}+`;
 }
 
-/** '1,234', '1,234+' for a lower bound; rounded buckets read '250+', '1k+', '2.5k+' or 'under 10'. */
+/**
+ * '1,234', or '≥ 1,234' for a lower bound (partial coverage, a streak that may be longer: the same ≥ the dashboard and
+ * the public page print beside the ochre mark); rounded buckets read '250+', '1k+', '2.5k+' or 'under 10'.
+ */
 export function shareFigureText(f: ShareFigure): string {
   if (f.kind === 'bucket') return bucketText(f.floor);
-  return `${NUMBER.format(f.value)}${f.lowerBound ? '+' : ''}`;
+  return `${f.lowerBound ? '≥ ' : ''}${NUMBER.format(f.value)}`;
+}
+
+/** True when a figure is an exact count marked as a lower bound (drawn with the ochre partial mark). */
+export function shareFigureIsLowerBound(f: ShareFigure): boolean {
+  return f.kind === 'exact' && f.lowerBound;
 }
 
 /** 'Private repo #2', 'Private repo #2 · acme', 'Public repo #1', or the name the owner chose to show. */

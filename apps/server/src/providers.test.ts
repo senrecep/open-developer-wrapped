@@ -12,6 +12,7 @@ import {
   DEFAULT_PROVIDER_IDS,
   pinConfiguredInstance,
   ProviderConfigError,
+  providerDisplayLabel,
   loadProviderRegistry,
   loadProviders,
   parseProviderIds,
@@ -51,6 +52,19 @@ describe('built-in provider lists', () => {
     expect(SELF_MANAGED).toHaveLength(2);
     for (const id of SELF_MANAGED) expect(DEFAULT_PROVIDER_IDS).toContain(id);
     expect(CLOUD_ONLY).not.toBe('');
+  });
+});
+
+describe('providerDisplayLabel', () => {
+  it('names the built-in providers like the web app (capability-presentation PROVIDER_NAMES)', () => {
+    expect(DEFAULT_PROVIDER_IDS.map(providerDisplayLabel)).toEqual(['GitHub', 'Bitbucket', 'GitLab']);
+  });
+
+  it('humanizes an unknown id', () => {
+    expect(providerDisplayLabel('prov-alpha')).toBe('Prov alpha');
+    expect(providerDisplayLabel('self_hosted_x')).toBe('Self hosted x');
+    expect(providerDisplayLabel('')).toBe('Unknown');
+    expect(providerDisplayLabel('constructor')).toBe('Constructor');
   });
 });
 

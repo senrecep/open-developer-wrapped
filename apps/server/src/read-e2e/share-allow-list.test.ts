@@ -4,9 +4,14 @@
 // name; the composer lists the private names behind the ordinals. MSW intercepts every fetch in this process with no
 // handlers and fails unhandled requests; a `request:start` listener proves nothing went out.
 import { createFetchHttpClient } from '@odw/provider-sdk';
+import { shareTextInventory } from '@odw/reports';
+import { Hono } from 'hono';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ShareKpiId, ShareResponse, WrappedFigure, WrappedScreen, WrappedViewModel } from '@odw/reports';
+import type { ApiEnv } from '../http/env.js';
+import { shareRoutes } from '../http/routes/share.js';
+import { providerDisplayLabel } from '../providers.js';
 import { createP2Harness, type P2Harness } from '../test-support/p2-harness.js';
 import { SHARE_MARKERS, SHARE_MARKER_PREFIX, SHARE_PRIVATE_NAMES, SHARE_PUBLIC_NAME, seedSharePersona } from '../test-support/share-persona.js';
 
@@ -130,6 +135,81 @@ describe('share allow-list over a marker database', () => {
     expect(body.share.topRepos.map((r) => ('name' in r.name ? r.name.name : null))).toEqual(top3.map((r) => r.label));
     expect(body.share.topRepos.map((r) => r.sharePermille)).toEqual(top3.map((r) => Math.round(r.share * 1000)));
     expect(outbound).toEqual([]);
+  });
+
+  describe('the card image', () => {
+    /** The text nodes of an SVG, entities decoded. */
+    const svgTexts = (svg: string): string[] =>
+      [...svg.matchAll(/<text\b[^>]*>([^<]*)<\/text>/g)].map((m) =>
+        (m[1] ?? '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&'),
+      );
+
+    /** Renders the card through the route with the rasteriser swapped for a capture, so the intermediate SVG is visible. */
+    async function cardSvg(query: string): Promise<string> {
+      let captured = '';
+      const app = new Hono<ApiEnv>().route(
+        '/share',
+        shareRoutes({
+          db: h.handle.db,
+          now: () => h.clock.now(),
+          renderPng: (svg) => {
+            captured = svg;
+            return Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+          },
+        }),
+      );
+      const res = await app.request(`/share/${reportId}/card.png${query}`);
+      expect(res.status).toBe(200);
+      return captured;
+    }
+
+    it.each([
+      ['the default options', ''],
+      ['one revealed name', '&reveal=1'],
+      ['every option at once', '&reveal=1,2,3&revealOrgs=1&activity=show&round=1&initials=1&hidePublic=1'],
+    ])('with %s, every card text is a share text or fixed chrome', async (_name, options) => {
+      const { share } = await getShare(options ? `?${options.slice(1)}` : '');
+      const allowed = new Set<string>([...shareTextInventory(share), 'ODW', 'Open Developer Wrapped']);
+      for (const p of share.providers ?? []) allowed.add(providerDisplayLabel(p.provider));
+      const isChrome = (t: string): boolean =>
+        /^Open Developer Wrapped · [^·]+ · generated \d{4}-\d{2}-\d{2}$/.test(t) || /^RECORD · [\d,.+~<>≥ ]+[- ]day streak$/.test(t);
+      for (const size of ['story', 'square', 'landscape'] as const) {
+        for (const theme of ['paper', 'night', 'survey'] as const) {
+          const svg = await cardSvg(`?size=${size}&theme=${theme}${options}`);
+          // The owner appears only when the composer asked for it.
+          if (!options.includes('revealOrgs')) expect(svg).not.toContain(SHARE_MARKERS.org);
+          for (const m of NEVER) expect(svg).not.toContain(m);
+          const texts = svgTexts(svg);
+          expect(texts.length).toBeGreaterThan(5);
+          for (const t of texts) {
+            const ok = allowed.has(t) || isChrome(t) || (t.endsWith('…') && [...allowed].some((a) => a.startsWith(t.slice(0, -1))));
+            expect(ok, `${size}/${theme}: unexpected card text ${JSON.stringify(t)}`).toBe(true);
+          }
+        }
+      }
+      expect(outbound).toEqual([]);
+    });
+
+    it('the default card carries no private name; one revealed ordinal shows that name only', async () => {
+      const plain = svgTexts(await cardSvg('?size=story&theme=paper')).join('\n');
+      expect(plain).not.toContain(SHARE_MARKER_PREFIX);
+      const one = svgTexts(await cardSvg('?size=story&theme=paper&reveal=1')).join('\n');
+      expect(one).toContain('zz-private-marker-1');
+      expect(one).not.toContain('zz-private-marker-2');
+      expect(one).not.toContain('zz-private-marker-3');
+    });
+
+    it('the real PNG endpoint answers through the API without any outbound request or log of the report', async () => {
+      const res = await h.get(`/api/share/${reportId}/card.png?size=landscape&theme=survey&reveal=1,2,3&revealOrgs=1`, cookie);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('image/png');
+      const png = Buffer.from(await res.arrayBuffer());
+      expect(png.readUInt32BE(16)).toBe(1200);
+      expect(png.readUInt32BE(20)).toBe(630);
+      expect(png.toString('latin1')).not.toContain(SHARE_MARKER_PREFIX);
+      expect(h.logs.join('\n')).not.toContain(SHARE_MARKER_PREFIX);
+      expect(outbound).toEqual([]);
+    });
   });
 
   it('nothing about the report is logged', async () => {

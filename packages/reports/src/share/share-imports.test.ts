@@ -25,13 +25,15 @@ function resolved(file: string, spec: string): string {
 }
 
 /** Allowed value imports of the web-facing modules; type-only imports may also name '@odw/domain' and the Wrapped types. */
-const VALUE_ALLOWED = new Set(['./types.js', './text.js', './names.js', '../archetype-names.js']);
+const CARD_MODULES = ['./card/index.js', './card/layout.js', './card/svg.js', './card/texts.js', './card/themes.js'];
+const VALUE_ALLOWED = new Set(['./types.js', './text.js', './names.js', '../archetype-names.js', ...CARD_MODULES]);
 const TYPE_ONLY_ALLOWED = new Set(['@odw/domain', '../wrapped-types.js']);
 
 describe('share modules for the web bundle', () => {
-  it.each(['index.ts', 'types.ts', 'text.ts', 'names.ts', '../archetype-names.ts'])('%s imports only the share leaf modules', (file) => {
+  it.each(['index.ts', 'types.ts', 'text.ts', 'names.ts', '../archetype-names.ts', 'card/index.ts', 'card/layout.ts', 'card/svg.ts', 'card/texts.ts', 'card/themes.ts'])('%s imports only the share leaf modules', (file) => {
     const specs = specifiers(file).map((x) => ({ ...x, spec: resolved(file, x.spec) }));
-    expect(specs.length).toBeGreaterThan(0);
+    // themes.ts is a leaf with no imports; every other module must show at least one to the parser.
+    if (file !== 'card/themes.ts') expect(specs.length).toBeGreaterThan(0);
     for (const { spec, typeOnly } of specs) {
       if (TYPE_ONLY_ALLOWED.has(spec)) expect(typeOnly, `${file}: ${spec} must be imported with "import type"`).toBe(true);
       else expect(VALUE_ALLOWED.has(spec), `${file}: ${spec}`).toBe(true);
@@ -39,7 +41,7 @@ describe('share modules for the web bundle', () => {
   });
 
   it('index.ts does not reach the builder', () => {
-    expect(specifiers('index.ts').map((s) => s.spec)).toEqual(['./types.js', './text.js']);
+    expect(specifiers('index.ts').map((s) => s.spec)).toEqual(['./types.js', './text.js', './card/index.js']);
   });
 
   it('the parser sees imports (control)', () => {

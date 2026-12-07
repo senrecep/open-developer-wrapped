@@ -1,4 +1,4 @@
-import type { ShareOptions } from "@odw/reports/share";
+import type { CardTheme, ShareOptions, ShareSize } from "@odw/reports/share";
 
 // Pure (no DOM, no auth client) so it can be unit-tested in node.
 
@@ -22,4 +22,13 @@ export function shareQueryString(o: ShareOptions): string {
   if (o.hideProviders) parts.push("hideProviders=1");
   if (o.activity !== "auto") parts.push(`activity=${o.activity}`);
   return parts.length === 0 ? "" : `?${parts.join("&")}`;
+}
+
+/**
+ * URL of the server-rendered card PNG (GET /api/share/:reportId/card.png). Size and theme come first and are always
+ * sent; the share options follow in the same normalized form as shareQueryString, so the image is the previewed card.
+ */
+export function cardPngUrl(reportId: string, options: ShareOptions, size: ShareSize, theme: CardTheme): string {
+  const rest = shareQueryString(options);
+  return `/api/share/${encodeURIComponent(reportId)}/card.png?size=${size}&theme=${theme}${rest === "" ? "" : `&${rest.slice(1)}`}`;
 }
