@@ -6,7 +6,8 @@
 #
 # Env: ODW_HOST_PORT (default 3999), ODW_CHECK_PROJECT (default odw-imagecheck-$$), ODW_HEALTH_TIMEOUT (s, default 180).
 # Asserts: non-root user, OCI version label, read-only root FS, healthy healthcheck, /secrets 0700 and key file 0600,
-# /backups owned by node with mode 0700, port published on 127.0.0.1 only, no sources/tests/maps/tsconfig/tsbuildinfo or dev-only packages in the image, and `odw admin create`
+# /backups owned by node with mode 0700, port published on 127.0.0.1 only, no sources/tests/maps/tsconfig/tsbuildinfo or dev-only packages in the image,
+# a loadable resvg binary with the vendored raster fonts, and `odw admin create`
 # via `docker compose exec` followed by a working sign-in. Always removes its containers and volumes.
 set -euo pipefail
 
@@ -84,6 +85,15 @@ leaks="$(dc exec -T odw sh -c '
 [ -z "$leaks" ] || fail "non-runtime files in image:
 $(echo "$leaks" | head -30)"
 ok "image holds dist and production dependencies only"
+
+# 6b. Share-card raster: the resvg native binary loads (pnpm installed the glibc optional package for this platform
+# and `pnpm deploy --prod` carried it) and the vendored OFL fonts are present, since the image has no system fonts.
+dc exec -T odw node -e "require('@resvg/resvg-js')" || fail "@resvg/resvg-js does not load in the image"
+for f in IBMPlexSans-Regular IBMPlexSans-Medium IBMPlexSans-SemiBold IBMPlexMono-Regular IBMPlexMono-Medium IBMPlexMono-SemiBold Fraunces-SemiBold; do
+  dc exec -T odw test -s "/app/server/assets/fonts/$f.ttf" || fail "missing /app/server/assets/fonts/$f.ttf"
+done
+dc exec -T odw test -s /app/server/assets/fonts/OFL.txt || fail "missing /app/server/assets/fonts/OFL.txt"
+ok "resvg loads; raster fonts under /app/server/assets/fonts"
 
 # 7. First-admin CLI on PATH, then a real sign-in through the HTTP API.
 pw="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')Aa1!"

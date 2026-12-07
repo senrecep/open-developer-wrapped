@@ -7,7 +7,9 @@
 //   2. the server and every deployed @odw workspace package carry no src/, *.test.*, tsconfig*.json or *.tsbuildinfo
 //      (their package.json `files` decide this, not a prune step);
 //   3. the server's dist/main.js and every @odw package's dist/ are present (so an unbuilt workspace cannot pass);
-//   4. @odw/db ships its migrations (at least one .sql file and meta/_journal.json).
+//   4. @odw/db ships its migrations (at least one .sql file and meta/_journal.json);
+//   5. the server ships its raster fonts (assets/fonts/*.ttf, OFL.txt and PROVENANCE.md, used by resvg for share-card
+//      PNGs) and nothing else under assets/.
 //
 //   node scripts/check-prod-tree.mjs                 deploy into a temp dir, check, remove it
 //   node scripts/check-prod-tree.mjs --tree <dir>     check an existing deploy output (no pnpm call)
@@ -29,6 +31,46 @@ export const DEV_ONLY_ENTRY =
 /** node_modules/.pnpm entry names that must not be in a production tree. */
 export function devOnlyEntries(entries) {
   return entries.filter((e) => DEV_ONLY_ENTRY.test(e)).sort();
+}
+
+/** Vendored OFL fonts the server's PNG renderer loads (apps/server/src/render/card-png.ts). */
+export const SERVER_FONT_FILES = Object.freeze([
+  "Fraunces-SemiBold.ttf",
+  "IBMPlexMono-Medium.ttf",
+  "IBMPlexMono-Regular.ttf",
+  "IBMPlexMono-SemiBold.ttf",
+  "IBMPlexSans-Medium.ttf",
+  "IBMPlexSans-Regular.ttf",
+  "IBMPlexSans-SemiBold.ttf",
+]);
+
+/** True for a file allowed below the server's assets/ folder: fonts/*.ttf plus the font licence and provenance. */
+export function isAllowedServerAsset(relPath) {
+  return /^fonts\/[A-Za-z0-9-]+\.ttf$/.test(relPath) || relPath === "fonts/OFL.txt" || relPath === "fonts/PROVENANCE.md";
+}
+
+function filesBelow(dir, base = dir, out = []) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) filesBelow(full, base, out);
+    else out.push(toPosix(relative(base, full)));
+  }
+  return out;
+}
+
+/** Problems with the server's assets/ folder in a deploy tree (missing fonts or files that are not font assets). */
+export function serverAssetProblems(tree) {
+  const assets = join(tree, "assets");
+  if (!existsSync(assets)) return [`${SERVER_PACKAGE}: assets/fonts missing (raster fonts for share-card PNGs)`];
+  const problems = [];
+  const present = new Set(filesBelow(assets));
+  for (const f of [...SERVER_FONT_FILES, "OFL.txt", "PROVENANCE.md"]) {
+    if (!present.has(`fonts/${f}`)) problems.push(`${SERVER_PACKAGE}: assets/fonts/${f} missing`);
+  }
+  for (const f of [...present].sort()) {
+    if (!isAllowedServerAsset(f)) problems.push(`${SERVER_PACKAGE}: unexpected asset assets/${f}`);
+  }
+  return problems;
 }
 
 /** True for a path segment or file name that is build input rather than runtime output. */
@@ -104,6 +146,7 @@ export function inspectTree(tree) {
 
   if (!existsSync(join(tree, "dist", "main.js"))) problems.push(`${SERVER_PACKAGE}: dist/main.js missing (build first)`);
   for (const p of nonRuntimeIn(tree)) problems.push(`${SERVER_PACKAGE}: non-runtime file ${p}`);
+  problems.push(...serverAssetProblems(tree));
 
   const packages = odwPackages(tree);
   for (const [name, dir] of [...packages].sort(([a], [b]) => a.localeCompare(b))) {

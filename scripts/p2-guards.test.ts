@@ -220,6 +220,7 @@ function deployTree(opts: { dirty?: boolean; leaks?: string[]; noMigrations?: bo
   const t = "out";
   put(`${t}/package.json`, "{}");
   put(`${t}/dist/main.js`, "");
+  for (const f of [...prodTree.SERVER_FONT_FILES, "OFL.txt", "PROVENANCE.md"]) put(`${t}/assets/fonts/${f}`, "");
   for (const e of ["better-auth@1.7.29", "zod@4.6.7", "react-native-x@1.0.0", ...(opts.leaks ?? [])]) {
     put(`${t}/node_modules/.pnpm/${e}/node_modules/.keep`);
   }
@@ -330,6 +331,22 @@ describe("check-prod-tree: tree inspection", () => {
       "@odw/db: migrations/*.sql missing",
       "@odw/db: migrations/meta/_journal.json missing",
     ]);
+  });
+
+  it("requires the server raster fonts and allows nothing else under assets/", () => {
+    const tree = deployTree();
+    rmSync(join(tree, "assets/fonts/IBMPlexMono-Regular.ttf"));
+    put("out/assets/fonts/extra.woff2", "");
+    put("out/assets/logo.png", "");
+    expect(prodTree.inspectTree(tree)).toEqual([
+      "@odw/server: assets/fonts/IBMPlexMono-Regular.ttf missing",
+      "@odw/server: unexpected asset assets/fonts/extra.woff2",
+      "@odw/server: unexpected asset assets/logo.png",
+    ]);
+    expect(prodTree.isAllowedServerAsset("fonts/IBMPlexSans-Regular.ttf")).toBe(true);
+    expect(prodTree.isAllowedServerAsset("fonts/OFL.txt")).toBe(true);
+    expect(prodTree.isAllowedServerAsset("fonts/PROVENANCE.md")).toBe(true);
+    expect(prodTree.isAllowedServerAsset("fonts/../x.ttf")).toBe(false);
   });
 
   it("rejects a directory that is not a deploy output", () => {

@@ -21,10 +21,15 @@ export const PROD_ALLOWED = Object.freeze([
   "CC0-1.0",
   "Unlicense",
   "Python-2.0",
+  // Climate Record redesign (maintainer acknowledgment required): the web fonts (@fontsource/ibm-plex-sans,
+  // @fontsource/ibm-plex-mono, @fontsource/fraunces) and the vendored server raster TTFs are OFL-1.1 and bundled
+  // unmodified; @resvg/resvg-js is MPL-2.0 (file-level copyleft) and is used unmodified as a prebuilt binary.
+  "OFL-1.1",
+  "MPL-2.0",
 ]);
 
-/** Development-only packages are never distributed, so weak copyleft and attribution licences are acceptable there. */
-export const DEV_ALLOWED = Object.freeze([...PROD_ALLOWED, "MPL-2.0", "CC-BY-4.0"]);
+/** Development-only packages are never distributed, so attribution licences are acceptable there as well. */
+export const DEV_ALLOWED = Object.freeze([...PROD_ALLOWED, "CC-BY-4.0"]);
 
 /** SPDX identifiers compare case-insensitively; the canonical spelling is kept for messages. */
 function canonicalSet(list) {

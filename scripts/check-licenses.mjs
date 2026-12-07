@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Licence audit (P6). Production dependencies (the image and the built web app) must use a licence from the
-// production allow-list; development-only dependencies may also use MPL-2.0 and CC-BY-4.0. Policy and SPDX handling
+// production allow-list (which includes OFL-1.1 fonts and the MPL-2.0 resvg binary, used unmodified); development-only
+// dependencies may also use CC-BY-4.0. Policy and SPDX handling
 // live in scripts/lib/licenses.mjs.
 //
 //   node scripts/check-licenses.mjs                                     (runs pnpm -r licenses list in the repo root)

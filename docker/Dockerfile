@@ -3,6 +3,10 @@
 #   docker build -f docker/Dockerfile -t odw:dev .
 # Node >= 25 images ship without corepack, so pnpm is installed with npm.
 
+# The build stage must run on the target architecture (docker buildx builds each platform natively or under
+# emulation, never cross-installs): pnpm installs only the optional native packages that match the build platform,
+# i.e. @resvg/resvg-js-linux-x64-gnu or @resvg/resvg-js-linux-arm64-gnu on this glibc (trixie) base, and
+# `pnpm deploy --prod` copies that same package into /out/server. scripts/check-image.sh step 6b loads it in the image.
 FROM node:26-trixie-slim AS build
 ENV CI=true
 # Toolchain for better-sqlite3 in case no prebuilt binary matches the platform.

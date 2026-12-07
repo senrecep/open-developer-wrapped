@@ -8,7 +8,8 @@
     "odw": "./dist/cli/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "assets"
   ],
   "scripts": {
     "build": "tsc -b",
@@ -27,6 +28,7 @@
     "@odw/provider-sdk": "workspace:*",
     "@odw/reports": "workspace:*",
     "@odw/sync": "workspace:*",
+    "@resvg/resvg-js": "2.6.2",
     "better-auth": "1.7.29",
     "better-sqlite3": "13.2.0",
     "croner": "11.0.1",

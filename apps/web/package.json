@@ -11,7 +11,12 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@base-ui/react": "1.9.0",
     "@better-auth/passkey": "1.7.29",
+    "@fontsource/fraunces": "5.3.1",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@fontsource/ibm-plex-sans": "5.3.1",
+    "@number-flow/react": "0.6.2",
     "better-auth": "1.7.29",
     "react": "19.3.1",
     "react-dom": "19.3.1",

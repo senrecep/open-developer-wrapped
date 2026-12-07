@@ -36,7 +36,12 @@ describe('isLicenseAllowed', () => {
     expect(isLicenseAllowed(id, 'dev')).toBe(true);
   });
 
-  it.each(['MPL-2.0', 'CC-BY-4.0'])('allows %s in development only', (id) => {
+  it.each(['OFL-1.1', 'MPL-2.0'])('allows %s in production (unmodified fonts and the prebuilt resvg binary)', (id) => {
+    expect(PROD_ALLOWED).toContain(id);
+    expect(isLicenseAllowed(id, 'prod')).toBe(true);
+  });
+
+  it.each(['CC-BY-4.0'])('allows %s in development only', (id) => {
     expect(DEV_ALLOWED).toContain(id);
     expect(isLicenseAllowed(id, 'dev')).toBe(true);
     expect(isLicenseAllowed(id, 'prod')).toBe(false);
@@ -83,8 +88,8 @@ describe('isLicenseAllowed', () => {
     expect(isLicenseAllowed('MIT OR GPL-3.0', 'prod')).toBe(true);
     expect(isLicenseAllowed('GPL-3.0 OR Apache-2.0', 'prod')).toBe(true);
     expect(isLicenseAllowed('GPL-3.0 OR AGPL-3.0', 'prod')).toBe(false);
-    expect(isLicenseAllowed('(MPL-2.0 OR GPL-3.0)', 'prod')).toBe(false);
-    expect(isLicenseAllowed('(MPL-2.0 OR GPL-3.0)', 'dev')).toBe(true);
+    expect(isLicenseAllowed('(CC-BY-4.0 OR GPL-3.0)', 'prod')).toBe(false);
+    expect(isLicenseAllowed('(CC-BY-4.0 OR GPL-3.0)', 'dev')).toBe(true);
   });
 
   it('AND needs every part', () => {
@@ -131,12 +136,12 @@ describe('auditLicenses', () => {
     expect(auditLicenses(prod, prod)).toEqual({ ok: true, violations: [] });
   });
 
-  it('allows MPL-2.0 in dev but not in prod', () => {
-    const devOnly = list(['axe-synthetic', '4.0.0', 'MPL-2.0']);
+  it('allows CC-BY-4.0 in dev but not in prod', () => {
+    const devOnly = list(['axe-synthetic', '4.0.0', 'CC-BY-4.0']);
     expect(auditLicenses(list(['react-synthetic', '19.0.0', 'MIT']), { ...list(['react-synthetic', '19.0.0', 'MIT']), ...devOnly }).ok).toBe(true);
     const inProd = auditLicenses(devOnly, devOnly);
     expect(inProd.ok).toBe(false);
-    expect(inProd.violations).toEqual([{ name: 'axe-synthetic', version: '4.0.0', license: 'MPL-2.0', scope: 'prod' }]);
+    expect(inProd.violations).toEqual([{ name: 'axe-synthetic', version: '4.0.0', license: 'CC-BY-4.0', scope: 'prod' }]);
   });
 
   it('flags UNKNOWN in dev', () => {
@@ -190,7 +195,7 @@ describe('listLicenses', () => {
 describe('check-licenses CLI', () => {
   it('exits 0 for an allowed tree', () => {
     const prod = list(['hono-synthetic', '4.0.0', 'MIT'], ['split-synthetic', '4.2.0', 'ISC']);
-    const r = runCli(prod, { ...prod, ...list(['axe-synthetic', '4.0.0', 'MPL-2.0']) });
+    const r = runCli(prod, { ...prod, ...list(['axe-synthetic', '4.0.0', 'CC-BY-4.0']) });
     expect(r.stderr).toBe('');
     expect(r.status).toBe(0);
     expect(r.stdout).toMatch(/check-licenses: ok/);
