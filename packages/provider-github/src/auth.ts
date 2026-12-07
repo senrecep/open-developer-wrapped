@@ -42,7 +42,16 @@ export const VALIDATION_CODE = {
   forbiddenScopePresent: 'forbidden_scope_present',
   missingScope: 'missing_scope',
   pendingApproval: 'pending_approval',
+  unknownResourceOwner: 'unknown_resource_owner',
 } as const;
+
+/** GitHub login syntax (users and organizations): letters, digits and single inner hyphens, at most 39 characters. */
+export const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+/** Natural-key part of a fine-grained token: the viewer's login and, when given, the resource owner (lower case). */
+export function fineGrainedScopeKey(login: string, resourceOwner?: string): string {
+  return resourceOwner === undefined ? `fg:${login}` : `fg:${login}:${resourceOwner.toLowerCase()}`;
+}
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const DEFAULT_DEVICE_INTERVAL_SEC = 5;
@@ -356,7 +365,14 @@ export class GithubAuth implements AuthStrategy {
       if (scopes !== null) {
         throw new ProviderFailure({ kind: 'Forbidden', cause: 'unknown', detail: VALIDATION_CODE.forbiddenScopePresent });
       }
-      out.credentialScopeKey = `fg:${user.login}`;
+      out.credentialScopeKey = fineGrainedScopeKey(user.login);
+      // Connect names the token's resource owner; sync-time validation (stored credentials) carries none.
+      if (creds.kind === 'token' && creds.resourceOwner !== undefined) {
+        const owner = await this.resourceOwner(creds, user.login, creds.resourceOwner, signal);
+        out.credentialScopeKey = fineGrainedScopeKey(user.login, owner);
+        out.legacyCredentialScopeKey = fineGrainedScopeKey(user.login);
+        out.resourceOwner = owner;
+      }
     } else if (method === AUTH_METHOD.classic) {
       if (scopes === null || !scopes.includes('repo')) {
         throw new ProviderFailure({ kind: 'Forbidden', cause: 'missing_scope', detail: VALIDATION_CODE.missingScope });
@@ -370,6 +386,31 @@ export class GithubAuth implements AuthStrategy {
       creds.kind === 'oauth' ? creds.tokens.expiresAt : (parseTokenExpiration(res.headers['github-authentication-token-expiration']) ?? creds.expiresAt);
     if (expiresAt !== undefined) out.expiresAt = expiresAt;
     return out;
+  }
+
+  /**
+   * The canonical login of a fine-grained token's resource owner: the viewer itself, or a user or organization that
+   * exists (GET /users/{login}). A malformed or unknown owner fails with `unknown_resource_owner`; the owner is never
+   * logged.
+   */
+  private async resourceOwner(creds: Credentials, viewer: string, raw: string, signal: AbortSignal): Promise<string> {
+    const owner = raw.trim();
+    const unknown = () => new ProviderFailure({ kind: 'Forbidden', cause: 'unknown', detail: VALIDATION_CODE.unknownResourceOwner });
+    if (!GITHUB_LOGIN_RE.test(owner) || owner.includes('--') || owner.endsWith('-')) throw unknown();
+    if (owner.toLowerCase() === viewer.toLowerCase()) return viewer;
+    throwIfAborted(signal);
+    const res = await this.ctx.deps.http.send(
+      this.authorize({ method: 'GET', url: this.ctx.apiUrl(`/users/${encodeURIComponent(owner)}`), headers: {} }, creds),
+      signal,
+    );
+    if (res.status === 404) throw unknown();
+    if (res.status === 401) throw new ProviderFailure({ kind: 'AuthExpired', refreshable: false });
+    if (res.status === 429 || res.status >= 500) {
+      throw new ProviderFailure(res.status === 429 ? { kind: 'RateLimited', scope: 'unknown', retryAfterMs: 60_000 } : { kind: 'Transient', status: res.status, retryable: true });
+    }
+    if (res.status !== 200) throw new ProviderFailure({ kind: 'InvalidResponse', detail: `http_${res.status}` });
+    const found = parseOrThrow(restUser, parseJson(res.bodyText, 'user'), 'user');
+    return found.login;
   }
 
   authorize(req: HttpRequest, creds: Credentials): HttpRequest {

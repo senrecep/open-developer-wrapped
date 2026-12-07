@@ -160,6 +160,22 @@ const P8_REF_HISTORY_AUTHORS = `
 const P8_REF_HISTORY_ANCHOR = `
               committer @include(if: $full) {`;
 
+/**
+ * The multi fine-grained token delta: the fine-grained method asks for its resource owner, and `GET /users/{username}`
+ * (connect-time owner check) follows `/user/installations` in the allow-list.
+ */
+function withResourceOwnerDelta(m: Record<string, unknown>): Record<string, unknown> {
+  const methods = (m['authMethods'] as Array<Record<string, unknown>>).map((d) => {
+    if (d['id'] !== 'fine_grained_pat') return d;
+    const { tokenLabel, ...rest } = d;
+    return { ...rest, tokenLabel, extraFields: ['resourceOwner'] };
+  });
+  const routes = [...(m['allowedRoutes'] as Array<Record<string, unknown>>)];
+  const at = routes.findIndex((r) => r['pathPattern'] === '/user/installations');
+  routes.splice(at + 1, 0, { category: 'read', method: 'GET', pathPattern: '/users/{username}' });
+  return { ...m, authMethods: methods, allowedRoutes: routes };
+}
+
 describe('the github.com manifest is unchanged', () => {
   it('deep-equals the b758eaa snapshot after GHES factories were built (plus the P8 contract range)', () => {
     // Build GHES manifests first: a route mapper that mutated the shared cloud objects would show up here.
@@ -167,7 +183,7 @@ describe('the github.com manifest is unchanged', () => {
     createGithubProvider({ baseUrl: 'https://ghe2.example.com/api/v3' });
     const snapshot = readJson('cloud-manifest-b758eaa.json') as Record<string, unknown>;
     expect(snapshot['contractVersion']).toBe('^1.0.0');
-    expect(JSON.parse(JSON.stringify(githubManifest))).toEqual({ ...snapshot, contractVersion: '^1.2.0' });
+    expect(JSON.parse(JSON.stringify(githubManifest))).toEqual(withResourceOwnerDelta({ ...snapshot, contractVersion: '^1.2.0' }));
     expect(githubProvider.manifest).toBe(githubManifest);
     expect(githubManifest.defaultBaseUrl).toBe('https://api.github.com');
     expect(githubManifest.authOrigin).toBe('https://github.com');

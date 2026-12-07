@@ -14,6 +14,7 @@ describe('allowed routes', () => {
       'GET read api /user/emails',
       'GET read api /user/repos',
       'GET read api /user/installations',
+      'GET read api /users/{username}',
       'GET read api /user/installations/{installation_id}/repositories',
       'GET read api /repos/{owner}/{repo}',
       'GET read api /repos/{owner}/{repo}/branches',

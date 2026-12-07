@@ -43,6 +43,9 @@ const AUTH_METHODS: AuthMethodDescriptor[] = [
     id: AUTH_METHOD.fineGrained,
     kind: 'token',
     tokenLabel: 'Fine-grained personal access token (read-only)',
+    // GitHub offers no endpoint that names a fine-grained token's resource owner, so the user enters it: one
+    // connection per owner (their own account, or an organization) of the same GitHub account.
+    extraFields: ['resourceOwner'],
     expiry: 'optional',
     requiredScopes: [],
     access: 'read_only',
@@ -92,6 +95,8 @@ const ALLOWED_ROUTES: AllowedRoute[] = [
     page: PAGE,
   }),
   read('/user/installations', PAGED),
+  // Connect-time check that a fine-grained token's resource owner (another user or an organization) exists.
+  read('/users/{username}'),
   read('/user/installations/{installation_id}/repositories', PAGED),
   read('/repos/{owner}/{repo}'),
   ...repoScoped('/branches', PAGED),

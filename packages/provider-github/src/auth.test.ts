@@ -71,6 +71,50 @@ describe('validate', () => {
     });
   });
 
+  describe('fine-grained resource owner', () => {
+    const viewer = { login: 'octocat-1', id: 10001, node_id: 'U_kgDOAAAnEQ', type: 'User', name: null };
+    const userEx = { request: { method: 'GET', url: `${API}/user` }, response: { status: 200, body: viewer } } as const;
+    const withOwner = (resourceOwner: string): Credentials => ({ ...(tokenCredentials() as Extract<Credentials, { kind: 'token' }>), resourceOwner });
+
+    it('the viewer as owner: key carries the canonical login, no extra request', async () => {
+      useExchanges([userEx]);
+      const { auth, deps } = setup();
+      const v = await auth.validate(withOwner(' OCTOCAT-1 '), signal());
+      expect(v.credentialScopeKey).toBe('fg:octocat-1:octocat-1');
+      expect(v.legacyCredentialScopeKey).toBe('fg:octocat-1');
+      expect(v.resourceOwner).toBe('octocat-1');
+      expect(deps.requests).toHaveLength(1);
+    });
+
+    it('an organization owner is confirmed with GET /users/{login} and keyed in lower case', async () => {
+      useExchanges([
+        userEx,
+        { request: { method: 'GET', url: `${API}/users/Example-Org` }, response: { status: 200, body: { login: 'Example-Org', id: 20001, node_id: 'O_kgDOAABOIQ', type: 'Organization' } } },
+      ]);
+      const { auth } = setup();
+      const v = await auth.validate(withOwner('Example-Org'), signal());
+      expect(v.credentialScopeKey).toBe('fg:octocat-1:example-org');
+      expect(v.resourceOwner).toBe('Example-Org');
+    });
+
+    it('an unknown owner (404) or a malformed one fails with unknown_resource_owner', async () => {
+      useExchanges([userEx, { request: { method: 'GET', url: `${API}/users/nobody-here` }, response: { status: 404, body: { message: 'Not Found' } } }]);
+      const { auth } = setup();
+      const unknown = { kind: 'Forbidden', cause: 'unknown', detail: 'unknown_resource_owner' };
+      expect(await failure(auth.validate(withOwner('nobody-here'), signal()))).toEqual(unknown);
+      useExchanges([userEx]);
+      for (const bad of ['-x', 'a--b', 'x-', 'a/b', 'a'.repeat(40), '../user']) {
+        expect(await failure(auth.validate(withOwner(bad), signal()))).toEqual(unknown);
+      }
+    });
+
+    it('validateConnection reports unknown_resource_owner as a check code', async () => {
+      useExchanges([userEx, { request: { method: 'GET', url: `${API}/users/nobody-here` }, response: { status: 404, body: { message: 'Not Found' } } }]);
+      const { adapter } = setup(withOwner('nobody-here'));
+      expect(await adapter.validateConnection(signal())).toEqual({ ok: false, code: 'unknown_resource_owner' });
+    });
+  });
+
   it('a classic token entered as a fine-grained PAT is rejected (x-oauth-scopes present)', async () => {
     useFixtures('validate-classic-on-fine-grained');
     const { auth, adapter } = setup(tokenCredentials(AUTH_METHOD.fineGrained, SYNTHETIC.classic));

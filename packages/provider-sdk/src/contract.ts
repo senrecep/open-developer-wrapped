@@ -156,7 +156,7 @@ export type AuthMethodDescriptor =
       id: string;
       kind: 'token';
       tokenLabel: string;
-      extraFields?: Array<'email' | 'username'>;
+      extraFields?: Array<'email' | 'username' | 'resourceOwner'>;
       expiry: 'mandatory' | 'optional' | 'none';
       requiredScopes: string[];
       forbiddenScopes?: string[];
@@ -192,6 +192,14 @@ export interface ProviderAccount {
 export interface AuthValidation {
   account: ProviderAccount;
   credentialScopeKey: string;
+  /**
+   * The key an earlier version stored for this kind of credential, when the key format changed (a GitHub fine-grained
+   * token was keyed by login alone before it carried its resource owner). A connection still under it may be
+   * re-keyed to `credentialScopeKey` on reconnect.
+   */
+  legacyCredentialScopeKey?: string;
+  /** The account or organization the credential was issued for, when the user named one (`resourceOwner` field). */
+  resourceOwner?: string;
   scopes?: string[];
   expiresAt?: InstantUtc;
 }

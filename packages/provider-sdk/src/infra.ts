@@ -33,6 +33,8 @@ export type Credentials =
       /** Extra fields some token kinds need (AuthMethodDescriptor.extraFields). */
       email?: string;
       username?: string;
+      /** Account or organization the token was issued for; checked on connect, never stored with the credential. */
+      resourceOwner?: string;
       expiresAt?: InstantUtc;
     };
 
