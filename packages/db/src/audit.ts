@@ -91,7 +91,7 @@ export interface AuditFinish {
    * `anonymous` actor_kind into `owner`/`user`. The triggers reject any other change.
    */
   actor?: { kind: 'owner' | 'user'; id: string } | null;
-  /** Fills target_id when it was still NULL. */
+  /** Fills target_id when it was still NULL and never anonymised (a tombstoned target stays anonymous). */
   targetId?: string | null;
 }
 
@@ -103,8 +103,8 @@ export function finishAuditEvent(sqlite: Database.Database, id: string, f: Audit
         `UPDATE audit_events SET outcome = ?, finished_at = ?,
            actor_kind = CASE WHEN ? IS NOT NULL AND actor_kind = 'anonymous' AND actor_id IS NULL AND actor_tombstone IS NULL
              THEN ? ELSE actor_kind END,
-           actor_id = CASE WHEN actor_id IS NULL AND actor_tombstone IS NULL THEN ? ELSE actor_id END,
-           target_id = coalesce(target_id, ?)
+           actor_id = CASE WHEN actor_id IS NULL AND actor_tombstone IS NULL AND actor_kind = 'anonymous' THEN ? ELSE actor_id END,
+           target_id = CASE WHEN target_id IS NULL AND target_tombstone IS NULL THEN ? ELSE target_id END
          WHERE id = ? AND outcome = 'started'`,
       )
       .run(

@@ -45,12 +45,12 @@ WHEN NOT (
     (
       OLD.`outcome` = 'started' AND NEW.`outcome` IN ('ok', 'denied', 'error') AND NEW.`finished_at` IS NOT NULL
       AND NEW.`actor_tombstone` IS OLD.`actor_tombstone` AND NEW.`target_tombstone` IS OLD.`target_tombstone`
-      AND (NEW.`actor_id` IS OLD.`actor_id` OR (OLD.`actor_id` IS NULL AND OLD.`actor_tombstone` IS NULL))
+      AND (NEW.`actor_id` IS OLD.`actor_id` OR (OLD.`actor_id` IS NULL AND OLD.`actor_tombstone` IS NULL AND OLD.`actor_kind` = 'anonymous'))
       AND (
         NEW.`actor_kind` IS OLD.`actor_kind`
         OR (OLD.`actor_kind` = 'anonymous' AND OLD.`actor_id` IS NULL AND NEW.`actor_kind` IN ('owner', 'user'))
       )
-      AND (NEW.`target_id` IS OLD.`target_id` OR OLD.`target_id` IS NULL)
+      AND (NEW.`target_id` IS OLD.`target_id` OR (OLD.`target_id` IS NULL AND OLD.`target_tombstone` IS NULL))
     )
     OR (
       odw_audit_guard() IS 'anonymise' AND NEW.`outcome` IS OLD.`outcome` AND NEW.`finished_at` IS OLD.`finished_at`

@@ -85,6 +85,8 @@ export interface P2Harness {
   service: ConnectionsService;
   /** The audit log shared by the app, the connections service and the credential source. */
   audit: AuditLog;
+  /** The Better Auth instance the app uses (tests may stub its session read). */
+  auth: ReturnType<typeof createAuth>;
   logger: Logger;
   /** Raw pino output lines. */
   logs: string[];
@@ -279,6 +281,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     factory,
     service,
     audit,
+    auth,
     logger,
     logs,
     bodies,

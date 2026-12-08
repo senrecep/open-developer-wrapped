@@ -124,6 +124,18 @@ describe('audit_events append-only triggers', () => {
     ).toThrow(/append-only/);
   });
 
+  it('finishing never fills actor_id on a system row (only an anonymous actor becomes known)', () => {
+    const { handle } = fresh();
+    const s = handle.sqlite;
+    insertAuditEvent(s, row({ id: 'sys', actorKind: 'system', actorId: null }));
+    expect(finishAuditEvent(s, 'sys', { outcome: 'ok', finishedAt: '2026-06-01T00:00:01.000Z', actor: { kind: 'owner', id: 'u1' } })).toBe(true);
+    expect(listAuditEvents(s, { limit: 1 })[0]).toMatchObject({ actorKind: 'system', actorId: null });
+    insertAuditEvent(s, row({ id: 'sys2', ts: '2026-06-01T00:00:02.000Z', actorKind: 'system', actorId: null }));
+    expect(() =>
+      s.prepare("UPDATE audit_events SET outcome = 'ok', finished_at = 'x', actor_id = 'u1' WHERE id = 'sys2'").run(),
+    ).toThrow(/append-only/);
+  });
+
   it('a connection without the guard function cannot update or delete audit rows at all (fails closed)', () => {
     const { handle, path } = fresh();
     insertAuditEvent(handle.sqlite, row());
@@ -183,6 +195,23 @@ describe('audit anonymisation', () => {
     anonymiseAuditAccounts(s, null, () => 'tomb');
     expect(finishAuditEvent(s, 'wipe', { outcome: 'ok', finishedAt: '2026-06-01T00:00:01.000Z', actor: { kind: 'owner', id: 'u1' } })).toBe(true);
     expect(listAuditEvents(s, { limit: 1 })[0]).toMatchObject({ outcome: 'ok', actorId: null, actorTombstone: 'tomb' });
+  });
+
+  it('a started row whose user target was anonymised mid-action keeps the target tombstoned when finalised', () => {
+    const { handle } = fresh();
+    const s = handle.sqlite;
+    insertAuditEvent(s, row({ id: 't', actorId: 'u2', targetKind: 'user', targetId: 'u1' }));
+    anonymiseAuditAccounts(s, 'u1', () => 'tomb-t');
+    expect(finishAuditEvent(s, 't', { outcome: 'ok', finishedAt: '2026-06-01T00:00:01.000Z', targetId: 'u1' })).toBe(true);
+    expect(listAuditEvents(s, { limit: 1 })[0]).toMatchObject({ outcome: 'ok', targetId: null, targetTombstone: 'tomb-t' });
+    // The trigger itself refuses to refill a tombstoned target, even from a hand-written UPDATE.
+    insertAuditEvent(s, row({ id: 't2', ts: '2026-06-01T00:00:02.000Z', actorId: 'u2', targetKind: 'user', targetId: 'u3' }));
+    anonymiseAuditAccounts(s, 'u3', () => 'tomb-t2');
+    expect(() =>
+      s
+        .prepare("UPDATE audit_events SET outcome = 'ok', finished_at = 'x', target_id = 'u3' WHERE id = 't2'")
+        .run(),
+    ).toThrow(/append-only/);
   });
 
   it('"Delete everything" keeps audit rows with tombstones and empties audit_ip_raw', () => {

@@ -6,7 +6,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import type { AuditSetting } from '../audit/actions.js';
-import { audited, auditRoute, createAuditLog, type AuditLog } from '../audit/audit-log.js';
+import { audited, auditRoute, auditUnavailableResponse, createAuditLog, type AuditLog } from '../audit/audit-log.js';
 import { classifyUserAgent, runWithAuditContext, setAuditActor, type AuditActor } from '../audit/context.js';
 import { mountGuarded, ownerGuard, requireOwnerRole } from './access.js';
 import {
@@ -362,7 +362,15 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     if (path === '/sign-out') {
       // The session is read before it ends, so the row names who signed out. Without a session there is nothing to end
       // and nothing to record: an anonymous caller must not be able to write audit rows at will.
-      const session = await auth.getSession(c.req.raw.headers).catch(() => null);
+      // A failed session read is not "no session": with the audit log on, ending a real session unrecorded would fail
+      // open, so the caller retries instead.
+      let session: Awaited<ReturnType<typeof auth.getSession>>;
+      try {
+        session = await auth.getSession(c.req.raw.headers);
+      } catch (err) {
+        if (audit.enabled) return auditUnavailableResponse(c);
+        throw err;
+      }
       if (session === null) return stripSessionTokens(await authHandler(request));
       setAuditActor(session.user);
       return audited(c, audit, { action: 'auth.logout' }, async () => stripSessionTokens(await authHandler(request)));

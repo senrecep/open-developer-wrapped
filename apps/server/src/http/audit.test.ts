@@ -2,7 +2,7 @@
 // row cannot be written (the action does not run), and the owner-only GET /api/owner/audit. Connection actions are
 // covered in connections/audit.test.ts. Nothing leaves the process.
 import { user } from '@odw/db';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { auditRows, blockAuditInserts } from '../test-support/audit.js';
 import { ADMIN, createP2Harness, type P2Harness } from '../test-support/p2-harness.js';
 import { seedDataset } from '../test-support/seed.js';
@@ -104,6 +104,21 @@ describe('audited actions', () => {
 });
 
 describe('fail-closed audit: no row, no action', () => {
+  it('a sign-out whose session read fails answers 503 audit_unavailable and does not end the session unrecorded', async () => {
+    const { h } = harness();
+    const cookie = await h.signIn();
+    const before = rowsOf(h, 'auth.logout').length;
+    const spy = vi.spyOn(h.auth, 'getSession').mockRejectedValueOnce(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }));
+    const res = await h.post('/api/auth/sign-out', {}, cookie);
+    spy.mockRestore();
+    expect(res.status).toBe(503);
+    expect(await res.text()).toBe('{"error":"audit_unavailable"}');
+    expect(res.headers.get('retry-after')).toBe('2');
+    expect(rowsOf(h, 'auth.logout')).toHaveLength(before);
+    // The session survived: an owner route still answers with the same cookie.
+    expect((await h.get('/api/me', cookie)).status).toBe(200);
+  });
+
   it('answers 503 audit_unavailable on every audited route and changes nothing', async () => {
     const { h } = harness();
     const cookie = await h.signIn();
@@ -120,6 +135,7 @@ describe('fail-closed audit: no row, no action', () => {
       ['POST', '/api/account/passkeys/delete', { id: 'x', password: ADMIN.password }],
       ['POST', '/api/account/export', { password: ADMIN.password }],
       ['POST', '/api/account/delete-everything', { password: ADMIN.password, confirm: 'DELETE EVERYTHING' }],
+      ['PUT', '/api/connections/probe-id/opt-ins/probe-capability', {}],
       ['PUT', '/api/repos/settings', {}],
       ['POST', '/api/repos/groups', {}],
       ['DELETE', '/api/repos/groups/probe-id', {}],
