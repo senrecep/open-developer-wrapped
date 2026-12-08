@@ -5,6 +5,8 @@ export {
   MigrationForeignKeyError,
   openDatabase,
   runMigrations,
+  schemaIsCurrent,
+  setBusyTimeout,
   type DatabaseHandle,
   type DbExecutor,
   type OdwDatabase,
@@ -148,6 +150,16 @@ export {
   streamDomainExport,
   type OdwExport,
 } from './export.js';
+export {
+  currentDbLock,
+  DB_MAINTENANCE_LOCK,
+  newLockOwnerId,
+  releaseDbLock,
+  renewDbLock,
+  tryAcquireDbLock,
+  type DbLockOptions,
+  type DbLockState,
+} from './db-lock.js';
 export { deleteEverything, wipeableTables, WipeIncompleteError, type DeleteEverythingResult } from './wipe.js';
 export {
   checkpointTruncate,

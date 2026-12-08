@@ -128,7 +128,7 @@ describe('deleteEverything', () => {
     const dbPath = join(dir, 'data', 'odw.db');
     const migrations = handle.sqlite.prepare('SELECT count(*) AS n FROM "__drizzle_migrations"').get() as { n: number };
     const r = deleteEverything(handle);
-    expect(r.tablesCleared).toBe(sqliteTables().length - 1);
+    expect(r.tablesCleared).toBe(sqliteTables().length - 2);
     for (const t of sqliteTables()) {
       const n = (handle.sqlite.prepare(`SELECT count(*) AS n FROM "${t}"`).get() as { n: number }).n;
       expect(n, t).toBe(t === '__drizzle_migrations' ? migrations.n : 0);
@@ -219,7 +219,7 @@ describe('deleteEverything', () => {
     reader.sqlite.prepare('SELECT count(*) AS n FROM developer').get();
     reader.sqlite.exec('COMMIT');
     reader.close();
-    expect(deleteEverything(handle).tablesCleared).toBe(sqliteTables().length - 1);
+    expect(deleteEverything(handle).tablesCleared).toBe(sqliteTables().length - 2);
     for (const f of readdirSync(join(dir, 'data'))) {
       expect(readFileSync(join(dir, 'data', f)).includes(Buffer.from(MARKER, 'utf8')), f).toBe(false);
     }
@@ -279,7 +279,7 @@ describe('backups', () => {
     expect(inspectBackup(path)).toEqual({ integrity: 'ok', migrationCount: bundledMigrationCount(), keyIds: ['key-one'], livePublications: 0 });
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(readdirSync(backupDir())).toEqual(['odw-2026-07-04.db']);
-    expect(bundledMigrationCount()).toBe(12);
+    expect(bundledMigrationCount()).toBe(13);
   });
 
   it('refuses a missing file and reports a damaged one', () => {

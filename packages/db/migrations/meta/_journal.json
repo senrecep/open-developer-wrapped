@@ -85,6 +85,13 @@
       "when": 1796754905718,
       "tag": "0011_owner_user_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796756986351,
+      "tag": "0012_job_lease_maintenance_lock",
+      "breakpoints": true
     }
   ]
 }

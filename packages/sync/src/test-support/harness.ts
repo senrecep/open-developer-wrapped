@@ -32,7 +32,7 @@ import {
 } from '@odw/provider-sdk';
 import { createFakeClock, type FakeClock } from '@odw/provider-sdk/testkit';
 import { createSyncEngine } from '../engine.js';
-import type { TestableSyncEngine } from '../types.js';
+import type { SyncLeaseOptions, TestableSyncEngine } from '../types.js';
 
 export const PROVIDER = 'synthetic-provider';
 export const BASE_URL = 'https://api.example.test';
@@ -467,12 +467,25 @@ export interface Harness {
   /** The current engine: created on first use with the harness options, replaced by `newEngine()`. */
   readonly engine: TestableSyncEngine;
   /** Creates a new engine over the current database and makes it the current one (a process restart). */
-  newEngine(limits?: EngineOptions['limits'], commitWalk?: EngineOptions['commitWalk']): TestableSyncEngine;
+  newEngine(
+    limits?: EngineOptions['limits'],
+    commitWalk?: EngineOptions['commitWalk'],
+    overrides?: EngineOverrides,
+  ): TestableSyncEngine;
+  /** Opens another handle on the same database file (a second process); closed by `close()`. */
+  openHandle(): DatabaseHandle;
   addConnection(id: string, opts?: ConnectionOptions): void;
   count(table: string): number;
   /** Closes and reopens the database file (simulates a process restart). */
   reopen(): void;
   close(): void;
+}
+
+/** Lets a test run a second engine as another process would: its own database handle, clock and lease. */
+export interface EngineOverrides {
+  db?: OdwDatabase;
+  clock?: FakeClock;
+  lease?: SyncLeaseOptions;
 }
 
 export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, options: EngineOptions = {}): Harness {
@@ -495,6 +508,7 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, op
     }),
   };
   let current: TestableSyncEngine | undefined;
+  const extras: DatabaseHandle[] = [];
   const h: Harness = {
     dir,
     handle,
@@ -507,17 +521,24 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, op
       current ??= h.newEngine(options.limits, options.commitWalk);
       return current;
     },
-    newEngine(limits, commitWalk) {
-      current = createSyncEngine({
+    newEngine(limits, commitWalk, overrides = {}) {
+      const engine = createSyncEngine({
         ...(commitWalk ? { commitWalk } : {}),
-        db: h.handle.db,
+        db: overrides.db ?? h.handle.db,
         registry,
         providerDeps: () => Promise.resolve({} as ProviderDeps),
-        clock,
+        clock: overrides.clock ?? clock,
         logger: silentLogger,
         ...(limits ? { limits } : {}),
+        ...(overrides.lease ? { lease: overrides.lease } : {}),
       });
-      return current;
+      if (overrides.db === undefined) current = engine;
+      return engine;
+    },
+    openHandle() {
+      const extra = openDatabase(path);
+      extras.push(extra);
+      return extra;
     },
     addConnection(id, opts = {}) {
       const s = h.handle.sqlite;
@@ -561,6 +582,7 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, op
       current = undefined;
     },
     close() {
+      for (const extra of extras.splice(0)) extra.close();
       h.handle.close();
       rmSync(dir, { recursive: true, force: true });
     },

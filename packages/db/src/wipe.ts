@@ -31,21 +31,30 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-/** Names of the tables `deleteEverything` empties: every table except `__drizzle_migrations` and SQLite internals. */
+/**
+ * Tables a wipe keeps: migration bookkeeping, and the cross-process maintenance lock, which the wipe itself holds while
+ * it runs (emptying it would let another process start a backup or VACUUM in the middle of the wipe). Neither holds
+ * user data.
+ */
+const KEPT_TABLES = ['__drizzle_migrations', 'maintenance_lock'];
+
+/** Names of the tables `deleteEverything` empties: every table except {@link KEPT_TABLES} and SQLite internals. */
 export function wipeableTables(handle: Pick<DatabaseHandle, 'sqlite'>): string[] {
   return (
     handle.sqlite
       .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name <> '__drizzle_migrations' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
       )
       .all() as Array<{ name: string }>
-  ).map((r) => r.name);
+  )
+    .map((r) => r.name)
+    .filter((n) => !KEPT_TABLES.includes(n));
 }
 
 /**
  * Deletes all rows from every application table in one IMMEDIATE transaction (foreign keys are checked at commit),
  * resets AUTOINCREMENT counters, then checkpoints the WAL, VACUUMs and checkpoints again so the file and the WAL hold
- * no deleted content. The schema and the applied-migration list stay.
+ * no deleted content. The schema, the applied-migration list and the maintenance lock rows stay.
  *
  * Only the final checkpoint decides: when it reports busy (another connection holds a read snapshot) the deleted
  * pages may still be in the main file, and `WipeIncompleteError` is thrown after the delete. The first checkpoint only

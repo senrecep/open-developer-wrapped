@@ -41,7 +41,8 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
   language_stat: { omitColumns: [] },
   contribution_day: { omitColumns: [] },
   sync_run: { omitColumns: [] },
-  sync_job: { omitColumns: [] },
+  /** The lease columns (P1.5) only describe which process runs a job right now: not exported. */
+  sync_job: { omitColumns: ['lease_owner', 'lease_expires_at', 'heartbeat_at'] },
   sync_checkpoint: { omitColumns: [] },
   sync_issue: { omitColumns: [] },
   coverage_item: { omitColumns: [] },
@@ -54,8 +55,8 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
 
 /**
  * Tables never exported: Better Auth state (users, sessions, credential accounts with password hashes and OAuth
- * tokens, verification values, passkeys, rate-limit counters), ODW step-up tokens, encrypted provider tokens, and
- * migration bookkeeping.
+ * tokens, verification values, passkeys, rate-limit counters), ODW step-up tokens, encrypted provider tokens, the
+ * cross-process maintenance lock, and migration bookkeeping.
  */
 export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   '__drizzle_migrations',
@@ -67,6 +68,7 @@ export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   'rate_limit',
   'step_up_token',
   'provider_credential',
+  'maintenance_lock',
 ];
 
 /** Approximate size of one emitted chunk; rows are batched so the writer is not called once per row. */

@@ -238,7 +238,7 @@ function issue(id: string, connectionId: string, repositoryId: string | null, co
 }
 
 describe('migrations folder', () => {
-  it('holds only the P1, P2, P4, P5, P8, account-security, multi-connection, public-page, fine-grained owner and role migrations: P3 adds none, P5 adds only 0004, P8 only 0005 and 0006, ACC only 0007, P8-A31 only 0008, public pages only 0009, resource owner only 0010, owner/user roles only 0011', () => {
+  it('holds only the P1, P2, P4, P5, P8, account-security, multi-connection, public-page, fine-grained owner, role and lease migrations: P3 adds none, P5 adds only 0004, P8 only 0005 and 0006, ACC only 0007, P8-A31 only 0008, public pages only 0009, resource owner only 0010, owner/user roles only 0011, job leases and the maintenance lock only 0012', () => {
     expect(readdirSync(MIGRATIONS_FOLDER).filter((f) => f.endsWith('.sql')).sort()).toEqual([
       '0000_init.sql',
       '0001_p2_sync.sql',
@@ -252,6 +252,7 @@ describe('migrations folder', () => {
       '0009_public_publication.sql',
       '0010_fg_resource_owner.sql',
       '0011_owner_user_roles.sql',
+      '0012_job_lease_maintenance_lock.sql',
     ]);
     expect(readdirSync(join(MIGRATIONS_FOLDER, 'meta')).sort()).toEqual([
       '0000_snapshot.json',
@@ -266,6 +267,7 @@ describe('migrations folder', () => {
       '0009_snapshot.json',
       '0010_snapshot.json',
       '0011_snapshot.json',
+      '0012_snapshot.json',
       '_journal.json',
     ]);
   });

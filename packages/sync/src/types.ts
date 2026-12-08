@@ -41,6 +41,27 @@ export interface SyncEngineDeps {
    * with more stored commits than this in the last 365 days switches to the author-filtered walk, default 20,000.
    */
   commitWalk?: { boundaryK?: number; maxPagesOverride?: number; filteredThresholdPerYear?: number };
+  /**
+   * Job leases (P1.5, process roles `web` and `worker`). Absent (role `all`, the default): one process owns the queue,
+   * `start()` puts every `running` job back in the queue and nothing else changes. Present: every claim records this
+   * engine as the job's lease owner, the lease is renewed while the job runs, a `running` job of another owner is
+   * taken over only after its lease expired, the queue is polled for jobs other processes enqueued, and
+   * `cancelRun`/`cancelConnection` also stop (and wait for) jobs another process runs.
+   */
+  lease?: SyncLeaseOptions;
+}
+
+export interface SyncLeaseOptions {
+  /** Opaque, unique id of this engine (never a hostname). */
+  owner: string;
+  /** Lease length; a job whose lease is not renewed for this long may be taken over. Default 60 s. */
+  ttlMs?: number;
+  /** Lease renewal interval while a job runs. Default 15 s. */
+  heartbeatMs?: number;
+  /** Queue poll interval: new jobs from other processes, cancellations, expired leases. Default 1 s. */
+  pollMs?: number;
+  /** Longest `cancelRun`/`cancelConnection` wait for another process to let go of a cancelled job. Default 30 s. */
+  cancelWaitMs?: number;
 }
 
 export interface RunView {

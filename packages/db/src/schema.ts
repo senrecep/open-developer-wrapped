@@ -1134,6 +1134,14 @@ export const syncJob = sqliteTable(
     createdAt: text('created_at').default(nowIso).notNull(),
     updatedAt: text('updated_at').default(nowIso).notNull(),
     finishedAt: text('finished_at'),
+    /**
+     * Lease of a running job (P1.5): the opaque id of the engine that claimed it, when the lease ends unless renewed,
+     * and the last heartbeat. NULL while the job is not running, and on every row an engine without leases (process
+     * role `all`) claims. Another worker may take a `running` job over only once `lease_expires_at` has passed.
+     */
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: text('lease_expires_at'),
+    heartbeatAt: text('heartbeat_at'),
   },
   (t) => [
     check('sync_job_state_check', inList(t.state, SYNC_JOB_STATES)),
@@ -1363,3 +1371,17 @@ export const publication = sqliteTable(
     instantCheck('publication_instants_check', [t.createdAt, t.updatedAt, t.revokedAt]),
   ],
 );
+
+/**
+ * Database-wide maintenance lock (P1.5): one row per lock name while it is held. Backups, VACUUM, the daily maintenance
+ * run and "Delete everything" take the `db` lock so that two processes (role `web` and `worker`) never run them at the
+ * same time. `owner` is an opaque random id of the holding process; a holder that died leaves the row until
+ * `expires_at`, after which anyone may take it over. Holds no user data and is not emptied by a wipe.
+ */
+export const maintenanceLock = sqliteTable('maintenance_lock', {
+  name: text('name').primaryKey(),
+  holder: text('holder').notNull(),
+  owner: text('owner').notNull(),
+  acquiredAt: text('acquired_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+});

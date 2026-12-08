@@ -78,6 +78,19 @@ function hasPendingMigrations(sqlite: Database.Database, migrationsFolder: strin
   return last === undefined || Number(last.at) < newest;
 }
 
+/**
+ * True when every migration bundled in `migrationsFolder` has been applied. Read-only: unlike {@link runMigrations} it
+ * never writes, so a process that must not migrate (role `worker`) can wait on it.
+ */
+export function schemaIsCurrent(sqlite: Database.Database, migrationsFolder: string = MIGRATIONS_FOLDER): boolean {
+  return !hasPendingMigrations(sqlite, migrationsFolder);
+}
+
+/** Changes the connection's busy_timeout (e.g. lowered after the migrations ran with the default). */
+export function setBusyTimeout(sqlite: Database.Database, ms: number): void {
+  sqlite.pragma(`busy_timeout = ${Math.max(0, Math.trunc(ms))}`);
+}
+
 /** `PRAGMA foreign_key_check` rows as stable keys (child table, child rowid, foreign key index). */
 function foreignKeyViolations(sqlite: Database.Database): Set<string> {
   const rows = sqlite.pragma('foreign_key_check') as { table: string; rowid: number | null; parent: string; fkid: number }[];
