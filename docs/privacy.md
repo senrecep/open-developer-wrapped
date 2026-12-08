@@ -312,7 +312,8 @@ The API also takes a `scope` (`POST /api/account/delete-everything`, field `scop
 
 When the instance has accounts besides the owner (OAuth sign-in, see [env-reference.md](env-reference.md)), an
 `"instance"` deletion also deletes those accounts and needs a second phrase, `"confirmInstance": "DELETE ALL ACCOUNTS"`;
-without it the request is refused with `400 {"error": "confirm_instance_required"}`.
+without it the request is refused with `400 {"error": "confirm_instance_required"}`. The settings page does not
+ask for this phrase yet, so in that case send the request through the API.
 
 What it does **not** delete:
 

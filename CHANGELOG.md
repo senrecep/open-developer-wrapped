@@ -23,8 +23,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 - New environment variables `ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, `ODW_PROCESS_ROLE`, `ODW_OWNER_PROFILE_SLUG`
   and `ODW_ANALYTICS_SINK` are reserved for a later hosted mode. They are validated at startup (an invalid value stops
   the server with an error naming the variable) but not used yet; the defaults keep the current behavior.
-  `ODW_PROCESS_ROLE` and `ODW_ANALYTICS_SINK` are now used, and `ODW_PUBLIC_LOOKUP=on` or `ODW_PUBLIC_SIGNUP=on`
-  turns the audit log on (`ODW_AUDIT`), see "Added".
+  `ODW_PROCESS_ROLE` and `ODW_ANALYTICS_SINK` are now used, `ODW_PUBLIC_LOOKUP=on` or `ODW_PUBLIC_SIGNUP=on`
+  turns the audit log on (`ODW_AUDIT`), and `ODW_PUBLIC_SIGNUP=on` lets a first OAuth sign-in create a `user` account,
+  see "Added".
 - Re-attributing commits after an alias change (adding, confirming or rejecting an alias) no longer runs as one
   database transaction: it writes in page-sized steps, so web requests never wait long behind it. It is therefore no
   longer atomic. If it stops part-way (a crash or restart), the dashboard can show some commits attributed under the
