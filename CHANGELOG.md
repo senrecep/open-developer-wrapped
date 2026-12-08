@@ -9,6 +9,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-08
+
 - A connection scoped to your own account no longer shows a redundant "(login)" suffix in its name; organization-scoped
   connections of the same login keep their owner.
 - The dashboard now follows the Wrapped rules. The longest streak reads "may be longer" (and "at least" in the
