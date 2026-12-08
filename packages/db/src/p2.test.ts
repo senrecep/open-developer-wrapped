@@ -235,8 +235,14 @@ describe('credentials expiry normalisation', () => {
 });
 
 describe('developersRepo.ensurePrimary', () => {
-  it('creates one developer linked to the admin user with the configured timezone and then reuses it', () => {
-    handle.db.insert(user).values({ id: 'u1', name: 'Admin Person', email: 'admin@example.com' }).run();
+  it('never links a user row that is not the owner', () => {
+    handle.db.insert(user).values({ id: 'u0', name: 'Not Owner', email: 'user@example.com' }).run();
+    const id = developersRepo.ensurePrimary(handle.db);
+    expect(handle.db.select().from(developer).all()).toEqual([expect.objectContaining({ id, userId: null, displayName: 'Developer' })]);
+  });
+
+  it('creates one developer linked to the owner with the configured timezone and then reuses it', () => {
+    handle.db.insert(user).values({ id: 'u1', name: 'Admin Person', email: 'admin@example.com', role: 'owner' }).run();
     settings.set(handle.db, SETTING_KEYS.timezone, 'Europe/Berlin');
     const id = developersRepo.ensurePrimary(handle.db);
     expect(developersRepo.ensurePrimary(handle.db)).toBe(id);

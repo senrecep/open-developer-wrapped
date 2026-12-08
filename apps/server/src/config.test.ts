@@ -290,4 +290,62 @@ describe('loadConfig', () => {
       }
     });
   });
+
+  describe('capability flags', () => {
+    it('default to the self-host behaviour: every flag off, role all, no owner slug, no analytics', () => {
+      expect(loadConfig({}, '/').config.capabilities).toEqual({
+        publicLookup: false,
+        publicSignup: false,
+        processRole: 'all',
+        ownerProfileSlug: null,
+        analyticsSink: 'off',
+      });
+    });
+
+    it('treats empty values as unset (compose passes unset variables as "")', () => {
+      const env = { ODW_PUBLIC_LOOKUP: '', ODW_PUBLIC_SIGNUP: ' ', ODW_PROCESS_ROLE: '', ODW_OWNER_PROFILE_SLUG: '', ODW_ANALYTICS_SINK: '' };
+      expect(loadConfig(env, '/').config.capabilities).toEqual({
+        publicLookup: false,
+        publicSignup: false,
+        processRole: 'all',
+        ownerProfileSlug: null,
+        analyticsSink: 'off',
+      });
+    });
+
+    it('parses every accepted value, trimmed and case-insensitive', () => {
+      const env = { ODW_PUBLIC_LOOKUP: 'on', ODW_PUBLIC_SIGNUP: ' ON ', ODW_PROCESS_ROLE: 'Worker', ODW_OWNER_PROFILE_SLUG: 'octocat', ODW_ANALYTICS_SINK: 'umami' };
+      expect(loadConfig(env, '/').config.capabilities).toEqual({
+        publicLookup: true,
+        publicSignup: true,
+        processRole: 'worker',
+        ownerProfileSlug: 'octocat',
+        analyticsSink: 'umami',
+      });
+      expect(loadConfig({ ODW_PROCESS_ROLE: 'web', ODW_PUBLIC_LOOKUP: 'off' }, '/').config.capabilities).toMatchObject({ processRole: 'web', publicLookup: false });
+      expect(loadConfig({ ODW_OWNER_PROFILE_SLUG: 'example-org-2' }, '/').config.capabilities.ownerProfileSlug).toBe('example-org-2');
+    });
+
+    it.each([
+      [{ ODW_PUBLIC_LOOKUP: '1' }, 'ODW_PUBLIC_LOOKUP must be one of on, off'],
+      [{ ODW_PUBLIC_LOOKUP: 'true' }, 'ODW_PUBLIC_LOOKUP'],
+      [{ ODW_PUBLIC_SIGNUP: 'yes' }, 'ODW_PUBLIC_SIGNUP must be one of on, off'],
+      [{ ODW_PROCESS_ROLE: 'both' }, 'ODW_PROCESS_ROLE must be one of all, web, worker'],
+      [{ ODW_ANALYTICS_SINK: 'plausible' }, 'ODW_ANALYTICS_SINK must be one of off, umami'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'Octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: '-octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'octocat-' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'octo/cat' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'a'.repeat(65) }, 'ODW_OWNER_PROFILE_SLUG'],
+    ])('rejects %j', (env, fragment) => {
+      expect(() => loadConfig(env, '/')).toThrow(ConfigError);
+      expect(() => loadConfig(env, '/')).toThrow(fragment);
+    });
+
+    it('accepts a 64-character slug and never echoes a rejected value', () => {
+      expect(loadConfig({ ODW_OWNER_PROFILE_SLUG: 'a'.repeat(64) }, '/').config.capabilities.ownerProfileSlug).toBe('a'.repeat(64));
+      expect(() => loadConfig({ ODW_OWNER_PROFILE_SLUG: 'Secret-Value' }, '/')).not.toThrow(/Secret-Value/);
+      expect(() => loadConfig({ ODW_PROCESS_ROLE: 'Secret-Value' }, '/')).not.toThrow(/Secret-Value/);
+    });
+  });
 });

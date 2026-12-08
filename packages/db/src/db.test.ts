@@ -270,18 +270,22 @@ describe('settings and setup state', () => {
 });
 
 describe('users', () => {
-  it('counts admins (role defaults to admin)', () => {
-    expect(users.countAdmins(handle.db)).toBe(0);
+  it('counts owners; a user row defaults to the least privileged role', () => {
+    expect(users.countOwners(handle.db)).toBe(0);
     handle.db
       .insert(user)
-      .values({ id: 'u1', name: 'Admin', email: 'you@example.com', updatedAt: new Date() })
+      .values({ id: 'u1', name: 'Other', email: 'other@example.com', updatedAt: new Date() })
       .run();
-    expect(users.countAdmins(handle.db)).toBe(1);
+    expect(handle.db.select({ role: user.role }).from(user).get()).toEqual({ role: 'user' });
+    expect(users.countOwners(handle.db)).toBe(0);
     handle.db
       .insert(user)
-      .values({ id: 'u2', name: 'Other', email: 'other@example.com', role: 'member', updatedAt: new Date() })
+      .values({ id: 'u2', name: 'Owner', email: 'you@example.com', role: 'owner', updatedAt: new Date() })
       .run();
-    expect(users.countAdmins(handle.db)).toBe(1);
+    expect(users.countOwners(handle.db)).toBe(1);
+    expect(() =>
+      handle.db.insert(user).values({ id: 'u3', name: 'Old', email: 'old@example.com', role: 'admin', updatedAt: new Date() }).run(),
+    ).toThrow(/CHECK constraint failed/);
     expect(users.countAll(handle.db)).toBe(2);
   });
 });

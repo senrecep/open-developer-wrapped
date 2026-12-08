@@ -26,7 +26,7 @@ export interface WrappedRouteDeps {
 
 /**
  * `/api/wrapped` (P5, contract K3): create, list, read and delete frozen Wrapped snapshots. Database only: no engine,
- * no provider call. Admin-only (mounted behind requireSession + requireAdmin); writes are JSON-only app-wide.
+ * no provider call. Owner-only (mounted behind the owner guard); writes are JSON-only app-wide.
  */
 export function wrappedRoutes(deps: WrappedRouteDeps): Hono<ApiEnv> {
   const r = new Hono<ApiEnv>();

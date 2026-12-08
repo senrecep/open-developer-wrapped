@@ -37,15 +37,15 @@ const groupSchema = z
 const invalidBody = () => new ConnectionError(400, 'invalid_body');
 
 /**
- * `/api/repos/*`: the repository list (any signed-in user) and its settings (admin). The writes only change how the
+ * `/api/repos/*`: the repository list and its settings (owner only, like every route under it). The writes only change how the
  * stored data is read: commit scope per repository, exclusion, groups. Nothing here calls a provider.
  */
-export function repoRoutes(db: DbExecutor, requireAdmin: MiddlewareHandler<ApiEnv>): Hono<ApiEnv> {
+export function repoRoutes(db: DbExecutor, requireOwner: MiddlewareHandler<ApiEnv>): Hono<ApiEnv> {
   const r = new Hono<ApiEnv>();
 
   r.get('/', (c) => c.json(listRepos(db)));
 
-  r.put('/settings', requireAdmin, (c) =>
+  r.put('/settings', requireOwner, (c) =>
     handle(c, async () => {
       const parsed = settingsSchema.safeParse(await jsonBody(c));
       if (!parsed.success) throw invalidBody();
@@ -59,7 +59,7 @@ export function repoRoutes(db: DbExecutor, requireAdmin: MiddlewareHandler<ApiEn
     }),
   );
 
-  r.post('/groups', requireAdmin, (c) =>
+  r.post('/groups', requireOwner, (c) =>
     handle(c, async () => {
       const parsed = groupSchema.safeParse(await jsonBody(c));
       if (!parsed.success) throw invalidBody();
@@ -74,7 +74,7 @@ export function repoRoutes(db: DbExecutor, requireAdmin: MiddlewareHandler<ApiEn
     }),
   );
 
-  r.delete('/groups/:id', requireAdmin, (c) =>
+  r.delete('/groups/:id', requireOwner, (c) =>
     handle(c, async () => {
       await jsonBody(c);
       const groupId = c.req.param('id');
@@ -83,7 +83,7 @@ export function repoRoutes(db: DbExecutor, requireAdmin: MiddlewareHandler<ApiEn
     }),
   );
 
-  r.patch('/:id', requireAdmin, (c) =>
+  r.patch('/:id', requireOwner, (c) =>
     handle(c, async () => {
       const parsed = patchSchema.safeParse(await jsonBody(c));
       if (!parsed.success) throw invalidBody();

@@ -1,5 +1,5 @@
 import { passkey } from '@better-auth/passkey';
-import { authSchema, type OdwDatabase } from '@odw/db';
+import { authSchema, type OdwDatabase, type UserRole } from '@odw/db';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
@@ -82,7 +82,8 @@ export interface AuthSessionUser {
   id: string;
   name: string;
   email: string;
-  role: string;
+  /** `owner` for the instance owner; anything unexpected reads as the least privileged `user`. */
+  role: UserRole;
 }
 
 export interface AuthSession {
@@ -239,7 +240,7 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
     },
     user: {
       additionalFields: {
-        role: { type: 'string', required: false, input: false, defaultValue: 'admin' },
+        role: { type: 'string', required: false, input: false, defaultValue: 'user' },
       },
     },
     // Better Auth's password-checking session endpoints sit outside the login throttle, so a stolen session could use
@@ -371,7 +372,7 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       if (!s) return null;
       const u = s.user as { id: string; name: string; email: string; role?: unknown };
       return {
-        user: { id: u.id, name: u.name, email: u.email, role: typeof u.role === 'string' ? u.role : 'admin' },
+        user: { id: u.id, name: u.name, email: u.email, role: u.role === 'owner' ? 'owner' : 'user' },
         sessionId: s.session.id,
       };
     },

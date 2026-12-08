@@ -38,7 +38,7 @@ function latin1Period(vm: ShareViewModel): string {
 
 /**
  * `/api/share` (P6, §11.5): the allow-list share view of a stored Wrapped. Database only: no engine, no provider call.
- * Admin-only (mounted behind requireSession + requireAdmin): the response also carries the composer's private details.
+ * Owner-only (mounted behind the owner guard): the response also carries the composer's private details.
  * Every answer is `Cache-Control: no-store`. Nothing about the report is logged.
  *
  * GET `/:reportId?reveal=1,3&hidePublic=0&revealOrgs=0&round=0&initials=0&hideProviders=0&activity=auto`:

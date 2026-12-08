@@ -195,8 +195,8 @@ The monthly report (`GET /api/reports/monthly/:yyyy-mm`) is computed live on eac
 
 ### Access
 
-Every Wrapped and report route is **admin-only**, like the dashboard: without a session the API answers
-`401 {"error":"unauthorized"}`, and a signed-in user who is not the admin gets `403 {"error":"forbidden"}`. Snapshot
+Every Wrapped and report route is **owner-only**, like the dashboard: without a session the API answers
+`401 {"error":"unauthorized"}`, and a signed-in user who is not the owner gets `403 {"error":"forbidden"}`. Snapshot
 ids are random UUIDs. There is no public or unauthenticated link to a Wrapped.
 
 ### Deleting a snapshot

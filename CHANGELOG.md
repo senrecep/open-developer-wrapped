@@ -9,6 +9,21 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+### Changed
+
+- **Behavior change:** the account role is renamed: the instance owner's role is now `owner` (it was `admin`), and
+  any other account has the role `user` (it was `member`; no release creates one). The session payload
+  (`GET /api/auth/get-session`) reports `"role": "owner"` for the account created by the setup wizard or
+  `odw admin create`. The upgrade migration renames the stored role in place; sessions, passkeys and the password
+  are kept, so nobody has to sign in again. The CLI command keeps its name `odw admin create`.
+- Every API route now requires the owner role unless it is on a short public allow-list (health check, setup status
+  and the setup-token account creation, sign-in, session and sign-out, and published public pages and cards).
+  `GET /api/me` joins the owner-only routes; it previously answered any signed-in account. A self-hosted instance
+  has only the owner account, so nothing changes in use.
+- New environment variables `ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, `ODW_PROCESS_ROLE`, `ODW_OWNER_PROFILE_SLUG`
+  and `ODW_ANALYTICS_SINK` are reserved for a later hosted mode. They are validated at startup (an invalid value stops
+  the server with an error naming the variable) but not used yet; the defaults keep the current behavior.
+
 ## [1.2.5] - 2026-12-08
 
 ### Fixed

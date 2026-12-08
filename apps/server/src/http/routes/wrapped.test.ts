@@ -99,7 +99,7 @@ describe('access', () => {
 
   it.each(ROUTES)('%s %s answers 403 for a non-admin', async (method, path, body) => {
     const { h, cookie } = await setup();
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     const res = await h.send(method, path, body, cookie);
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'forbidden' });

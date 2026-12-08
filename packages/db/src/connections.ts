@@ -53,16 +53,16 @@ import { NON_TERMINAL_JOB_STATES } from './sync-jobs.js';
 
 export const developersRepo = {
   /**
-   * The single developer profile (ODW is single-user). Created on first use and linked to the admin user when one
+   * The single developer profile (ODW is single-user). Created on first use and linked to the owner user when one
    * exists; the timezone comes from the `app.timezone` setting when that is a valid IANA name.
    */
   ensurePrimary(db: DbExecutor): DeveloperId {
     const existing = db.select({ id: developer.id }).from(developer).orderBy(asc(developer.createdAt), asc(developer.id)).get();
     if (existing) return asDeveloperId(existing.id);
-    const admin = db
+    const owner = db
       .select({ id: user.id, name: user.name })
       .from(user)
-      .where(eq(user.role, 'admin'))
+      .where(eq(user.role, 'owner'))
       .orderBy(asc(user.createdAt), asc(user.id))
       .get();
     const tz = settings.get(db, SETTING_KEYS.timezone);
@@ -70,8 +70,8 @@ export const developersRepo = {
     db.insert(developer)
       .values({
         id,
-        userId: admin?.id ?? null,
-        displayName: admin?.name ?? 'Developer',
+        userId: owner?.id ?? null,
+        displayName: owner?.name ?? 'Developer',
         timezone: typeof tz === 'string' && isValidTimeZone(tz) ? tz : null,
       })
       .run();

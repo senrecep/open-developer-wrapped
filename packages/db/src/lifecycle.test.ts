@@ -47,7 +47,7 @@ const MARKER = 'zz-lifecycle-marker';
 
 function seed(): void {
   const { db } = handle;
-  db.insert(user).values({ id: 'u1', name: 'Admin', email: 'admin@example.com', role: 'admin' }).run();
+  db.insert(user).values({ id: 'u1', name: 'Admin', email: 'admin@example.com', role: 'owner' }).run();
   db.insert(account).values({ id: 'a1', accountId: 'u1', providerId: 'credential', userId: 'u1', password: `hash-${MARKER}` }).run();
   db.insert(developer).values({ id: 'dev-1', displayName: `Dev ${MARKER}` }).run();
   db.insert(providerAccount)
@@ -279,7 +279,7 @@ describe('backups', () => {
     expect(inspectBackup(path)).toEqual({ integrity: 'ok', migrationCount: bundledMigrationCount(), keyIds: ['key-one'], livePublications: 0 });
     expect(readFileSync(path).equals(before)).toBe(true);
     expect(readdirSync(backupDir())).toEqual(['odw-2026-07-04.db']);
-    expect(bundledMigrationCount()).toBe(11);
+    expect(bundledMigrationCount()).toBe(12);
   });
 
   it('refuses a missing file and reports a damaged one', () => {

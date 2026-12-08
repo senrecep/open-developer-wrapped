@@ -114,7 +114,7 @@ describe('GET /api/share/:reportId through the API', () => {
 
   it('403 for a non-admin', async () => {
     const id = await createReport();
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     const res = await h.get(`/api/share/${id}`, cookie);
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'forbidden' });
@@ -241,7 +241,7 @@ describe('GET /api/share/:reportId/card.png through the API', () => {
 
   it('403 for a non-admin', async () => {
     const id = await createReport();
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     const res = await h.get(`/api/share/${id}/card.png?size=square&theme=paper`, cookie);
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'forbidden' });

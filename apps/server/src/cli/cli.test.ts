@@ -63,7 +63,7 @@ describe('odw admin create', () => {
     withDb((h) => {
       expect(users.countAll(h.db)).toBe(1);
       const row = h.sqlite.prepare(`SELECT email, role FROM "user"`).get() as { email: string; role: string };
-      expect(row).toEqual({ email: 'admin@example.com', role: 'admin' });
+      expect(row).toEqual({ email: 'admin@example.com', role: 'owner' });
       const acc = h.sqlite.prepare(`SELECT provider_id, password FROM account`).get() as { provider_id: string; password: string };
       expect(acc.provider_id).toBe('credential');
       expect(acc.password).not.toContain(PASSWORD);

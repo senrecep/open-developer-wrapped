@@ -66,7 +66,34 @@ export interface ServerConfig {
    * 1-100,000). Null keeps each provider's own default.
    */
   commitWalkMaxPages: number | null;
+  /**
+   * Hosted-mode capability flags (ODW_PUBLIC_LOOKUP, ODW_PUBLIC_SIGNUP, ODW_PROCESS_ROLE, ODW_OWNER_PROFILE_SLUG,
+   * ODW_ANALYTICS_SINK). All default to the self-host behaviour; nothing reads them yet.
+   */
+  capabilities: Capabilities;
 }
+
+export const PROCESS_ROLES = ['all', 'web', 'worker'] as const;
+export type ProcessRole = (typeof PROCESS_ROLES)[number];
+export const ANALYTICS_SINKS = ['off', 'umami'] as const;
+export type AnalyticsSink = (typeof ANALYTICS_SINKS)[number];
+
+/** Typed capability flags. The defaults (every flag off, role `all`, no slug) keep a self-hosted instance unchanged. */
+export interface Capabilities {
+  /** ODW_PUBLIC_LOOKUP=on|off (default off). */
+  publicLookup: boolean;
+  /** ODW_PUBLIC_SIGNUP=on|off (default off). */
+  publicSignup: boolean;
+  /** ODW_PROCESS_ROLE=all|web|worker (default all). */
+  processRole: ProcessRole;
+  /** ODW_OWNER_PROFILE_SLUG: lowercase slug, or null when unset. */
+  ownerProfileSlug: string | null;
+  /** ODW_ANALYTICS_SINK=off|umami (default off). */
+  analyticsSink: AnalyticsSink;
+}
+
+/** Lowercase letters, digits and inner hyphens, 1-64 characters. */
+const OWNER_PROFILE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
 /** Default ODW_FILTERED_MODE_THRESHOLD (commits per year). */
 export const DEFAULT_FILTERED_MODE_THRESHOLD = 20_000;
@@ -102,6 +129,11 @@ const envSchema = z.object({
   ODW_DB_SIZE_WARN_MB: optionalString,
   ODW_FILTERED_MODE_THRESHOLD: optionalString,
   ODW_COMMIT_WALK_MAX_PAGES: optionalString,
+  ODW_PUBLIC_LOOKUP: optionalString,
+  ODW_PUBLIC_SIGNUP: optionalString,
+  ODW_PROCESS_ROLE: optionalString,
+  ODW_OWNER_PROFILE_SLUG: optionalString,
+  ODW_ANALYTICS_SINK: optionalString,
 });
 
 export class ConfigError extends Error {
@@ -165,6 +197,28 @@ function parseIntegerVar(name: string, raw: string | undefined, fallback: number
     throw new ConfigError(max === Number.MAX_SAFE_INTEGER ? `${name} must be at least ${min}` : `${name} must be between ${min} and ${max}`);
   }
   return n;
+}
+
+/** Parses an optional enumerated variable (trimmed, case-insensitive); unset means `fallback`. */
+function parseChoice<T extends string>(name: string, raw: string | undefined, choices: readonly T[], fallback: T): T {
+  if (raw === undefined) return fallback;
+  const v = raw.trim().toLowerCase();
+  if (!(choices as readonly string[]).includes(v)) throw new ConfigError(`${name} must be one of ${choices.join(', ')}`);
+  return v as T;
+}
+
+function parseCapabilities(e: z.infer<typeof envSchema>): Capabilities {
+  const slug = e.ODW_OWNER_PROFILE_SLUG?.trim();
+  if (slug !== undefined && !OWNER_PROFILE_SLUG_RE.test(slug)) {
+    throw new ConfigError('ODW_OWNER_PROFILE_SLUG must be 1-64 lowercase letters, digits or inner hyphens');
+  }
+  return {
+    publicLookup: parseChoice('ODW_PUBLIC_LOOKUP', e.ODW_PUBLIC_LOOKUP, ['on', 'off'], 'off') === 'on',
+    publicSignup: parseChoice('ODW_PUBLIC_SIGNUP', e.ODW_PUBLIC_SIGNUP, ['on', 'off'], 'off') === 'on',
+    processRole: parseChoice('ODW_PROCESS_ROLE', e.ODW_PROCESS_ROLE, PROCESS_ROLES, 'all'),
+    ownerProfileSlug: slug ?? null,
+    analyticsSink: parseChoice('ODW_ANALYTICS_SINK', e.ODW_ANALYTICS_SINK, ANALYTICS_SINKS, 'off'),
+  };
 }
 
 /**
@@ -241,6 +295,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   } catch {
     throw new ConfigError('ODW_MAINTENANCE_CRON is not a valid cron expression');
   }
+  const capabilities = parseCapabilities(e);
   const clients = providerClientsFromEnv(providers, env);
   const providerClientIds: Record<string, string> = {};
   const providerClientSecrets: Record<string, string> = {};
@@ -284,6 +339,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     dbSizeWarnMb,
     filteredModeThreshold,
     commitWalkMaxPages,
+    capabilities,
   };
   const blank = (v: string | undefined) => (v === undefined || v.trim() === '' ? undefined : v);
   const secrets: SecretEnv = {

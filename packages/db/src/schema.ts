@@ -115,6 +115,10 @@ function inList(col: AnySQLiteColumn, values: readonly string[]): SQL {
   return sql`${col} IN (${sql.raw(values.map((v) => `'${v}'`).join(','))})`;
 }
 
+/** Values of `user.role`. */
+export const USER_ROLES = ['owner', 'user'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
 const nowMs = sql`(cast(unixepoch('subsecond') * 1000 as integer))`;
 const nowIso = sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`;
 
@@ -124,8 +128,9 @@ const nowIso = sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`;
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * Better Auth `user`. `role` is an ODW column with a DB default of 'admin': ODW is single-user, so every
- * user created through the setup wizard is the admin without the server having to set the field.
+ * Better Auth `user`. `role` is an ODW column: `owner` is the instance owner, created only by the setup wizard
+ * (`POST /api/setup/admin`) and `odw admin create`, which both set it explicitly. Every other row defaults to the
+ * least privileged `user` (migration 0011 renamed the earlier `admin`/`member` values).
  */
 export const user = sqliteTable(
   'user',
@@ -140,9 +145,9 @@ export const user = sqliteTable(
       .default(nowMs)
       .$onUpdate(() => new Date())
       .notNull(),
-    role: text('role').default('admin').notNull(),
+    role: text('role').default('user').notNull(),
   },
-  (t) => [check('user_role_check', inList(t.role, ['admin', 'member']))],
+  (t) => [check('user_role_check', inList(t.role, USER_ROLES))],
 );
 
 export const session = sqliteTable(

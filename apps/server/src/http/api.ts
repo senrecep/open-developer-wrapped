@@ -4,6 +4,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
+import { mountGuarded, ownerGuard, requireOwnerRole } from './access.js';
 import {
   AUTH_ALLOWED_ROUTES,
   AUTH_BASE_PATH,
@@ -100,6 +101,9 @@ export interface ReadDeps {
 }
 
 type Env = ApiEnv;
+
+/** Owner-only route prefixes: every path below them, matched or not, is behind the owner guard. */
+const OWNER_PREFIXES = ['/dashboard', '/wrapped', '/share', '/publications', '/reports', '/repos', '/account', '/providers', '/connections', '/sync', '/identity'];
 
 export const API_BODY_LIMIT_BYTES = 64 * 1024;
 
@@ -223,16 +227,11 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   );
   api.use('*', requireJsonWrites);
 
-  const requireSession: MiddlewareHandler<Env> = async (c, next) => {
-    const session = await auth.getSession(c.req.raw.headers);
-    if (!session) return c.json({ error: 'unauthorized' }, 401);
-    c.set('session', session);
-    return next();
-  };
-  const requireAdmin: MiddlewareHandler<Env> = async (c, next) => {
-    if (c.get('session').user.role !== 'admin') return c.json({ error: 'forbidden' }, 403);
-    return next();
-  };
+  // Default deny: every route registered on `owner` is mounted behind the owner guard at the end of this function
+  // (401 without a session, 403 for a non-owner). Only the routes in access.ts PUBLIC_API_ROUTES are registered on
+  // `api` directly.
+  const owner = new Hono<Env>();
+  const requireOwner = ownerGuard((headers) => auth.getSession(headers));
 
   const backupConfirmed = () => {
     const s = setupState.get(db);
@@ -324,11 +323,11 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     return c.json({ ok: true }, 201);
   });
 
-  api.get('/setup/key', requireSession, requireAdmin, (c) =>
+  owner.get('/setup/key', (c) =>
     c.json({ keyId: keyInfo.keyId, source: keyInfo.source, path: keyInfo.path, backupConfirmed: backupConfirmed() }),
   );
 
-  api.post('/setup/key/confirm-backup', requireSession, requireAdmin, async (c) => {
+  owner.post('/setup/key/confirm-backup', async (c) => {
     try {
       await readJson(c);
     } catch (err) {
@@ -340,7 +339,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     return c.json({ ok: true });
   });
 
-  api.post('/setup/complete', requireSession, requireAdmin, async (c) => {
+  owner.post('/setup/complete', async (c) => {
     let body: unknown;
     try {
       body = await readJson(c);
@@ -356,18 +355,17 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     return c.json({ ok: true });
   });
 
-  // --- Session routes ----------------------------------------------------------------------------------------
-  api.get('/me', requireSession, (c) => {
+  // --- Session routes (owner: /me also returns the instance timezone) -----------------------------------------
+  owner.get('/me', (c) => {
     const { user } = c.get('session');
     return c.json({ user: { id: user.id, name: user.name, email: user.email }, timezone: setupState.get(db).timezone });
   });
 
   // Dashboard and repository settings read the database only (no engine, no provider call). They expose connection
-  // and repository data, so like /connections they are admin-only (the instance has one admin; sign-up is disabled).
+  // and repository data, so like /connections they are owner-only (the instance has one owner; sign-up is disabled).
   const read = deps.p2.read ?? {};
   const now = read.now ?? (() => new Date());
-  api.use('/dashboard/*', requireSession, requireAdmin);
-  api.route(
+  owner.route(
     '/dashboard',
     dashboardRoutes({
       db,
@@ -375,39 +373,33 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       ...(read.buildDashboard !== undefined ? { build: read.buildDashboard } : {}),
     }),
   );
-  // Wrapped snapshots and the monthly report (P5) read the same data as the dashboard: admin-only too.
+  // Wrapped snapshots and the monthly report (P5) read the same data as the dashboard: owner-only too.
   const reportBuild = read.buildWrapped !== undefined ? { build: read.buildWrapped } : {};
-  api.use('/wrapped/*', requireSession, requireAdmin);
-  api.route(
+  owner.route(
     '/wrapped',
     wrappedRoutes({ db, now, logger, ...reportBuild, ...(read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {}) }),
   );
   // The share view of a stored Wrapped (P6, §11.5): allow-list fields only, but it also returns the composer's
-  // private details, so it is admin-only like the other report routes.
+  // private details, so it is owner-only like the other report routes.
   const reportDigest = read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {};
-  api.use('/share/*', requireSession, requireAdmin);
-  api.route('/share', shareRoutes({ db, now, ...reportBuild, ...reportDigest }));
-  // Public pages (§11.5): publishing is admin-only; the published share itself is served without a session, rate
+  owner.route('/share', shareRoutes({ db, now, ...reportBuild, ...reportDigest }));
+  // Public pages (§11.5): publishing is owner-only; the published share itself is served without a session, rate
   // limited per client address, with the same 404 for every slug that is not live.
-  api.use('/publications/*', requireSession, requireAdmin);
-  api.route('/publications', publicationRoutes({ db, now, publicOrigin: deps.publicOrigin, ...reportBuild, ...reportDigest }));
+  owner.route('/publications', publicationRoutes({ db, now, publicOrigin: deps.publicOrigin, ...reportBuild, ...reportDigest }));
   const publicGuards = deps.publicGuards ?? createPublicGuards(deps.clock ?? Date.now);
   api.route(
     '/public',
     publicRoutes({ db, now, publicOrigin: deps.publicOrigin, limiter: publicGuards.api, shareCache: publicGuards.shareCache, trustedProxies, ...reportBuild, ...reportDigest }),
   );
-  api.use('/reports/*', requireSession, requireAdmin);
-  api.route('/reports', reportRoutes({ db, now, ...reportBuild }));
-  api.use('/repos/*', requireSession, requireAdmin);
-  api.route('/repos', repoRoutes(db, requireAdmin));
+  owner.route('/reports', reportRoutes({ db, now, ...reportBuild }));
+  owner.route('/repos', repoRoutes(db, requireOwnerRole));
 
-  // --- Account data and security (admin only, password re-entered) -------------------------------------------
+  // --- Account data and security (owner only, password re-entered) -------------------------------------------
   // One verifier for every password check: it shares the sign-in throttle's counters and lockout (§11.7).
   const lifecycle = deps.lifecycle ?? {};
   const secureCookies = lifecycle.secureCookies ?? false;
   const verifyReauth = createReauthVerifier({ handle, throttle: loginThrottle, clientKey, logger });
-  api.use('/account/*', requireSession, requireAdmin);
-  api.route(
+  owner.route(
     '/account',
     accountSecurityRoutes({
       handle,
@@ -419,7 +411,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       now: () => new Date(),
     }),
   );
-  api.route(
+  owner.route(
     '/account',
     accountRoutes({
       handle,
@@ -435,13 +427,16 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     }),
   );
 
-  // --- Provider connections, sync, identity (admin only) ------------------------------------------------------
-  // `/x/*` also matches `/x` itself, so each prefix is guarded with one registration.
-  for (const prefix of ['/providers', '/connections', '/sync', '/identity']) api.use(`${prefix}/*`, requireSession, requireAdmin);
-  api.route('/providers', providerRoutes(deps.p2.connections));
-  api.route('/connections', connectionRoutes(deps.p2.connections, logger));
-  api.route('/sync', syncRoutes(deps.p2.engine, deps.p2.connections));
-  api.route('/identity', identityRoutes(deps.p2.identity, deps.p2.engine));
+  // --- Provider connections, sync, identity (owner only) ------------------------------------------------------
+  owner.route('/providers', providerRoutes(deps.p2.connections));
+  owner.route('/connections', connectionRoutes(deps.p2.connections, logger));
+  owner.route('/sync', syncRoutes(deps.p2.engine, deps.p2.connections));
+  owner.route('/identity', identityRoutes(deps.p2.identity, deps.p2.engine));
+
+  // An unknown path under an owner prefix answers like before: 401 or 403 unless signed in as the owner, then 404.
+  // `/x/*` also matches `/x` itself.
+  for (const prefix of OWNER_PREFIXES) owner.all(`${prefix}/*`, (c) => c.json({ error: 'not_found' }, 404));
+  mountGuarded(api, owner, requireOwner);
 
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
   return api;

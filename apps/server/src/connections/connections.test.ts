@@ -1093,7 +1093,7 @@ describe('access control', () => {
 
   it('answers 403 for a signed-in user who is not the admin', async () => {
     const c = await setup();
-    c.h.handle.db.update(user).set({ role: 'member' }).run();
+    c.h.handle.db.update(user).set({ role: 'user' }).run();
     for (const r of ROUTES) {
       const res = await send(c.h, r, { origin: c.h.origin, cookie: c.cookie });
       expect(res.status, `${r.method} ${r.path}`).toBe(403);

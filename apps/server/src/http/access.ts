@@ -1,0 +1,79 @@
+import type { Hono, MiddlewareHandler } from 'hono';
+import type { AuthSession } from '../auth.js';
+import type { ApiEnv } from './env.js';
+
+/**
+ * Route access (P1.5): every API route is owner-only unless it is listed here. The lists hold the route templates as
+ * Hono registers them (method, full path), so the route-enumeration test (access.test.ts) can compare them with
+ * `app.routes` exactly. Adding a public route means adding it here, where review sees it.
+ *
+ * Routes reachable without a session and by a signed-in `user`:
+ * - the API middleware and the API catch-all (`ALL /api/*`, answers 404),
+ * - the Better Auth endpoints, behind their own inner allow-list (`AUTH_ALLOWED_ROUTES`: get-session, email sign-in,
+ *   passkey sign-in, sign-out; every other auth path answers 404),
+ * - setup status and the setup-token admin creation (409 once any account exists),
+ * - the published public share and its catch-all.
+ */
+export const PUBLIC_API_ROUTES: readonly string[] = [
+  'ALL /api/*',
+  'GET /api/auth/*',
+  'POST /api/auth/*',
+  'GET /api/setup/status',
+  'POST /api/setup/admin',
+  'GET /api/public/:slug',
+  'ALL /api/public/*',
+];
+
+/**
+ * Non-API routes, all public: app middleware and catch-all, the health check, embeddable cards, public page HTML and
+ * the SPA (static assets and index.html). None of them reads owner data except a published page's allow-listed share.
+ */
+export const PUBLIC_APP_ROUTES: readonly string[] = [
+  'ALL /*',
+  'GET /healthz',
+  'GET /embed/:slug/card.svg',
+  'HEAD /embed/:slug/card.svg',
+  'GET /embed/:slug/card.png',
+  'HEAD /embed/:slug/card.png',
+  'ALL /embed/*',
+  'GET /p/:slug',
+  'HEAD /p/:slug',
+  'GET /*',
+  'HEAD /*',
+];
+
+type Lookup = (headers: Headers) => Promise<AuthSession | null>;
+
+/**
+ * The owner guard: 401 without a session, 403 for a session whose role is not `owner`. The session is looked up once
+ * per request and kept in the context, so a route with several guarded handlers does not read it again.
+ */
+export function ownerGuard(getSession: Lookup): MiddlewareHandler<ApiEnv> {
+  return async (c, next) => {
+    let session = c.get('session') as AuthSession | undefined;
+    if (session === undefined) {
+      const found = await getSession(c.req.raw.headers);
+      if (!found) return c.json({ error: 'unauthorized' }, 401);
+      c.set('session', found);
+      session = found;
+    }
+    if (session.user.role !== 'owner') return c.json({ error: 'forbidden' }, 403);
+    return next();
+  };
+}
+
+/** Role check only, for handlers already behind {@link ownerGuard} (defence in depth on writes). */
+export const requireOwnerRole: MiddlewareHandler<ApiEnv> = async (c, next) => {
+  if ((c.get('session') as AuthSession | undefined)?.user.role !== 'owner') return c.json({ error: 'forbidden' }, 403);
+  return next();
+};
+
+/**
+ * Mounts every route of `owner` on `parent` with `guard` in front of each handler (default deny): no handler or
+ * middleware of `owner` runs before the guard. Unlike a `parent.use('*', guard)`, a path no route matches still
+ * reaches the parent's 404 catch-all. Equivalent to `parent.route('/', owner)` for sub-apps without their own
+ * `onError` (none have one; errors reach the application's handler).
+ */
+export function mountGuarded(parent: Hono<ApiEnv>, owner: Hono<ApiEnv>, guard: MiddlewareHandler<ApiEnv>): void {
+  for (const r of owner.routes) parent.on(r.method, r.path, guard, r.handler as MiddlewareHandler<ApiEnv>);
+}

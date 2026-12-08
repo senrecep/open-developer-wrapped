@@ -26,6 +26,11 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_DB_SIZE_WARN_MB` | `2048` | Database size in MB above which the maintenance job logs a `db.size_warning` event. `0` disables the check. |
 | `ODW_FILTERED_MODE_THRESHOLD` | `20000` | Commits per year (integer, `1000` to `10000000`) above which an eligible GitHub repository is walked in **filtered mode**: only commits authored by the connected account are listed, and the repository is re-walked weekly instead of on every sync. Lower it to keep very busy repositories cheap, raise it to keep full coverage longer. See [api-limitations.md](api-limitations.md), "Filtered mode". A value outside the range stops startup with a `ConfigError` naming the variable. |
 | `ODW_COMMIT_WALK_MAX_PAGES` | unset (the provider's own cap: 300 pages for Bitbucket Cloud; 5000 pages for GitHub and GitLab) | The most commit-list pages one sync run requests per repository, counted across its branch walks and the observation pass (integer, `1` to `100000`). Unset, Bitbucket Cloud (whose commit list has no date filter) uses its own cap of 300 and every other provider the engine default of 5000 pages (about 250 000 commits per run on GitHub, 500 000 on GitLab); the value replaces both. A repository that hits the cap gets a `heuristic_stop` sync issue, keeps partial coverage and resumes from its checkpoint on the next run. On GitHub and GitLab, a repository with 5 capped runs (a run that spends at least 90 % of the budget counts as capped, as does a run that fails for good after spending that much or leaving a branch cursor behind) since its walk last genuinely completed gets a `walk_not_converging` issue and scheduled syncs stop resuming it (no further pages are requested), so the number of consecutive capped or near-cap runs is bounded; runs that walk nothing do not reset the count. Each "Sync now" walks it for one more run, and the halt lifts once a run completes the walk or a "Sync now" run is not capped. A lower value makes capped runs, and so the halt, come sooner. See [api-limitations.md](api-limitations.md), "Commit walk cost cap". A value outside the range stops startup with a `ConfigError` naming the variable. |
+| `ODW_PUBLIC_LOOKUP` | `off` | Reserved for a later hosted mode: `on` or `off`. Validated at startup but not used yet, so it changes nothing. Any other value stops startup with a `ConfigError` naming the variable. |
+| `ODW_PUBLIC_SIGNUP` | `off` | Reserved for a later hosted mode: `on` or `off`. Validated at startup but not used yet: sign-up stays disabled either way, and the only account is the owner created at setup or with `odw admin create`. |
+| `ODW_PROCESS_ROLE` | `all` | Reserved for a later hosted mode: `all`, `web` or `worker`. Validated at startup but not used yet: the server always runs the web app and the scheduled jobs in one process. |
+| `ODW_OWNER_PROFILE_SLUG` | unset | Reserved for a later hosted mode: 1 to 64 lowercase letters, digits or inner hyphens. Validated at startup but not used yet. |
+| `ODW_ANALYTICS_SINK` | `off` | Reserved for a later hosted mode: `off` or `umami`. Validated at startup but not used yet: no analytics request is made either way. |
 | `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS` | `0` | `1` allows provider base URLs that resolve to private addresses (RFC 1918, `100.64/10`, `fc00::/7`), for self-managed provider instances on your own network. Loopback, link-local, cloud metadata, multicast and reserved addresses stay blocked either way, and base URLs must be `https://`. |
 | `ODW_GITHUB_CLIENT_ID` | unset | Client ID of **your own** GitHub App (docs/github-setup.md). Enables the "GitHub App" sign-in method with the device flow. Without it only token methods are offered. |
 | `ODW_GITHUB_CLIENT_SECRET` | unset | Client secret of the same App. Also enables the browser (web) flow, whose callback is `/api/connections/oauth/callback`, and provider-side revocation on disconnect. Never written to the database or logged. |
@@ -185,10 +190,10 @@ Requests whose `Host` header is not in `ODW_ALLOWED_HOSTS` get `400 {"error":"in
 defence). `/healthz` is exempt so container health checks against `127.0.0.1` work. It returns only `{status}`,
 needs no authentication and exposes nothing else.
 
-## Wrapped and report API (admin-only)
+## Wrapped and report API (owner-only)
 
-The Wrapped and monthly report routes need no configuration. Like every data route they are **admin-only**: without
-a session they answer `401 {"error":"unauthorized"}`, and a signed-in user who is not the admin gets
+The Wrapped and monthly report routes need no configuration. Like every data route they are **owner-only**: without
+a session they answer `401 {"error":"unauthorized"}`, and a signed-in user who is not the owner gets
 `403 {"error":"forbidden"}`. Requests and responses are JSON, and `POST` follows the 415 rule above. Every route
 reads the database only; none of them calls a provider. What a snapshot stores is described in
 [privacy.md](privacy.md), "Wrapped and reports".

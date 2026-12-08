@@ -32,8 +32,9 @@ export function invalidAdminFields(input: unknown): string[] {
 }
 
 /**
- * Creates the single admin account directly in the Better Auth tables, bypassing `disableSignUp` (report §11.1).
- * Callers: the setup-token route and the `odw admin create` CLI only.
+ * Creates the single admin account (role `owner`) directly in the Better Auth tables, bypassing `disableSignUp`
+ * (report §11.1). Callers: the setup-token route and the `odw admin create` CLI only: they are the only code paths
+ * that create an owner. Any other user row gets the column default `user`.
  *
  * The "no user exists" check and both inserts run in one `BEGIN IMMEDIATE` transaction, so two concurrent callers
  * (two requests, or the CLI racing the server) cannot both create an admin. The password is hashed with Better
@@ -51,7 +52,7 @@ export async function createAdmin(handle: DatabaseHandle, input: AdminInput, now
 
   const { sqlite } = handle;
   const insertUser = sqlite.prepare(
-    `INSERT INTO "user" (id, name, email, email_verified, image, created_at, updated_at, role) VALUES (?, ?, ?, 0, NULL, ?, ?, 'admin')`,
+    `INSERT INTO "user" (id, name, email, email_verified, image, created_at, updated_at, role) VALUES (?, ?, ?, 0, NULL, ?, ?, 'owner')`,
   );
   const insertAccount = sqlite.prepare(
     `INSERT INTO account (id, account_id, provider_id, user_id, password, created_at, updated_at) VALUES (?, ?, 'credential', ?, ?, ?, ?)`,

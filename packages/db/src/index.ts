@@ -2,6 +2,7 @@ export * as schema from './schema.js';
 export * from './schema.js';
 export {
   MIGRATIONS_FOLDER,
+  MigrationForeignKeyError,
   openDatabase,
   runMigrations,
   type DatabaseHandle,

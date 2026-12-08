@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import * as schema from './schema.js';
 
 export type Schema = typeof schema;
@@ -68,7 +69,55 @@ export function openDatabase(path: string, options: OpenDatabaseOptions = {}): D
   };
 }
 
-/** Applies every pending drizzle-kit migration from {@link MIGRATIONS_FOLDER}. Synchronous and idempotent. */
+/** True when `migrationsFolder` holds a migration newer than the last one recorded (drizzle's own pending rule). */
+function hasPendingMigrations(sqlite: Database.Database, migrationsFolder: string): boolean {
+  const newest = Math.max(0, ...readMigrationFiles({ migrationsFolder }).map((m) => m.folderMillis));
+  const table = sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'").get();
+  if (table === undefined) return newest > 0;
+  const last = sqlite.prepare('SELECT created_at AS at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1').get() as { at: number | string } | undefined;
+  return last === undefined || Number(last.at) < newest;
+}
+
+/** `PRAGMA foreign_key_check` rows as stable keys (child table, child rowid, foreign key index). */
+function foreignKeyViolations(sqlite: Database.Database): Set<string> {
+  const rows = sqlite.pragma('foreign_key_check') as { table: string; rowid: number | null; parent: string; fkid: number }[];
+  return new Set(rows.map((r) => `${r.table}:${String(r.rowid)}:${r.parent}:${r.fkid}`));
+}
+
+export class MigrationForeignKeyError extends Error {
+  constructor(readonly violations: string[]) {
+    super(`a migration left ${violations.length} foreign key violation(s): ${violations.slice(0, 5).join(', ')}`);
+    this.name = 'MigrationForeignKeyError';
+  }
+}
+
+/**
+ * Applies every pending drizzle-kit migration from {@link MIGRATIONS_FOLDER}. Synchronous and idempotent.
+ *
+ * drizzle runs all pending migrations inside one `BEGIN … COMMIT`, where SQLite ignores `PRAGMA foreign_keys`. A
+ * table rebuild (`CREATE __new_x`, copy, `DROP TABLE x`, rename) would then cascade the `DROP` into every child
+ * table (sessions, passkeys, accounts) or null their references. So, following SQLite's "making other kinds of
+ * table schema changes" procedure, enforcement is switched off on the connection before the transaction and back
+ * on afterwards, and `PRAGMA foreign_key_check` must report no violation the database did not already have.
+ */
 export function runMigrations(db: OdwDatabase, migrationsFolder: string = MIGRATIONS_FOLDER): void {
-  migrate(db, { migrationsFolder });
+  const sqlite = db.$client;
+  if (!hasPendingMigrations(sqlite, migrationsFolder)) {
+    migrate(db, { migrationsFolder });
+    return;
+  }
+  const enforced = sqlite.pragma('foreign_keys', { simple: true }) === 1;
+  if (enforced) {
+    sqlite.pragma('foreign_keys = OFF');
+    // Silently ignored inside an open transaction: refuse rather than let a rebuild cascade.
+    if (sqlite.pragma('foreign_keys', { simple: true }) !== 0) throw new Error('runMigrations: foreign key enforcement could not be switched off');
+  }
+  try {
+    const before = foreignKeyViolations(sqlite);
+    migrate(db, { migrationsFolder });
+    const added = [...foreignKeyViolations(sqlite)].filter((v) => !before.has(v));
+    if (added.length > 0) throw new MigrationForeignKeyError(added);
+  } finally {
+    if (enforced) sqlite.pragma('foreign_keys = ON');
+  }
 }

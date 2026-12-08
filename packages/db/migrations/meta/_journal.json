@@ -78,6 +78,13 @@
       "when": 1796678271540,
       "tag": "0010_fg_resource_owner",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796754905718,
+      "tag": "0011_owner_user_roles",
+      "breakpoints": true
     }
   ]
 }

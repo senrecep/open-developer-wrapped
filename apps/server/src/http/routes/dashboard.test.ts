@@ -67,7 +67,7 @@ describe('GET /api/dashboard', () => {
     expect(anonymous.status).toBe(401);
     expect(await anonymous.json()).toEqual({ error: 'unauthorized' });
     expect((await h.get('/api/dashboard', cookie)).status).toBe(200);
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     expect((await h.get('/api/dashboard', cookie)).status).toBe(403);
   });
 

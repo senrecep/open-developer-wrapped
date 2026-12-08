@@ -30,8 +30,8 @@ function view(origin: string, row: PublicationRow, options: ShareOptions, status
 }
 
 /**
- * `/api/publications` (report §11.5): publish, update and revoke the public page of a stored Wrapped. Admin-only
- * (mounted behind requireSession + requireAdmin); writes pass the CSRF Origin check and the JSON content-type rule.
+ * `/api/publications` (report §11.5): publish, update and revoke the public page of a stored Wrapped. Owner-only
+ * (mounted behind the owner guard); writes pass the CSRF Origin check and the JSON content-type rule.
  * Every answer is `Cache-Control: no-store`.
  *
  * - GET `/:reportId`: `{publication: PublicationView | null}`. `status: 'stale'` when the data changed after the

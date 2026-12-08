@@ -220,9 +220,9 @@ export const setupState = {
 // ---------------------------------------------------------------------------------------------------------------
 
 export const users = {
-  /** Users with role 'admin'. The column defaults to 'admin', so any user Better Auth creates counts. */
-  countAdmins(db: DbExecutor): number {
-    return db.select({ n: count() }).from(user).where(eq(user.role, 'admin')).get()?.n ?? 0;
+  /** Users with role 'owner' (the instance owner; the column defaults to the least privileged 'user'). */
+  countOwners(db: DbExecutor): number {
+    return db.select({ n: count() }).from(user).where(eq(user.role, 'owner')).get()?.n ?? 0;
   },
 
   countAll(db: DbExecutor): number {
