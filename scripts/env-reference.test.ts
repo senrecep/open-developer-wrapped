@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { PROVIDER_LOADERS, providerEnvName, SELF_MANAGED_CAPABLE } from '../apps/server/src/providers.js';
+import { LOGIN_PROVIDER_IDS, loginProviderEnvName, PROVIDER_LOADERS, providerEnvName, SELF_MANAGED_CAPABLE } from '../apps/server/src/providers.js';
 
 const root = new URL('../', import.meta.url);
 const read = (rel: string) => readFileSync(new URL(rel, root), 'utf8');
@@ -72,7 +72,9 @@ const providerNames = Object.keys(PROVIDER_LOADERS).flatMap((id) => [
   providerEnvName(id, 'CLIENT_SECRET'),
   ...(SELF_MANAGED_CAPABLE.has(id) ? [providerEnvName(id, 'BASE_URL'), providerEnvName(id, 'EXTRA_BASE_URLS')] : []),
 ]);
-const readNames = new Set([...configNames, ...providerNames]);
+// ...and ODW_<ID>_LOGIN_CLIENT_ID / _SECRET for the OAuth sign-in providers, through loginProvidersFromEnv (P1.5-e).
+const loginNames = LOGIN_PROVIDER_IDS.flatMap((id) => [loginProviderEnvName(id, 'LOGIN_CLIENT_ID'), loginProviderEnvName(id, 'LOGIN_CLIENT_SECRET')]);
+const readNames = new Set([...configNames, ...providerNames, ...loginNames]);
 const docs = documentedNames(read('docs/env-reference.md'));
 const example = exampleNames(read('.env.example'));
 
