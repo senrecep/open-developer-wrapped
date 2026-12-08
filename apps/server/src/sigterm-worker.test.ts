@@ -1,4 +1,4 @@
-// Graceful SIGTERM end to end: a real child process runs a worker-role sync engine with a lease, its job blocked in a
+// Graceful SIGTERM end to end: a real child process runs startServer with role worker (a leased sync engine), its job blocked in a
 // long provider call, and the server's own signal handler (main.ts stopOnSignals). After SIGTERM the process exits
 // within its shutdown timeout and leaves the job handed back: lease released, cursor kept, no attempt spent.
 // Node runs the TypeScript sources with its own type stripping (test-support/child/register.mjs). No network.
@@ -10,7 +10,6 @@ import { openDatabase } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SHUTDOWN_MS = 10_000;
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
@@ -20,6 +19,7 @@ interface Ready {
   dbPath: string;
   jobId: string;
   attempt: number;
+  shutdownMs: number;
 }
 
 describe('worker process: graceful SIGTERM', () => {
@@ -27,7 +27,7 @@ describe('worker process: graceful SIGTERM', () => {
     const child = spawn(
       process.execPath,
       ['--conditions=@odw/source', '--experimental-transform-types', '--no-warnings', '--import', './src/test-support/child/register.mjs', './src/test-support/child/sigterm-worker.ts'],
-      { cwd: SERVER_DIR, env: { PATH: process.env.PATH ?? '', ODW_TEST_SHUTDOWN_MS: String(SHUTDOWN_MS) }, stdio: ['ignore', 'pipe', 'pipe'] },
+      { cwd: SERVER_DIR, env: { PATH: process.env.PATH ?? '' }, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     cleanups.push(() => child.kill('SIGKILL'));
     let stderr = '';
@@ -55,7 +55,7 @@ describe('worker process: graceful SIGTERM', () => {
         lease_owner: string | null;
         lease_expires_at: string | null;
       };
-    expect(job()).toMatchObject({ state: 'running', lease_owner: 'worker-sigterm' });
+    expect(job()).toMatchObject({ state: 'running', lease_owner: expect.stringMatching(/^worker-/) });
 
     const sent = Date.now();
     child.kill('SIGTERM');
@@ -63,7 +63,8 @@ describe('worker process: graceful SIGTERM', () => {
     const elapsed = Date.now() - sent;
 
     expect({ code, signal, stderr }).toEqual({ code: 0, signal: null, stderr: '' });
-    expect(elapsed).toBeLessThan(SHUTDOWN_MS);
+    expect(ready.shutdownMs).toBe(60_000);
+    expect(elapsed).toBeLessThan(ready.shutdownMs);
     // The claim's attempt is given back: the next worker resumes it as the same attempt.
     expect(job()).toEqual({ state: 'waiting', attempt: ready.attempt - 1, lease_owner: null, lease_expires_at: null });
     expect(db.sqlite.prepare("SELECT cursor FROM sync_checkpoint WHERE stream = 'commits@main'").get()).toEqual({ cursor: '2' });
