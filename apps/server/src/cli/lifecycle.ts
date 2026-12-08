@@ -190,10 +190,12 @@ export function backupNow(dirArg: string | undefined, io: LifecycleIo): number {
   const handle = openDatabase(config.databasePath);
   const now = io.now ?? (() => new Date());
   // A server running as separate web and worker processes takes the database maintenance lock for its own backups,
-  // VACUUM and "Delete everything"; this backup waits its turn instead of copying a half-erased database.
+  // VACUUM and "Delete everything"; with a split role this backup refuses instead of copying a half-erased database.
+  // Role `all` keeps its in-process lock only, as before.
   const owner = newLockOwnerId('cli');
+  const split = config.capabilities.processRole !== 'all';
   try {
-    if (!tryAcquireDbLock(handle.sqlite, { holder: 'backup', owner, ttlMs: CLI_BACKUP_LOCK_TTL_MS, now: now() })) {
+    if (split && !tryAcquireDbLock(handle.sqlite, { holder: 'backup', owner, ttlMs: CLI_BACKUP_LOCK_TTL_MS, now: now() })) {
       const held = currentDbLock(handle.sqlite, now());
       throw new LifecycleCliError(
         `the database is busy (${held?.holder ?? 'maintenance'} in progress); try again in a few minutes`,
@@ -204,7 +206,7 @@ export function backupNow(dirArg: string | undefined, io: LifecycleIo): number {
       io.stdout.write(`Wrote ${result.path} (${result.bytes} bytes)\n`);
       return 0;
     } finally {
-      releaseDbLock(handle.sqlite, owner);
+      if (split) releaseDbLock(handle.sqlite, owner);
     }
   } finally {
     handle.close();

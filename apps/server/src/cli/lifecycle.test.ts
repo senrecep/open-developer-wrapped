@@ -102,13 +102,25 @@ describe('odw backup now', () => {
     expect(existsSync(join(dir, 'backups', 'odw-2026-07-05.db'))).toBe(true);
   });
 
-  it('waits its turn while another process holds the database maintenance lock, and leaves no lock in the copy', async () => {
-    seed(dbPath);
+  const insertWipeLock = () =>
     withDb(dbPath, (h) =>
       h.sqlite
         .prepare("INSERT INTO maintenance_lock (name, holder, owner, acquired_at, expires_at) VALUES ('db', 'wipe', 'web-1', ?, ?)")
         .run(NOW.toISOString(), new Date(NOW.getTime() + 60_000).toISOString()),
     );
+
+  it('role all (default) ignores the database maintenance lock, as before', async () => {
+    seed(dbPath);
+    insertWipeLock();
+    const r = await run(['backup', 'now', '--dir', 'out']);
+    expect(r.code).toBe(0);
+    expect(existsSync(join(dir, 'out', 'odw-2026-07-05.db'))).toBe(true);
+  });
+
+  it('split role: refuses while another process holds the database maintenance lock, succeeds once it is released, and leaves no lock in the copy', async () => {
+    env['ODW_PROCESS_ROLE'] = 'worker';
+    seed(dbPath);
+    insertWipeLock();
     const busy = await run(['backup', 'now', '--dir', 'out']);
     expect(busy.code).toBe(1);
     expect(busy.stderr).toBe('odw: the database is busy (wipe in progress); try again in a few minutes\n');
