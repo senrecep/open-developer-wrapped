@@ -134,6 +134,7 @@ describe('route access allow-list', () => {
       'GET /api/setup/key',
       'POST /api/setup/complete',
       'GET /api/owner/audit',
+      'GET /api/owner/health',
     ]) {
       expect(registered, r).toContain(r);
     }

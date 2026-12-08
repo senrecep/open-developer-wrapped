@@ -65,6 +65,21 @@ export function ownerGuard(getSession: Lookup): MiddlewareHandler<ApiEnv> {
   };
 }
 
+/**
+ * Like {@link ownerGuard} without the role check: any signed-in user (401 without a session). Only for routes scoped
+ * to the session's own user id (/api/me, P1.5-e).
+ */
+export function signedInGuard(getSession: Lookup): MiddlewareHandler<ApiEnv> {
+  return async (c, next) => {
+    if (c.get('session') === undefined) {
+      const found = await getSession(c.req.raw.headers);
+      if (!found) return c.json({ error: 'unauthorized' }, 401);
+      c.set('session', found);
+    }
+    return next();
+  };
+}
+
 /** Role check only, for handlers already behind {@link ownerGuard} (defence in depth on writes). */
 export const requireOwnerRole: MiddlewareHandler<ApiEnv> = async (c, next) => {
   if ((c.get('session') as AuthSession | undefined)?.user.role !== 'owner') return c.json({ error: 'forbidden' }, 403);

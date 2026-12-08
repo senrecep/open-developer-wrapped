@@ -1,5 +1,15 @@
 // `/api/account` (report §11.6): "Export my data" and "Delete everything". Both require the admin's password again.
-import { checkpointTruncateNoWait, deleteEverything, domainExportChunks, listBackups, openDatabase, WipeIncompleteError, type DatabaseHandle } from '@odw/db';
+import {
+  checkpointTruncateNoWait,
+  deleteEverything,
+  domainExportChunks,
+  listBackups,
+  openDatabase,
+  WIPE_SCOPES,
+  WipeIncompleteError,
+  type DatabaseHandle,
+  type WipeScope,
+} from '@odw/db';
 import { Hono, type Context } from 'hono';
 import type { MaintenanceLock } from '../../jobs/maintenance-lock.js';
 import type { Logger } from '../../logger.js';
@@ -9,6 +19,11 @@ import { INVALID_BODY, readReauthBody, reauthFailureResponse, isReauthFailure, t
 
 /** The exact confirmation phrase "Delete everything" requires. */
 export const DELETE_CONFIRMATION = 'DELETE EVERYTHING';
+/**
+ * Second phrase a whole-instance wipe needs while other (public) users have accounts: their accounts go too (P1.5-e).
+ * An owner-only instance needs only {@link DELETE_CONFIRMATION}, as in v1.2.5.
+ */
+export const INSTANCE_DELETE_CONFIRMATION = 'DELETE ALL ACCOUNTS';
 /** Sync job states that block a wipe: work that could write rows back while (or after) the tables are emptied. */
 export const WIPE_BLOCKING_JOB_STATES = ['queued', 'running', 'waiting', 'retry_scheduled'] as const;
 
@@ -154,9 +169,16 @@ export function accountRoutes(deps: AccountRouteDeps): Hono<ApiEnv> {
     if (isReauthFailure(body)) return reauthFailureResponse(c, body);
     const confirm = body.body['confirm'];
     if (confirm !== undefined && typeof confirm !== 'string') return reauthFailureResponse(c, INVALID_BODY);
+    const rawScope = body.body['scope'];
+    if (rawScope !== undefined && !(WIPE_SCOPES as readonly unknown[]).includes(rawScope)) return reauthFailureResponse(c, INVALID_BODY);
+    const scope: WipeScope = (rawScope as WipeScope | undefined) ?? 'instance';
     const verdict = await deps.verifyReauth(c, body.password);
     if (verdict !== 'ok') return reauthFailureResponse(c, verdict);
     if (confirm !== DELETE_CONFIRMATION) return c.json({ error: 'confirm_required' }, 400);
+    if (scope === 'instance' && body.body['confirmInstance'] !== INSTANCE_DELETE_CONFIRMATION) {
+      const others = handle.sqlite.prepare('SELECT 1 FROM "user" WHERE role <> \'owner\' LIMIT 1').get();
+      if (others !== undefined) return c.json({ error: 'confirm_instance_required' }, 400);
+    }
 
     // From here to the wipe there is no await: no request or job can start in between.
     const placeholders = WIPE_BLOCKING_JOB_STATES.map(() => '?').join(',');
@@ -175,7 +197,7 @@ export function accountRoutes(deps: AccountRouteDeps): Hono<ApiEnv> {
     let tablesCleared: number;
     let complete = true;
     try {
-      tablesCleared = deleteEverything(handle, deps.auditTombstone !== undefined ? { auditTombstone: deps.auditTombstone } : {}).tablesCleared;
+      tablesCleared = deleteEverything(handle, { scope, ...(deps.auditTombstone !== undefined ? { auditTombstone: deps.auditTombstone } : {}) }).tablesCleared;
     } catch (err) {
       // The rows (and the admin) are gone, so the instance must still return to setup; only the erase is unfinished.
       if (!(err instanceof WipeIncompleteError)) throw err;
@@ -185,6 +207,16 @@ export function accountRoutes(deps: AccountRouteDeps): Hono<ApiEnv> {
       release();
     }
     deps.onWiped?.();
+    const backupsRemainAfterData = deps.backupDir !== null && listBackups(deps.backupDir).length > 0;
+    if (scope === 'data') {
+      // The accounts stay: nobody is signed out and the instance does not return to setup.
+      if (!complete) {
+        logger.error({ event: 'data.delete_incomplete', tablesCleared, backupsRemain: backupsRemainAfterData }, 'synced data deleted, but another connection kept the database file from being rewritten; restart the server to finish erasing');
+        return c.json({ error: 'wipe_incomplete', backupsRemain: backupsRemainAfterData }, 500);
+      }
+      logger.warn({ event: 'data.deleted_data', tablesCleared, backupsRemain: backupsRemainAfterData }, 'synced data deleted; accounts and settings were kept');
+      return c.json({ status: 'deleted', scope, backupsRemain: backupsRemainAfterData });
+    }
     const expiresAt = deps.setupToken.issue();
     logger.warn(
       { event: 'setup.token_issued', path: deps.setupToken.path, expiresAt: expiresAt.toISOString() },

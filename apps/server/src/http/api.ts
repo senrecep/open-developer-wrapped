@@ -8,7 +8,7 @@ import { createAdmin, invalidAdminFields } from '../admin.js';
 import type { AuditSetting } from '../audit/actions.js';
 import { audited, auditRoute, AuditUnavailableError, auditUnavailableResponse, createAuditLog, type AuditLog } from '../audit/audit-log.js';
 import { classifyUserAgent, runWithAuditContext, setAuditActor, type AuditActor } from '../audit/context.js';
-import { mountGuarded, ownerGuard, requireOwnerRole } from './access.js';
+import { mountGuarded, ownerGuard, requireOwnerRole, signedInGuard } from './access.js';
 import {
   AUTH_ALLOWED_ROUTES,
   SOCIAL_SIGN_IN_PATH,
@@ -19,6 +19,7 @@ import {
   PASSKEY_AUTH_OPTIONS_PATH,
   SIGN_IN_PATHS,
   type OdwAuth,
+  type AuthSession,
 } from '../auth.js';
 import { resolveClientIp, throttleKey, type Cidr } from '../client-ip.js';
 import { MaintenanceLock } from '../jobs/maintenance-lock.js';
@@ -31,6 +32,8 @@ import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createPublicGuards, type PublicGuards } from './public-rate-limit.js';
 import { createReauthVerifier } from './reauth.js';
+import { meRoutes } from './routes/me.js';
+import { ownerHealthRoutes } from './routes/owner-health.js';
 import { accountRoutes } from './routes/account.js';
 import { auditRoutes } from './routes/audit.js';
 import { accountSecurityRoutes } from './routes/account-security.js';
@@ -85,6 +88,8 @@ export interface ApiDeps {
   auditEnabled?: boolean;
   /** ODW_AUDIT_RAW_IP for the default audit log. */
   auditRawIp?: boolean;
+  /** An analytics sink is configured (reported by GET /api/owner/health only). */
+  analyticsEnabled?: boolean;
 }
 
 export interface LifecycleDeps {
@@ -594,6 +599,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   // --- Audit log (owner only, read) ---------------------------------------------------------------------------
   // Not served with ODW_AUDIT=off: the path then answers like any unknown owner path.
   if (audit.enabled) owner.route('/owner/audit', auditRoutes(audit));
+  owner.route('/owner/health', ownerHealthRoutes({ handle, now: () => new Date(), flags: { audit: audit.enabled, analytics: deps.analyticsEnabled === true } }));
 
   // An unknown path under an owner prefix answers like before: 401 or 403 unless signed in as the owner, then 404.
   // `/x/*` also matches `/x` itself.
@@ -602,6 +608,35 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     owner.all(`${prefix}/*`, (c) => c.json({ error: 'not_found' }, 404));
   }
   mountGuarded(api, owner, requireOwner);
+
+  // --- A public user's own account (P1.5-e): only with OAuth sign-in configured, so the flags-off route table is
+  // unchanged. Distinct paths from /account: every handler is scoped to the session's own user id.
+  if (auth.socialProviderIds.length > 0) {
+    const me = new Hono<Env>();
+    me.post('/me/export', auditRoute(audit, { action: 'account.export' }));
+    me.post('/me/sessions/revoke-others', auditRoute(audit, { action: 'settings.change', detail: { setting: 'sessions' } }));
+    me.post('/me/delete', auditRoute(audit, (c) => ({ action: 'account.delete_everything', target: { kind: 'user', id: (c.get('session') as AuthSession).user.id } })));
+    me.route(
+      '/',
+      meRoutes({
+        handle,
+        verifyReauth,
+        revokeOtherSessions: (headers) => auth.account.revokeOtherSessions(headers),
+        authCookieNames: Object.values(authCookieNames(secureCookies)).map((n) => n.name),
+        secureCookies,
+        auditTombstone: audit.tombstone,
+        logger,
+        now: () => new Date(),
+      }),
+    );
+    const signedIn = signedInGuard((headers) => auth.getSession(headers));
+    mountGuarded(api, me, (c, next) =>
+      signedIn(c, async () => {
+        setAuditActor(c.get('session').user);
+        await next();
+      }),
+    );
+  }
 
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
   return api;

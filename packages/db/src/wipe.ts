@@ -49,7 +49,18 @@ export interface DeleteEverythingOptions {
    * used for this wipe only.
    */
   auditTombstone?: (accountId: string) => string;
+  /**
+   * `instance` (default, the v1.2.5 behaviour): every table. `data`: the synced and derived data only; accounts,
+   * sessions, passkeys, sign-in tokens and instance settings stay, so every user stays signed in (P1.5-e).
+   */
+  scope?: WipeScope;
 }
+
+export const WIPE_SCOPES = ['instance', 'data'] as const;
+export type WipeScope = (typeof WIPE_SCOPES)[number];
+
+/** Tables a `data` wipe keeps in addition to {@link KEPT_TABLES}: accounts, their credentials and instance settings. */
+const ACCOUNT_TABLES = ['user', 'session', 'account', 'verification', 'passkey', 'step_up_token', 'app_settings', 'rate_limit'];
 
 function ephemeralTombstone(): (accountId: string) => string {
   const key = randomBytes(32);
@@ -84,14 +95,16 @@ export function deleteEverything(
   options: DeleteEverythingOptions = {},
 ): DeleteEverythingResult {
   const { sqlite } = handle;
-  const tables = wipeableTables(handle);
+  const scope = options.scope ?? 'instance';
+  const tables = wipeableTables(handle).filter((t) => scope === 'instance' || !ACCOUNT_TABLES.includes(t));
   const hasAudit =
     sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'").get() !== undefined;
   sqlite.exec('BEGIN IMMEDIATE');
   try {
     sqlite.pragma('defer_foreign_keys = ON');
     for (const t of tables) sqlite.prepare(`DELETE FROM ${quoteIdent(t)}`).run();
-    if (hasAudit) anonymiseAuditAccounts(sqlite, null, options.auditTombstone ?? ephemeralTombstone());
+    // A data wipe keeps the accounts, so their audit rows keep naming them.
+    if (hasAudit && scope === 'instance') anonymiseAuditAccounts(sqlite, null, options.auditTombstone ?? ephemeralTombstone());
     const hasSequence = sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").get();
     if (hasSequence !== undefined) sqlite.prepare('DELETE FROM sqlite_sequence').run();
     sqlite.exec('COMMIT');
@@ -103,4 +116,36 @@ export function deleteEverything(
   sqlite.exec('VACUUM');
   if (!checkpointTruncate(sqlite)) throw new WipeIncompleteError(tables.length);
   return { tablesCleared: tables.length };
+}
+
+/** The account `deleteUserAccount` was asked to delete is the instance owner: only "Delete everything" removes it. */
+export class OwnerAccountDeleteError extends Error {
+  readonly code = 'owner_account';
+  constructor() {
+    super('the owner account is removed only by deleting everything');
+    this.name = 'OwnerAccountDeleteError';
+  }
+}
+
+/**
+ * A public user's self-delete (P1.5-e): removes that user's row and with it (foreign-key cascade) their sessions,
+ * sign-in accounts and tokens, and passkeys; their developer link is cleared and their audit rows get tombstones, all
+ * in one transaction. Nothing of another user or of the instance is touched. Refuses the owner. Returns whether a
+ * user row was deleted (false: already gone).
+ */
+export function deleteUserAccount(
+  handle: Pick<DatabaseHandle, 'sqlite'>,
+  userId: string,
+  options: Pick<DeleteEverythingOptions, 'auditTombstone'> = {},
+): boolean {
+  const { sqlite } = handle;
+  return sqlite.transaction(() => {
+    const row = sqlite.prepare('SELECT role FROM "user" WHERE id = ?').get(userId) as { role: string } | undefined;
+    if (row === undefined) return false;
+    if (row.role === 'owner') throw new OwnerAccountDeleteError();
+    sqlite.prepare('DELETE FROM "user" WHERE id = ?').run(userId);
+    const hasAudit = sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'").get() !== undefined;
+    if (hasAudit) anonymiseAuditAccounts(sqlite, userId, options.auditTombstone ?? ephemeralTombstone());
+    return true;
+  }).immediate();
 }

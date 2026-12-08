@@ -88,6 +88,7 @@ export function createApp(deps: AppDeps): Hono {
       busyIs503: (config.capabilities?.processRole ?? 'all') !== 'all',
       ...(config.capabilities !== undefined ? { auditEnabled: config.capabilities.audit } : {}),
       auditRawIp: config.capabilities?.auditRawIp === true,
+      analyticsEnabled: deps.analytics !== undefined,
     }),
   );
   app.route('/embed', embedRoutes({ db: deps.handle.db, now, guards: publicGuards, trustedProxies, ...shareDeps }));

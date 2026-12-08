@@ -162,8 +162,12 @@ export {
 } from './db-lock.js';
 export {
   deleteEverything,
+  deleteUserAccount,
+  OwnerAccountDeleteError,
+  WIPE_SCOPES,
   wipeableTables,
   WipeIncompleteError,
+  type WipeScope,
   type DeleteEverythingOptions,
   type DeleteEverythingResult,
 } from './wipe.js';
