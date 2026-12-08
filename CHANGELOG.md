@@ -35,6 +35,17 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Added
 
+- Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,
+  `ODW_GITLAB_LOGIN_CLIENT_ID`/`_SECRET`), off by default. OAuth accounts get the role `user`, are never linked to an
+  existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on`, and can export, sign out other sessions and
+  delete their own account under `/api/me/*`. Their provider tokens are stored encrypted and deleted after 90 days
+  without use (audit action `connection.token_revoked`). See docs/env-reference.md, "OAuth sign-in".
+- `GET /api/owner/health` (owner only): database, migration, worker heartbeat, queue and last maintenance run status.
+- `POST /api/account/delete-everything` takes `scope: "data"` to delete the synced data but keep accounts and settings.
+  With accounts besides the owner, the default `"instance"` scope also needs `confirmInstance: "DELETE ALL ACCOUNTS"`.
+- `ODW_RENDER_WORKERS` (0-8, default 0): render card PNGs in a bounded worker thread pool; a full queue answers
+  `503 {"error": "busy"}`.
+
 - **Experimental:** the server can run as two processes over one data volume. `ODW_PROCESS_ROLE=web` serves the web
   app and API and queues sync jobs in the database; `ODW_PROCESS_ROLE=worker` runs the sync jobs, the sync schedule
   and the daily maintenance and serves no public HTTP. A worker holds a renewable lease on each job, so two workers

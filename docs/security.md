@@ -141,6 +141,8 @@ amendments and also wait for the owner's confirmation.
 | `APP_ENCRYPTION_KEY` environment fallback; `odw keygen` prints a key | Done | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/master-key.ts`, `apps/server/src/cli/run.ts` |
 | Rotation files: the newest encrypts, all decrypt | Done (P1-A9: files are `odw.<label>.key`, newest by modification time) | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/secrets.test.ts` |
 | Restoring a database needs the matching key file; restore refuses a backup whose key ids are not loaded | Done (P6-A17) | `apps/server/src/cli/lifecycle.ts`, `packages/db/src/backup.ts`, `scripts/restore-drill.sh`, [backup-restore.md](backup-restore.md) |
+| OAuth sign-in tokens (access and refresh) are sealed as `odw$v1$<keyId>$<nonce>$<ct>` with AES-256-GCM under the newest key, AAD = a fixed OAuth-sign-in context ‖ column (access or refresh token) ‖ keyId; ID tokens are not stored. A value that cannot be opened is treated as absent, never returned | Done | `apps/server/src/secrets/oauth-token.ts`, `apps/server/src/connections/oauth-sign-in.test.ts` |
+| The nightly maintenance run re-encrypts OAuth sign-in tokens that use an older key (the row's `updated_at` is not changed) | Done | `apps/server/src/connections/login-tokens.ts`, `apps/server/src/connections/token-upkeep.test.ts` |
 | A `secrets.rotate` job re-encrypts every row with the newest key and reports when an old key can be removed | Deferred (P6-A32) | Manual rotation: a credential moves to the newest key when it is written again; keep old rotation files until then |
 
 ## §11.4 Sensitive-field toggles
@@ -202,7 +204,28 @@ Details and the full redaction table: [sharing.md](sharing.md).
 | Public-page abuse limits: per-address rate limits, PNG render gate, 5-minute image cache, ETag revalidation | Done | `apps/server/src/http/public-rate-limit.ts`, `apps/server/src/http/routes/embed.ts` |
 | Logs: typed serializers (`serializeProviderError`, `serializeJob`, `serializeRequest`); deep `redact` paths as a backstop; a test seeds tokens at depth 3 or more | Done | `apps/server/src/logger.ts`, `apps/server/src/logger.test.ts`, `apps/server/src/connections/leak.test.ts` |
 
+## OAuth sign-in
+
+Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](env-reference.md), "OAuth sign-in").
+
+- The OAuth state and PKCE verifier travel in a `__Host-` cookie (Secure, path `/`, no Domain) over HTTPS, like the
+  session cookie.
+- Scopes are minimal: GitHub `read:user` (the default scopes are not requested), GitLab `read_user openid profile`.
+- No implicit account linking: an OAuth identity is never attached to an existing account by email. An OAuth sign-in
+  never yields the owner role; new accounts get the role `user` and exist only with `ODW_PUBLIC_SIGNUP=on`.
+  `UNIQUE(provider_id, account_id)` on the account table stops one provider identity from mapping to two accounts.
+- Step-up: the owner confirms sensitive actions with the password as before. An account without a password confirms
+  them with a session started in the last 10 minutes (a new provider or passkey sign-in).
+- `user` accounts reach only `/api/me/*` (export, sign out other sessions, delete own account); every other route stays
+  owner-only.
+
 ## Known limitations
+
+- **OAuth token AAD does not bind the database row id.** Better Auth's update hook does not pass the row id, so the AAD
+  binds only the column and the key: someone who can already write the database could swap a ciphertext between two
+  rows' same column. It never moves between columns, into provider connection credentials, or across keys.
+- **Unused OAuth tokens are deleted locally only.** ODW makes read-only calls to providers, so the 90-day sweep does
+  not revoke the grant at the provider.
 
 - **Sessions cannot be listed or ended one by one.** "Sign out other sessions" on `/settings/security` ends every
   session except the current one, and changing the password does the same. To end every session including your own,

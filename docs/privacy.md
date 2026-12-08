@@ -303,6 +303,17 @@ It then:
 3. signs you out;
 4. writes a new one-time setup token, so the instance starts again at first-run setup.
 
+The API also takes a `scope` (`POST /api/account/delete-everything`, field `scope`):
+
+- `"instance"` (the default, and what the settings page sends) does everything above.
+- `"data"` deletes the synced and derived data (activity, repositories, connections and their credentials, Wrapped
+  snapshots, shares, jobs) but keeps the accounts, sessions, passkeys and settings: you stay signed in and no setup
+  token is written. Audit rows are not anonymised, because no account is deleted.
+
+When the instance has accounts besides the owner (OAuth sign-in, see [env-reference.md](env-reference.md)), an
+`"instance"` deletion also deletes those accounts and needs a second phrase, `"confirmInstance": "DELETE ALL ACCOUNTS"`;
+without it the request is refused with `400 {"error": "confirm_instance_required"}`.
+
 What it does **not** delete:
 
 - **The master key file.** It stays, so a later restore of an older backup can still decrypt that backup's
@@ -311,6 +322,26 @@ What it does **not** delete:
   data until you delete them; after the deletion the app tells you when backups still exist in `ODW_BACKUP_DIR`. How to remove
   them: [backup-restore.md](backup-restore.md), "After Delete everything".
 - **Grants at the providers.** Tokens you created at GitHub, GitLab or Atlassian stay valid until you revoke them there.
+
+## Accounts that sign in with OAuth
+
+These exist only when an OAuth sign-in provider is configured (`ODW_GITHUB_LOGIN_CLIENT_ID`,
+`ODW_GITLAB_LOGIN_CLIENT_ID`). Such an account stores the provider account id, the display name and the provider's
+access and refresh tokens, encrypted with the master key. It does not store the provider's email address, avatar or ID
+token; its email is a synthetic `<provider>-<id>@oauth.odw.invalid`.
+
+- **Unused tokens.** The nightly maintenance run deletes the stored tokens of a `user` account that have not been used
+  for 90 days, and writes an audit row `connection.token_revoked` for each (the account id and the provider; no token).
+  The deletion is local: the grant at the provider is not revoked (ODW only reads from providers); revoke it in your
+  provider account settings if you want it gone there too. The account itself stays; the next sign-in stores new
+  tokens.
+- **Export.** `POST /api/me/export` returns the account's own data (id, name, role, creation date; its sign-in providers with
+  creation and last-use dates, no tokens; passkey names; the number of sessions).
+- **Delete my account.** `POST /api/me/delete` with `{"confirm": "DELETE MY ACCOUNT"}` deletes the caller's account,
+  sessions, provider links and passkeys and nothing of any other account; the caller's audit rows stay with the account
+  id replaced by a tombstone. The owner cannot delete itself this way (`403`); it uses Delete everything.
+- An account without a password confirms export, delete and "sign out other sessions" with a recent sign-in (a session
+  younger than 10 minutes); otherwise `401 {"error": "fresh_sign_in_required"}`.
 
 ## Audit log
 
