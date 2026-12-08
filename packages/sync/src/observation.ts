@@ -3,7 +3,7 @@
 // recomputed from every observation of its SHA in provider priority order (connection created_at, connection id, then
 // repository id; the order analytics `buildCanonical` uses), so it never depends on which connection wrote first.
 import type { DateKind } from '@odw/domain';
-import { id, type Store } from './store.js';
+import { id, WRITE_CHUNK, type Store } from './store.js';
 
 /** A facet stored as `<facet>_status` + `<facet>_reason` (+ value columns). */
 export interface Facet {
@@ -278,6 +278,12 @@ export interface PromotableSeenRow {
 function storedDateKind(kind: string | null): DateKind {
   return kind === 'author' || kind === 'committer' ? kind : 'unknown';
 }
+
+/**
+ * SHAs promoted per transaction. A promotion writes an observation row, its canonical commit and the canonical
+ * recompute (up to about four rows), so this keeps a promotion transaction within WRITE_CHUNK rows (S7).
+ */
+export const PROMOTE_CHUNK = Math.floor(WRITE_CHUNK / 4);
 
 /**
  * Writes the observation of a stored graph row (§10.4, §12.4 step 4): identity, bot flag and dates from the row, every

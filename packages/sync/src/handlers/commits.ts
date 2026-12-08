@@ -11,7 +11,7 @@ import { addMs, initialRangeStart, MS_PER_DAY } from '../time.js';
 import { Frontier, type RowSource, type TraversalOptions, type WalkRow } from '../walk/traversal.js';
 import { chunks, developerTimeZone, primarySource, upsertCoverageItem, WRITE_CHUNK } from '../store.js';
 import { recomputeAttributionAll } from './attribution.js';
-import { promoteSeenRow, type PromotableSeenRow } from '../observation.js';
+import { PROMOTE_CHUNK, promoteSeenRow, type PromotableSeenRow } from '../observation.js';
 import { avail, insertObservation, storePage, storedSemantics } from './commit-rows.js';
 import {
   eligibleFilter,
@@ -765,22 +765,31 @@ function wantedShas(ctx: HandlerContext, repoId: string, pendingOnly = false): S
  */
 function promoteWanted(ctx: HandlerContext, repoId: string, shas: ReadonlySet<string>): string[] {
   const { store } = ctx;
-  return store.tx(() => {
-    const rows = store.all<PromotableSeenRow>(
-      `SELECT ? AS connection_id, s.repository_id, s.sha, s.parents_json, s.author_user_id, s.author_email_norm,
-              s.author_date, s.committer_date, s.provider_date, s.provider_date_kind, s.author_is_bot
-         FROM repo_seen_sha s
-        WHERE s.repository_id = ? AND s.sha IN (SELECT value FROM json_each(?))
-          AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
-          AND s.author_is_bot_pending = 0
-        ORDER BY s.sha`,
-      ctx.conn.id,
-      repoId,
-      JSON.stringify([...shas]),
+  const promoted: string[] = [];
+  // One transaction per PROMOTE_CHUNK SHAs (a promotion writes several rows), so a large backlog never holds the
+  // write lock for one long transaction. Each chunk is complete on its own; a SHA promoted by an earlier chunk has an
+  // observation and is no longer wanted by a later run.
+  for (const part of chunks([...shas].sort(), PROMOTE_CHUNK)) {
+    promoted.push(
+      ...store.tx(() => {
+        const rows = store.all<PromotableSeenRow>(
+          `SELECT ? AS connection_id, s.repository_id, s.sha, s.parents_json, s.author_user_id, s.author_email_norm,
+                  s.author_date, s.committer_date, s.provider_date, s.provider_date_kind, s.author_is_bot
+             FROM repo_seen_sha s
+            WHERE s.repository_id = ? AND s.sha IN (SELECT value FROM json_each(?))
+              AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
+              AND s.author_is_bot_pending = 0
+            ORDER BY s.sha`,
+          ctx.conn.id,
+          repoId,
+          JSON.stringify(part),
+        );
+        for (const row of rows) promoteSeenRow(store, row, ctx.nowMs(), ctx.now());
+        return rows.map((r) => r.sha);
+      }),
     );
-    for (const row of rows) promoteSeenRow(store, row, ctx.nowMs(), ctx.now());
-    return rows.map((r) => r.sha);
-  });
+  }
+  return promoted;
 }
 
 function markLost(ctx: HandlerContext, repo: RepoRow): void {

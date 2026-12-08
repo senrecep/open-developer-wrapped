@@ -4,8 +4,9 @@
 // commit walk (pages, walk completion, reachability), attribution, the calendar and coverage; it does not cover PRs,
 // commit stats or detail, or the filtered walk. Synthetic data only.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PROMOTE_CHUNK } from './observation.js';
 import { Store, WRITE_CHUNK } from './store.js';
-import { commit, createHarness, repo, sha, type Harness } from './test-support/index.js';
+import { BASE_URL, commit, createHarness, PROVIDER, repo, sha, type Harness } from './test-support/index.js';
 
 /** One chunk plus the job, checkpoint and issue rows written with it. */
 const MAX_ROWS_PER_TX = WRITE_CHUNK + 10;
@@ -18,8 +19,8 @@ afterEach(() => {
   for (const x of harnesses.splice(0)) x.close();
 });
 
-function setup(): Harness {
-  const commits = Array.from({ length: COMMITS }, (_, i) => commit(i + 1, i === 0 ? [] : [i], 'ext-k1'));
+function setup(author = 'ext-k1'): Harness {
+  const commits = Array.from({ length: COMMITS }, (_, i) => commit(i + 1, i === 0 ? [] : [i], author));
   const days = Array.from({ length: DAYS }, (_, i) => ({
     date: new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10),
     count: i % 4,
@@ -61,6 +62,60 @@ async function syncToEnd(h: Harness): Promise<void> {
     await new Promise<void>((r) => setImmediate(r));
   }
   await h.engine.settled();
+}
+
+
+/** Counts the rows written by every outermost Store transaction while active (see the first test). */
+function measureTransactions(): number[] {
+  let depth = 0;
+  let rows = 0;
+  const sizes: number[] = [];
+  const tx = Store.prototype.tx;
+  const run = Store.prototype.run;
+  vi.spyOn(Store.prototype, 'tx').mockImplementation(function <T>(this: Store, fn: () => T): T {
+    if (depth === 0) rows = 0;
+    depth++;
+    try {
+      return tx.call(this, fn) as T;
+    } finally {
+      depth--;
+      if (depth === 0) sizes.push(rows);
+    }
+  });
+  // A set-based statement can touch many rows: rows changed are counted, and at least one per statement.
+  vi.spyOn(Store.prototype, 'run').mockImplementation(function (this: Store, q: string, ...params) {
+    const changes = run.call(this, q, ...params);
+    if (depth > 0) rows += Math.max(1, changes);
+    // A write outside any transaction is its own transaction.
+    else sizes.push(Math.max(1, changes));
+    return changes;
+  });
+  return sizes;
+}
+
+/**
+ * Every commit is authored by an account the developer has not claimed yet, so the sync stores them as graph rows
+ * only. Claiming it afterwards makes reattribute() promote and attribute all of them, more than one chunk.
+ */
+async function unclaimedHistory(): Promise<Harness> {
+  const h = setup('ext-unclaimed');
+  await syncToEnd(h);
+  expect(h.count('commit_attribution')).toBe(0);
+  h.handle.sqlite
+    .prepare(
+      `INSERT INTO identity_alias (id, developer_id, kind, provider, instance_base_url, external_user_id, username, status, source, confirmed_at)
+       VALUES ('alias-claimed', 'dev-1', 'provider_account', ?, ?, 'ext-unclaimed', 'octocat', 'confirmed', 'manual', '2026-06-01T00:00:00.000Z')`,
+    )
+    .run(PROVIDER, BASE_URL);
+  return h;
+}
+
+function reattributed(h: Harness) {
+  const q = (sql: string) => h.handle.sqlite.prepare(sql).all();
+  return {
+    ...snapshot(h),
+    jobs: q("SELECT type, dedupe_key, state, run_id IS NULL AS detached FROM sync_job WHERE run_id IS NULL ORDER BY dedupe_key"),
+  };
 }
 
 describe('worker transaction size', () => {
@@ -116,5 +171,44 @@ describe('worker transaction size', () => {
 
     expect(closes).toBeGreaterThan(WRITE_CHUNK + 1);
     expect(snapshot(h)).toEqual(expected);
+  });
+
+  it('reattribute() after claiming a large history writes no transaction above about one page of rows', async () => {
+    const h = await unclaimedHistory();
+    const sizes = measureTransactions();
+
+    const result = h.engine.reattribute();
+
+    expect(result).toMatchObject({ promoted: COMMITS, attributed: COMMITS });
+    expect(h.count('commit_attribution')).toBe(COMMITS);
+    expect(sizes.length).toBeGreaterThan(Math.ceil(COMMITS / PROMOTE_CHUNK));
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(MAX_ROWS_PER_TX);
+  });
+
+  it.each([
+    ['in the middle of the promotions', 'INSERT INTO commit_observation', 2 * PROMOTE_CHUNK + 1],
+    ['at the first attribution write', 'INSERT INTO commit_attribution', 1],
+    ['in the middle of the attribution recompute', 'INSERT INTO commit_attribution', WRITE_CHUNK + 1],
+  ])('reattribute() stopped %s is completed by the next call, ending like an uninterrupted one', async (_where, prefix, at) => {
+    const ref = await unclaimedHistory();
+    const first = ref.engine.reattribute();
+    const expected = reattributed(ref);
+
+    const h = await unclaimedHistory();
+    const run = Store.prototype.run;
+    let seen = 0;
+    const spy = vi.spyOn(Store.prototype, 'run').mockImplementation(function (this: Store, q: string, ...params) {
+      if (q.trimStart().startsWith(prefix) && ++seen === at) throw new Error('stopped');
+      return run.call(this, q, ...params);
+    });
+    expect(() => h.engine.reattribute()).toThrow('stopped');
+    spy.mockRestore();
+    // Work committed before the stop stays: the rows are not rolled back as one transaction.
+    expect(h.count('commit_observation')).toBeGreaterThan(0);
+
+    const second = h.engine.reattribute();
+    expect(reattributed(h)).toEqual(expected);
+    expect(second.attributed).toBeGreaterThan(0);
+    expect(h.count('commit_attribution')).toBe(first.attributed);
   });
 });

@@ -8,7 +8,7 @@ import { eligibleFilter, exitFilteredMode, updateFilterHash } from './handlers/c
 import { detailBatches, shasMissingDetail } from './handlers/detail.js';
 import { shasMissingStats, statsBatches, statsGate } from './handlers/stats.js';
 import type { JobSpec } from './jobs.js';
-import { promoteSeenRow, type PromotableSeenRow } from './observation.js';
+import { PROMOTE_CHUNK, promoteSeenRow, type PromotableSeenRow } from './observation.js';
 import type { Store } from './store.js';
 import { iso } from './time.js';
 import type { ReattributeResult } from './types.js';
@@ -35,7 +35,7 @@ const OWN_UNOBSERVED = `
 
 /**
  * Reachable stored rows of the developer's connections authored by a non-rejected alias that have no observation
- * in their repository yet. A row with no date at all (author, committer or provider) cannot satisfy provider_date and
+ * in their repository yet, one keyset page (after `(repository_id, sha)`, at most `LIMIT` rows) at a time. A row with no date at all (author, committer or provider) cannot satisfy provider_date and
  * stays unpromoted, and so does a row whose bot flag was never collected (`author_is_bot_pending`).
  */
 const PROMOTABLE = `
@@ -48,7 +48,9 @@ const PROMOTABLE = `
      AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
      AND s.author_is_bot_pending = 0
      AND ${OWN_UNOBSERVED}
-   ORDER BY s.repository_id, s.sha`;
+     AND (s.repository_id, s.sha) > (?, ?)
+   ORDER BY s.repository_id, s.sha
+   LIMIT ?`;
 
 /**
  * Repositories a run would walk (enabled connection, accessible, not excluded) that hold reachable own rows without an
@@ -98,23 +100,33 @@ function revisitFilteredRepositories(store: Store, developerId: string, now: str
       instanceBaseUrl: r.instance_base_url,
       externalAccountId: r.external_account_id,
     });
-    if (filter === undefined) {
-      exitFilteredMode(store, r.id, r.repository_id, now);
-    } else if (filter.hash !== r.author_filter_hash) {
-      updateFilterHash(store, r.id, r.repository_id, filter.hash, now);
-      // Only a repository a run would walk gets the targeted walk now; any other one re-walks when it is walked again.
-      if (r.walkable === 1) enqueue(r.id, { type: 'repo.commits', payload: { repositoryId: r.repository_id } });
-    }
+    // One transaction per repository: the new hash and the targeted walk it calls for are stored together, so a crash
+    // never leaves an updated hash without its walk (the next pass would see no change and enqueue nothing).
+    store.tx(() => {
+      if (filter === undefined) {
+        exitFilteredMode(store, r.id, r.repository_id, now);
+      } else if (filter.hash !== r.author_filter_hash) {
+        updateFilterHash(store, r.id, r.repository_id, filter.hash, now);
+        // Only a repository a run would walk gets the targeted walk now; any other one re-walks when it is walked again.
+        if (r.walkable === 1) enqueue(r.id, { type: 'repo.commits', payload: { repositoryId: r.repository_id } });
+      }
+    });
   }
 }
 
 /**
- * One transaction: (i) promote (and enqueue `repo.commits` for repositories with own rows that cannot be promoted
- * because their bot flag was never collected), (ii) recompute attribution store-wide, (iii) enqueue `commit.stats` batches (run_id
- * NULL) for attributed SHAs whose stats are missing, when the stats gate is enabled, and (iv) enqueue `commit.detail`
- * batches for promoted observations lacking their detail, when the connection's adapter is known to implement
+ * (i) Promote (and enqueue `repo.commits` for repositories with own rows that cannot be promoted because their bot
+ * flag was never collected), (ii) recompute attribution store-wide, (iii) enqueue `commit.stats` batches (run_id NULL)
+ * for attributed SHAs whose stats are missing, when the stats gate is enabled, and (iv) enqueue `commit.detail` batches
+ * for promoted observations lacking their detail, when the connection's adapter is known to implement
  * `getCommitDetails` (otherwise the next `repo.commits` of the repository enqueues them). Before that, filtered
  * repositories are revisited (exit or targeted re-walk). Every developer is processed.
+ *
+ * Not one transaction (S7: no write transaction much above WRITE_CHUNK rows, so the web process's short busy timeout
+ * holds while this runs): promotions go PROMOTE_CHUNK rows per transaction with keyset pagination, the attribution
+ * recompute WRITE_CHUNK SHAs per transaction, each filtered repository and each enqueue in its own. Every step is
+ * derived from stored state and idempotent (a promoted row leaves PROMOTABLE, the recompute writes only the
+ * difference, enqueues are deduplicated), so a run stopped part-way is completed by the next one.
  */
 export function reattribute(
   store: Store,
@@ -123,51 +135,57 @@ export function reattribute(
   adapterMethods: AdapterMethodsLookup = () => undefined,
 ): ReattributeResult {
   const now = iso(nowMs);
-  return store.tx(() => {
-    const result: ReattributeResult = { attributed: 0, unattributed: 0, promoted: 0, statsJobsEnqueued: 0 };
-    for (const dev of store.all<{ id: string }>('SELECT id FROM developer ORDER BY id')) {
-      revisitFilteredRepositories(store, dev.id, now, enqueue);
-      for (const row of store.all<PromotableSeenRow>(PROMOTABLE, dev.id)) {
-        promoteSeenRow(store, row, nowMs, now);
-        result.promoted++;
-      }
-      for (const r of store.all<{ connection_id: string; repository_id: string }>(PENDING_BOT_FLAG, dev.id)) {
-        enqueue(r.connection_id, { type: 'repo.commits', payload: { repositoryId: r.repository_id } });
-      }
-      const delta = recomputeAttributionAll(store, dev.id, now);
-      result.attributed += delta.attributed;
-      result.unattributed += delta.unattributed;
-      for (const repo of store.all<{ id: string; connection_id: string }>(
-        `SELECT r.id, r.connection_id FROM repository r
-           JOIN provider_connection c ON c.id = r.connection_id
-          WHERE c.developer_id = ? AND c.status <> 'disabled' AND r.access_state = 'accessible' AND r.excluded_by_user = 0
-          ORDER BY r.id`,
-        dev.id,
-      )) {
-        const methods = adapterMethods(repo.connection_id);
-        if (methods?.commitDetails === true) {
-          for (const b of detailBatches(shasMissingDetail(store, repo.connection_id, repo.id))) {
-            enqueue(repo.connection_id, {
-              type: 'commit.detail',
-              payload: { repositoryId: repo.id, batch: b.batch, shas: b.shas },
-            });
-          }
-        }
-        const gate = statsGate(
-          store,
-          { id: repo.connection_id },
-          methods === undefined ? undefined : methods.commitStats ? { getCommitStats: true } : {},
-        );
-        if (!gate.enabled) continue;
-        for (const b of statsBatches(shasMissingStats(store, repo.connection_id, dev.id, repo.id, gate.optIn))) {
-          const created = enqueue(repo.connection_id, {
-            type: 'commit.stats',
+  const result: ReattributeResult = { attributed: 0, unattributed: 0, promoted: 0, statsJobsEnqueued: 0 };
+  for (const dev of store.all<{ id: string }>('SELECT id FROM developer ORDER BY id')) {
+    revisitFilteredRepositories(store, dev.id, now, enqueue);
+    let after: [string, string] = ['', ''];
+    for (;;) {
+      const page = store.tx(() => {
+        const rows = store.all<PromotableSeenRow>(PROMOTABLE, dev.id, after[0], after[1], PROMOTE_CHUNK);
+        for (const row of rows) promoteSeenRow(store, row, nowMs, now);
+        return rows;
+      });
+      result.promoted += page.length;
+      const last = page[page.length - 1];
+      if (last === undefined || page.length < PROMOTE_CHUNK) break;
+      after = [last.repository_id, last.sha];
+    }
+    for (const r of store.all<{ connection_id: string; repository_id: string }>(PENDING_BOT_FLAG, dev.id)) {
+      enqueue(r.connection_id, { type: 'repo.commits', payload: { repositoryId: r.repository_id } });
+    }
+    const delta = recomputeAttributionAll(store, dev.id, now);
+    result.attributed += delta.attributed;
+    result.unattributed += delta.unattributed;
+    for (const repo of store.all<{ id: string; connection_id: string }>(
+      `SELECT r.id, r.connection_id FROM repository r
+         JOIN provider_connection c ON c.id = r.connection_id
+        WHERE c.developer_id = ? AND c.status <> 'disabled' AND r.access_state = 'accessible' AND r.excluded_by_user = 0
+        ORDER BY r.id`,
+      dev.id,
+    )) {
+      const methods = adapterMethods(repo.connection_id);
+      if (methods?.commitDetails === true) {
+        for (const b of detailBatches(shasMissingDetail(store, repo.connection_id, repo.id))) {
+          enqueue(repo.connection_id, {
+            type: 'commit.detail',
             payload: { repositoryId: repo.id, batch: b.batch, shas: b.shas },
           });
-          if (created) result.statsJobsEnqueued++;
         }
       }
+      const gate = statsGate(
+        store,
+        { id: repo.connection_id },
+        methods === undefined ? undefined : methods.commitStats ? { getCommitStats: true } : {},
+      );
+      if (!gate.enabled) continue;
+      for (const b of statsBatches(shasMissingStats(store, repo.connection_id, dev.id, repo.id, gate.optIn))) {
+        const created = enqueue(repo.connection_id, {
+          type: 'commit.stats',
+          payload: { repositoryId: repo.id, batch: b.batch, shas: b.shas },
+        });
+        if (created) result.statsJobsEnqueued++;
+      }
     }
-    return result;
-  });
+  }
+  return result;
 }
