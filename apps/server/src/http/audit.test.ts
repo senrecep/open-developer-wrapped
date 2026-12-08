@@ -5,6 +5,7 @@ import { user } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { auditRows, blockAuditInserts } from '../test-support/audit.js';
 import { ADMIN, createP2Harness, type P2Harness } from '../test-support/p2-harness.js';
+import { seedDataset } from '../test-support/seed.js';
 
 const harnesses: P2Harness[] = [];
 afterEach(() => {
@@ -54,6 +55,38 @@ describe('audited actions', () => {
       ['{"setting":"key_backup"}', 'ok'],
       ['{"setting":"timezone"}', 'denied'],
     ]);
+  });
+
+  it('records publish, unpublish, export and "Delete everything", which keeps the rows under tombstones', async () => {
+    const { h } = harness();
+    h.clock.advance(Date.parse('2026-12-05T12:00:00.000Z') - h.clock.now().getTime());
+    seedDataset(h.handle);
+    const cookie = await h.signIn();
+    const id = ownerId(h);
+    const created = await h.post('/api/wrapped', { year: 2026 }, cookie);
+    expect(created.status).toBe(201);
+    const reportId = ((await created.json()) as { id: string }).id;
+    const options = { revealPrivateOrdinals: [], hidePublicNames: false, revealPrivateOrgs: false, roundCounts: true, activity: 'auto', initials: false, hideProviders: false };
+    expect((await h.send('PUT', `/api/publications/${reportId}`, { options }, cookie)).status).toBeLessThan(300);
+    expect((await h.send('DELETE', `/api/publications/${reportId}`, undefined, cookie)).status).toBe(204);
+    const exported = await h.post('/api/account/export', { password: ADMIN.password }, cookie);
+    expect(exported.status).toBe(200);
+    await exported.text();
+    for (const action of ['share.publish', 'share.unpublish']) {
+      expect(rowsOf(h, action), action).toEqual([
+        expect.objectContaining({ outcome: 'ok', actor_kind: 'owner', actor_id: id, target_kind: 'report', target_id: reportId }),
+      ]);
+    }
+    expect(rowsOf(h, 'account.export')).toEqual([expect.objectContaining({ outcome: 'ok', actor_kind: 'owner', actor_id: id })]);
+
+    const wiped = await h.post('/api/account/delete-everything', { password: ADMIN.password, confirm: 'DELETE EVERYTHING' }, cookie);
+    expect(wiped.status).toBeLessThan(300);
+    expect(rowsOf(h, 'account.delete_everything')).toEqual([
+      expect.objectContaining({ outcome: 'ok', actor_kind: 'owner', actor_id: null, actor_tombstone: expect.stringMatching(/^[0-9a-f]{32}$/) }),
+    ]);
+    // Every earlier row survives the wipe, and none names the deleted account any more.
+    expect(rowsOf(h, 'share.publish')).toHaveLength(1);
+    expect(JSON.stringify(auditRows(h.handle))).not.toContain(id);
   });
 });
 
