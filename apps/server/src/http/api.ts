@@ -6,11 +6,13 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import type { AuditSetting } from '../audit/actions.js';
-import { audited, auditRoute, auditUnavailableResponse, createAuditLog, type AuditLog } from '../audit/audit-log.js';
+import { audited, auditRoute, AuditUnavailableError, auditUnavailableResponse, createAuditLog, type AuditLog } from '../audit/audit-log.js';
 import { classifyUserAgent, runWithAuditContext, setAuditActor, type AuditActor } from '../audit/context.js';
 import { mountGuarded, ownerGuard, requireOwnerRole } from './access.js';
 import {
   AUTH_ALLOWED_ROUTES,
+  SOCIAL_SIGN_IN_PATH,
+  socialCallbackPath,
   AUTH_BASE_PATH,
   authCookieNames,
   CLIENT_IP_HEADER,
@@ -221,6 +223,17 @@ async function errorCode(res: Response): Promise<string | undefined> {
 }
 
 /** The signed-in account named in a sign-in response body (`user.id` or `session.userId`), read from a clone. */
+/** `name=value` of the session cookie a Better Auth response sets (non-empty), for reading the new session back. */
+function sessionCookieFrom(res: Response): string | undefined {
+  const names = new Set([authCookieNames(true).session_token.name, authCookieNames(false).session_token.name]);
+  for (const h of res.headers.getSetCookie()) {
+    const pair = h.split(';')[0] ?? '';
+    const eq = pair.indexOf('=');
+    if (eq > 0 && names.has(pair.slice(0, eq)) && pair.slice(eq + 1) !== '') return pair;
+  }
+  return undefined;
+}
+
 async function signedInUserId(res: Response): Promise<string | undefined> {
   if (!/^application\/json\b/i.test(res.headers.get('content-type') ?? '')) return undefined;
   const body = (await res.clone().json()) as { user?: { id?: unknown }; session?: { userId?: unknown } } | null;
@@ -307,7 +320,13 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     // trailing slash, `//`, `;` and percent-encoded spellings never match and answer like the API catch-all.
     const pathname = new URL(c.req.raw.url).pathname;
     const path = pathname.startsWith(`${AUTH_BASE_PATH}/`) ? pathname.slice(AUTH_BASE_PATH.length) : '';
-    if (!AUTH_ALLOWED_ROUTES.some((r) => r.method === c.req.method && r.path === path)) {
+    // OAuth sign-in (P1.5-e): the start and the redirect target of each registered provider, nothing else. Token,
+    // account-info and linking endpoints stay unreachable.
+    const socialRoute =
+      auth.socialProviderIds.length > 0 &&
+      ((c.req.method === 'POST' && path === SOCIAL_SIGN_IN_PATH) ||
+        (c.req.method === 'GET' && auth.socialProviderIds.some((id) => path === socialCallbackPath(id))));
+    if (!socialRoute && !AUTH_ALLOWED_ROUTES.some((r) => r.method === c.req.method && r.path === path)) {
       return c.json({ error: 'not_found' }, 404);
     }
 
@@ -374,6 +393,36 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       if (session === null) return stripSessionTokens(await authHandler(request));
       setAuditActor(session.user);
       return audited(c, audit, { action: 'auth.logout' }, async () => stripSessionTokens(await authHandler(request)));
+    }
+    if (c.req.method === 'GET' && path.startsWith('/callback/')) {
+      // OAuth sign-in completes here with a redirect, success or not: the outcome is whether a session cookie was set,
+      // and the actor is that session's user (read back through Better Auth, never from the provider).
+      let entry: ReturnType<typeof audit.begin>;
+      try {
+        entry = audit.begin({ action: 'auth.login', detail: { method: 'oauth' } });
+      } catch (err) {
+        if (err instanceof AuditUnavailableError) return auditUnavailableResponse(c);
+        throw err;
+      }
+      let res: Response;
+      try {
+        res = await authHandler(request);
+      } catch (err) {
+        entry.finish('error');
+        throw err;
+      }
+      const sessionCookie = sessionCookieFrom(res);
+      let actor: ReturnType<typeof actorOf> = null;
+      if (sessionCookie !== undefined) {
+        try {
+          const s = await auth.getSession(new Headers({ cookie: sessionCookie }));
+          actor = actorOf(s?.user.id);
+        } catch {
+          actor = null;
+        }
+      }
+      entry.finish(res.status >= 500 ? 'error' : sessionCookie !== undefined ? 'ok' : 'denied', { actor });
+      return res;
     }
     if (path === PASSKEY_AUTH_OPTIONS_PATH) {
       const lockedFor = loginThrottle.lockedFor(client);

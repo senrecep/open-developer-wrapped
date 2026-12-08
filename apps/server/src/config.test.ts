@@ -23,7 +23,7 @@ describe('loadConfig', () => {
       keyFile: '/srv/odw/secrets/odw.key',
       logLevel: 'info',
     });
-    expect(secrets).toEqual({ appEncryptionKey: undefined, sessionSecret: undefined, providerClientSecrets: {} });
+    expect(secrets).toEqual({ appEncryptionKey: undefined, sessionSecret: undefined, providerClientSecrets: {}, loginProviders: [] });
     expect(config).toMatchObject({ providers: [...DEFAULT_PROVIDER_IDS], syncCron: DEFAULT_SYNC_CRON, allowPrivateProviderHosts: false, providerClientIds: {}, providerBaseUrls: {} });
   });
 

@@ -3,6 +3,7 @@ import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readd
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { MIGRATIONS_FOLDER, type DatabaseHandle } from './database.js';
+import { listOAuthTokenKeyIds } from './oauth-account-tokens.js';
 
 /** Completed backup file names: `odw-YYYY-MM-DD.db` (UTC date of the backup). */
 export const BACKUP_FILE_PATTERN = /^odw-(\d{4}-\d{2}-\d{2})\.db$/;
@@ -145,9 +146,11 @@ export function inspectBackup(path: string): BackupInspection {
     const integrity = messages.length === 1 && messages[0] === 'ok' ? 'ok' : messages.join('\n');
     const has = (name: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
     const migrationCount = has('__drizzle_migrations') ? (db.prepare('SELECT count(*) AS n FROM "__drizzle_migrations"').get() as { n: number }).n : 0;
-    const keyIds = has('provider_credential')
+    const credentialKeyIds = has('provider_credential')
       ? (db.prepare('SELECT DISTINCT key_id AS k FROM provider_credential ORDER BY key_id').all() as Array<{ k: string }>).map((r) => r.k)
       : [];
+    // Sealed OAuth login tokens in Better Auth's `account` table carry their key id in the envelope (P1.5-e).
+    const keyIds = [...new Set([...credentialKeyIds, ...(has('account') ? listOAuthTokenKeyIds(db) : [])])].sort();
     const livePublications = has('publication') ? (db.prepare('SELECT count(*) AS n FROM publication WHERE revoked_at IS NULL').get() as { n: number }).n : 0;
     return { integrity, migrationCount, keyIds, livePublications };
   } finally {

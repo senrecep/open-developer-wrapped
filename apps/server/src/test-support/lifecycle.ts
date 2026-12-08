@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
 import type { Hono } from 'hono';
 import { createApp } from '../app.js';
-import { createAuth, type OdwAuth } from '../auth.js';
+import { createAuth, type CreateAuthOptions, type OdwAuth } from '../auth.js';
 import { loadConfig, type ServerConfig } from '../config.js';
 import { MaintenanceLock } from '../jobs/maintenance-lock.js';
 import { createLogger, type Logger } from '../logger.js';
@@ -25,6 +25,8 @@ export interface LifecycleHarnessOptions {
   /** Configure ODW_BACKUP_DIR as `<harness dir>/backups` (not created). */
   withBackupDir?: boolean;
   secure?: boolean;
+  /** OAuth sign-in providers and the token cipher (P1.5-e); none by default. */
+  auth?: Pick<CreateAuthOptions, 'socialProviders' | 'tokenCipher'>;
   /** Clock of the login throttle (ms). */
   clock?: () => number;
   now?: () => Date;
@@ -88,7 +90,7 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
   const lock = new MaintenanceLock();
   const backupDir = o.withBackupDir === true ? join(dir, 'backups') : null;
   const build = (handle: DatabaseHandle) => {
-    const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger });
+    const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger, ...o.auth });
     const app = createApp({
       config: { publicOrigin: origin, secure: o.secure === true, allowedHosts: [new URL(origin).host], webDist },
       handle,

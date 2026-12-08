@@ -1,0 +1,214 @@
+// OAuth sign-in hardening (P1.5-e): the full redirect flow against MSW fakes of both sign-in providers, through the
+// real HTTP stack (allow-list, cookies) and Better Auth. Pins: `__Host-` state cookie, tokens sealed at rest (no
+// plaintext in the database file or its WAL), no ID token stored, no implicit linking by email, never the owner role,
+// and the ODW_PUBLIC_SIGNUP gate.
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setupServer } from 'msw/node';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { createLoginTokenReader } from './login-tokens.js';
+import { LOGIN_PROVIDER_IDS, socialProvidersConfig, syntheticLoginEmail, type LoginProviderClient } from '../providers.js';
+import { createKeyring, MasterKey, oauthTokenCipher, parseOAuthTokenEnvelope, type Keyring } from '../secrets/index.js';
+import { GITHUB_ID, GITLAB_ID, oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
+import { ADMIN, createLifecycleHarness, jarFrom, type LifecycleHarness } from '../test-support/lifecycle.js';
+
+const [GH, GL] = LOGIN_PROVIDER_IDS;
+const state: FakeOAuthState = { identity: { id: 1, login: 'octocat', email: null, accessToken: 'x' }, tokenRequests: [] };
+const server = setupServer(...oauthProviderHandlers(state));
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterAll(() => server.close());
+
+const clients: LoginProviderClient[] = [
+  { id: GH, clientId: 'gh-client-id', clientSecret: 'gh-client-secret' },
+  { id: GL, clientId: 'gl-client-id', clientSecret: 'gl-client-secret' },
+];
+
+let h: LifecycleHarness | undefined;
+afterEach(() => {
+  h?.close();
+  h = undefined;
+  state.tokenRequests = [];
+});
+
+function harness(o: { signUp: boolean; secure?: boolean }): { h: LifecycleHarness; keyring: Keyring } {
+  const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
+  h = createLifecycleHarness({
+    secure: o.secure ?? true,
+    auth: { socialProviders: socialProvidersConfig(clients, { signUp: o.signUp }), tokenCipher: oauthTokenCipher(keyring) },
+  });
+  return { h, keyring };
+}
+
+/** Starts the flow and follows the provider back to the callback, as a browser would. */
+async function signInWith(hh: LifecycleHarness, provider: string, body: Record<string, unknown> = {}) {
+  const start = await hh.post('/api/auth/sign-in/social', { provider, callbackURL: '/', errorURL: '/login', ...body });
+  expect(start.status).toBe(200);
+  const { url } = (await start.json()) as { url: string };
+  const stateParam = new URL(url).searchParams.get('state');
+  expect(stateParam).toBeTruthy();
+  const callback = await hh.get(`/api/auth/callback/${provider}?code=fake-code&state=${encodeURIComponent(stateParam!)}`, jarFrom(start.headers.getSetCookie()));
+  return { start, url: new URL(url), callback };
+}
+
+function accountsOf(hh: LifecycleHarness) {
+  return hh.handle.sqlite
+    .prepare('SELECT a.provider_id AS providerId, a.user_id AS userId, a.access_token AS accessToken, a.refresh_token AS refreshToken, a.id_token AS idToken, u.email, u.role FROM account a JOIN "user" u ON u.id = a.user_id ORDER BY a.created_at')
+    .all() as Array<{ providerId: string; userId: string; accessToken: string | null; refreshToken: string | null; idToken: string | null; email: string; role: string }>;
+}
+
+describe('OAuth sign-in: cookies and scopes', () => {
+  it('sets the state cookie as __Host- (Secure, Path=/, no Domain, HttpOnly) and asks only for read:user with PKCE', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/' });
+    expect(start.status).toBe(200);
+    const cookies = start.headers.getSetCookie();
+    const stateCookie = cookies.find((c) => c.startsWith('__Host-odw.state='));
+    expect(stateCookie).toBeDefined();
+    expect(stateCookie).toMatch(/;\s*Secure/i);
+    expect(stateCookie).toMatch(/;\s*Path=\//i);
+    expect(stateCookie).toMatch(/;\s*HttpOnly/i);
+    expect(stateCookie).not.toMatch(/Domain=/i);
+    // Every cookie this flow sets carries the prefix: none falls back to an unprefixed or better-auth name.
+    for (const c of cookies) expect(c.startsWith('__Host-odw.')).toBe(true);
+    const { url } = (await start.json()) as { url: string };
+    const u = new URL(url);
+    expect(u.searchParams.get('scope')).toBe('read:user');
+    expect(u.searchParams.get('code_challenge_method')).toBe('S256');
+  });
+
+  it('asks gitlab.com for read_user openid profile', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GL, callbackURL: '/' });
+    const u = new URL(((await start.json()) as { url: string }).url);
+    expect(u.origin).toBe(`https://${GITLAB_ID}.com`);
+    expect(u.searchParams.get('scope')).toBe('read_user openid profile');
+  });
+
+  it('refuses ID token sign-in and every token/account endpoint over HTTP', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const idToken = await hh.post('/api/auth/sign-in/social', { provider: GL, idToken: { token: 'header.payload.sig' } });
+    expect(idToken.status).toBe(400);
+    for (const path of ['/get-access-token', '/refresh-token', '/list-accounts', '/account-info', '/link-social', '/unlink-account']) {
+      expect((await hh.post(`/api/auth${path}`, { providerId: GH })).status).toBe(404);
+      expect((await hh.get(`/api/auth${path}`)).status).toBe(404);
+    }
+    expect((await hh.get('/api/auth/callback/unknown-provider?code=a&state=b')).status).toBe(404);
+  });
+
+  it('serves no OAuth route at all when no sign-in provider is configured (v1.2.5 behaviour)', async () => {
+    h = createLifecycleHarness({ secure: true });
+    expect((await h.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/' })).status).toBe(404);
+    expect((await h.get(`/api/auth/callback/${GH}?code=a&state=b`)).status).toBe(404);
+  });
+});
+
+describe('OAuth sign-in: token storage', () => {
+  it('stores the tokens sealed (no plaintext in the database file or WAL), drops the ID token, and reads them back server-side', async () => {
+    const { h: hh, keyring } = harness({ signUp: true });
+    const access = `glpat-access-${randomBytes(12).toString('hex')}`;
+    const refresh = `glrt-refresh-${randomBytes(12).toString('hex')}`;
+    const idToken = `eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiI0MiJ9.${randomBytes(12).toString('hex')}`;
+    state.identity = { id: 42, login: 'octocat', email: 'octocat@example.com', accessToken: access, refreshToken: refresh, idToken };
+    const { callback } = await signInWith(hh, GL);
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get('location')).toBe('/');
+    // The token request carried the PKCE verifier.
+    expect(state.tokenRequests[0]?.get('code_verifier')).toBeTruthy();
+    // No provider token in any cookie.
+    for (const c of callback.headers.getSetCookie()) {
+      expect(c).not.toContain(access);
+      expect(c).not.toContain(refresh);
+    }
+
+    const [row] = accountsOf(hh);
+    expect(row?.providerId).toBe(GL);
+    expect(row?.idToken).toBeNull();
+    expect(parseOAuthTokenEnvelope(row!.accessToken!)?.keyId).toBe(keyring.active.keyId);
+    expect(parseOAuthTokenEnvelope(row!.refreshToken!)?.keyId).toBe(keyring.active.keyId);
+
+    const dbFile = join(hh.dataDir, 'odw.db');
+    for (const file of [dbFile, `${dbFile}-wal`]) {
+      if (!existsSync(file)) continue;
+      const bytes = readFileSync(file);
+      for (const secret of [access, refresh, idToken]) expect(bytes.includes(Buffer.from(secret))).toBe(false);
+    }
+
+    const reader = createLoginTokenReader({ sqlite: hh.handle.sqlite, keyring, now: () => new Date('2026-07-01T00:00:00Z') });
+    expect(reader.read(row!.userId, GL)).toEqual({ accessToken: access, refreshToken: refresh });
+    const used = hh.handle.sqlite.prepare('SELECT token_last_used_at AS t FROM account WHERE user_id = ?').get(row!.userId) as { t: number };
+    expect(used.t).toBe(Date.parse('2026-07-01T00:00:00Z'));
+    expect(() =>
+      createLoginTokenReader({ sqlite: hh.handle.sqlite, keyring: createKeyring(new MasterKey(randomBytes(32), 'file', null)), now: () => new Date() }).read(row!.userId, GL),
+    ).toThrow();
+  });
+});
+
+describe('OAuth sign-in: identities, roles and sign-up', () => {
+  it('never links to the owner by email: a profile with the owner email becomes a separate user, never owner', async () => {
+    const { h: hh } = harness({ signUp: true });
+    await hh.signIn();
+    state.identity = { id: 7, login: 'octocat', email: ADMIN.email, accessToken: 'gho_owner-lookalike' };
+    const { callback } = await signInWith(hh, GH);
+    expect(callback.status).toBe(302);
+    const accounts = accountsOf(hh);
+    const owner = accounts.find((a) => a.providerId === 'credential');
+    const oauth = accounts.find((a) => a.providerId === GH);
+    expect(oauth).toBeDefined();
+    expect(oauth!.userId).not.toBe(owner!.userId);
+    expect(oauth!.role).toBe('user');
+    expect(oauth!.email).toBe(syntheticLoginEmail(GH, 7));
+    // The owner still has only the password account.
+    expect(accounts.filter((a) => a.userId === owner!.userId).map((a) => a.providerId)).toEqual(['credential']);
+    const roles = hh.handle.sqlite.prepare('SELECT role, count(*) AS n FROM "user" GROUP BY role ORDER BY role').all();
+    expect(roles).toEqual([
+      { role: 'owner', n: 1 },
+      { role: 'user', n: 1 },
+    ]);
+  });
+
+  it('signs in with a hidden provider email (synthetic address, unverified)', async () => {
+    const { h: hh } = harness({ signUp: true });
+    state.identity = { id: 9, login: 'octocat', email: null, accessToken: 'gho_hidden-email' };
+    const { callback } = await signInWith(hh, GH);
+    expect(callback.headers.get('location')).toBe('/');
+    const u = hh.handle.sqlite.prepare('SELECT email, email_verified AS v, image FROM "user"').get() as { email: string; v: number; image: string | null };
+    expect(u).toEqual({ email: syntheticLoginEmail(GH, 9), v: 0, image: null });
+  });
+
+  it('with ODW_PUBLIC_SIGNUP=off refuses a new user (even when sign-up is requested) and lets an existing one sign in', async () => {
+    const { h: hh } = harness({ signUp: false });
+    state.identity = { id: 11, login: 'octocat', email: null, accessToken: 'gho_new-user' };
+    const refused = await signInWith(hh, GH, { requestSignUp: true });
+    expect(refused.callback.status).toBe(302);
+    const location = new URL(refused.callback.headers.get('location')!, hh.origin);
+    expect(location.pathname).toBe('/login');
+    expect(location.searchParams.get('error')).toBe('signup_disabled');
+    expect(hh.handle.sqlite.prepare('SELECT count(*) AS n FROM "user"').get()).toEqual({ n: 0 });
+
+    // An existing OAuth user (created while sign-up was on) still signs in.
+    const now = Date.now();
+    hh.handle.sqlite
+      .prepare('INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at, role) VALUES (?, ?, ?, 0, ?, ?, ?)')
+      .run('existing-user', 'octocat', syntheticLoginEmail(GH, 11), now, now, 'user');
+    hh.handle.sqlite
+      .prepare('INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('existing-account', '11', GH, 'existing-user', now, now);
+    const ok = await signInWith(hh, GH);
+    expect(ok.callback.headers.get('location')).toBe('/');
+    expect(ok.callback.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(true);
+  });
+
+  it('keeps one account per provider identity across repeated sign-ins (UNIQUE provider_id, account_id)', async () => {
+    const { h: hh } = harness({ signUp: true });
+    state.identity = { id: 5, login: 'octocat', email: null, accessToken: 'gho_first' };
+    await signInWith(hh, GH);
+    state.identity = { ...state.identity, accessToken: 'gho_second' };
+    await signInWith(hh, GH);
+    expect(accountsOf(hh).filter((a) => a.providerId === GH)).toHaveLength(1);
+  });
+});
+
+it('fixture ids match the registered sign-in providers', () => {
+  expect([GH, GL]).toEqual([GITHUB_ID, GITLAB_ID]);
+});

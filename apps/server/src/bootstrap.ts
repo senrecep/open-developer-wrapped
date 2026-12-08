@@ -4,6 +4,7 @@ import {
   checkpointTruncate,
   createGovernorStore,
   credentials,
+  listOAuthTokenKeyIds,
   newLockOwnerId,
   openDatabase,
   runMigrations,
@@ -32,8 +33,8 @@ import { createMaintenance, type Maintenance } from './jobs/maintenance.js';
 import { MaintenanceLock } from './jobs/maintenance-lock.js';
 import { createScheduler } from './jobs/scheduler.js';
 import { createRedactingLogger, type Logger } from './logger.js';
-import { connectionInstanceChanged, loadProviderRegistry, type ProviderClientConfig } from './providers.js';
-import { bootstrapKeys, deriveSessionSecret } from './secrets/index.js';
+import { connectionInstanceChanged, loadProviderRegistry, socialProvidersConfig, type ProviderClientConfig } from './providers.js';
+import { bootstrapKeys, deriveSessionSecret, oauthTokenCipher } from './secrets/index.js';
 import { removeIfExists, SetupToken } from './setup-token.js';
 
 /** The User-Agent of every provider request. */
@@ -173,7 +174,8 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     const keys = bootstrapKeys({
       keyFile: config.keyFile,
       envKey: secrets.appEncryptionKey,
-      storedKeyIds: credentials.listDistinctKeyIds(handle.db),
+      // Provider credentials and sealed OAuth login tokens: either kind of ciphertext needs its key to be present.
+      storedKeyIds: [...credentials.listDistinctKeyIds(handle.db), ...listOAuthTokenKeyIds(handle.sqlite)],
     });
     for (const w of keys.warnings) logger.warn({ event: 'key.warning' }, w);
     logger.info(
@@ -198,7 +200,18 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       logger.info({ event: 'setup.token_removed' }, 'removed a stale setup token file');
     }
 
-    const auth = servesHttp ? createAuth({ db: handle.db, publicOrigin: config.publicOrigin, secret: sessionSecret, logger }) : null;
+    // OAuth sign-in (P1.5-e) is registered only for providers whose ODW_<ID>_LOGIN_CLIENT_* values are set; new users
+    // only with ODW_PUBLIC_SIGNUP=on. Tokens are sealed with the master keyring before Better Auth stores them.
+    const auth = servesHttp
+      ? createAuth({
+          db: handle.db,
+          publicOrigin: config.publicOrigin,
+          secret: sessionSecret,
+          logger,
+          socialProviders: socialProvidersConfig(secrets.loginProviders, { signUp: config.capabilities.publicSignup }),
+          tokenCipher: oauthTokenCipher(keys.keyring),
+        })
+      : null;
 
     // Audit log (plan §11): client addresses and erased account ids are hashed with keys derived from the master key.
     // ODW_AUDIT=off (the self-host default) writes no row and refuses nothing, as in v1.2.5.

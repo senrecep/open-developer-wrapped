@@ -1,5 +1,6 @@
 // The one place that names concrete providers (rule R12): a static map of loaders, so a provider package is imported
 // only when ODW_PROVIDERS enables it.
+import type { BetterAuthOptions } from 'better-auth';
 import { ProviderFailure, createProviderRegistry, validateProviderFactory, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import {
   findInstance,
@@ -321,4 +322,83 @@ export function providerClientsFromEnv(ids: readonly string[], env: NodeJS.Proce
 export async function loadProviders(env: NodeJS.ProcessEnv, deps: LoadProviderRegistryDeps = {}): Promise<InstanceRegistry> {
   const ids = parseProviderIds(env['ODW_PROVIDERS'], deps.loaders);
   return loadProviderRegistry({ ids, clients: providerClientsFromEnv(ids, env) }, deps);
+}
+
+// ---------- Sign-in providers (P1.5-e) ----------
+//
+// Public sign-in through a code host ("hosted fast lane"). Separate OAuth apps from the deep-lane connections above:
+// their client values live in ODW_<ID>_LOGIN_CLIENT_ID / ODW_<ID>_LOGIN_CLIENT_SECRET, and a provider is registered
+// with Better Auth only when both are set. No env, no provider: a self-host instance never offers OAuth sign-in.
+
+export const LOGIN_PROVIDER_IDS = ['github', 'gitlab'] as const;
+export type LoginProviderId = (typeof LOGIN_PROVIDER_IDS)[number];
+
+export interface LoginProviderClient {
+  id: LoginProviderId;
+  clientId: string;
+  clientSecret: string;
+}
+
+export function loginProviderEnvName(id: LoginProviderId, suffix: 'LOGIN_CLIENT_ID' | 'LOGIN_CLIENT_SECRET'): string {
+  return `ODW_${id.toUpperCase()}_${suffix}`;
+}
+
+/** Sign-in providers whose client id and secret are both set, plus a warning per half-configured one. */
+export function loginProvidersFromEnv(env: NodeJS.ProcessEnv): { clients: LoginProviderClient[]; warnings: string[] } {
+  const clients: LoginProviderClient[] = [];
+  const warnings: string[] = [];
+  for (const id of LOGIN_PROVIDER_IDS) {
+    const clientId = blank(env[loginProviderEnvName(id, 'LOGIN_CLIENT_ID')]);
+    const clientSecret = blank(env[loginProviderEnvName(id, 'LOGIN_CLIENT_SECRET')]);
+    if (clientId !== undefined && clientSecret !== undefined) clients.push({ id, clientId, clientSecret });
+    else if (clientId !== undefined || clientSecret !== undefined) {
+      warnings.push(
+        `${loginProviderEnvName(id, 'LOGIN_CLIENT_ID')} and ${loginProviderEnvName(id, 'LOGIN_CLIENT_SECRET')} must both be set: OAuth sign-in with ${providerDisplayLabel(id)} stays off`,
+      );
+    }
+  }
+  return { clients, warnings };
+}
+
+/** Reserved TLD (RFC 2606): an address no mailbox and no other account can ever have. */
+export const SYNTHETIC_EMAIL_DOMAIN = 'oauth.odw.invalid';
+
+/**
+ * The email stored for an OAuth sign-in: derived from the provider's stable numeric account id, never the provider
+ * email. Better Auth looks users up by email, so a provider email equal to the owner's (or any user's) would otherwise
+ * reach that account; a synthetic address keeps every OAuth identity its own user, needs no email scope and works
+ * when the profile hides its email. Marked unverified, so nothing treats it as a reachable address.
+ */
+export function syntheticLoginEmail(id: LoginProviderId, accountId: string | number): string {
+  return `${id}-${String(accountId)}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+export type SocialProvidersConfig = NonNullable<BetterAuthOptions['socialProviders']>;
+
+/**
+ * Better Auth `socialProviders` for the configured sign-in providers. Scopes are the minimum to read the profile:
+ * `read:user` on GitHub (default scopes off, so no email scope), `read_user openid profile` on gitlab.com.
+ * `signUp: false` (ODW_PUBLIC_SIGNUP=off) refuses new users even when the client asks for sign-up; existing users
+ * still sign in. The avatar URL and the provider email are not stored.
+ */
+export function socialProvidersConfig(clients: readonly LoginProviderClient[], o: { signUp: boolean }): SocialProvidersConfig {
+  const out: SocialProvidersConfig = {};
+  for (const c of clients) {
+    const common = { clientId: c.clientId, clientSecret: c.clientSecret, disableDefaultScope: true, disableSignUp: !o.signUp };
+    if (c.id === 'github') {
+      out.github = {
+        ...common,
+        scope: ['read:user'],
+        mapProfileToUser: (p) => ({ email: syntheticLoginEmail('github', p.id), emailVerified: false, name: p.name || p.login, image: undefined }),
+      };
+    } else {
+      out.gitlab = {
+        ...common,
+        issuer: 'https://gitlab.com',
+        scope: ['read_user', 'openid', 'profile'],
+        mapProfileToUser: (p) => ({ email: syntheticLoginEmail('gitlab', p.id), emailVerified: false, name: p.name || p.username, image: undefined }),
+      };
+    }
+  }
+  return out;
 }

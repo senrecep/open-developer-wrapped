@@ -3,7 +3,15 @@ import { z } from 'zod';
 import { CidrError, parseCidrList } from './client-ip.js';
 import { DEFAULT_BACKUP_RETENTION_DAYS, DEFAULT_DB_SIZE_WARN_MB, DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { assertValidCron, DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
-import { MAX_EXTRA_INSTANCES, parseProviderIds, providerClientsFromEnv, providerEnvName, UnknownProviderError } from './providers.js';
+import {
+  loginProvidersFromEnv,
+  MAX_EXTRA_INSTANCES,
+  parseProviderIds,
+  providerClientsFromEnv,
+  providerEnvName,
+  UnknownProviderError,
+  type LoginProviderClient,
+} from './providers.js';
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -142,6 +150,8 @@ export interface SecretEnv {
   sessionSecret: string | undefined;
   /** ODW_<ID>_CLIENT_SECRET per enabled provider (absent when unset). */
   providerClientSecrets: Record<string, string>;
+  /** OAuth sign-in apps with both ODW_<ID>_LOGIN_CLIENT_ID and _SECRET set (P1.5-e); empty on a self-host default. */
+  loginProviders: LoginProviderClient[];
 }
 
 /** An empty value means "use the default" (docker compose passes unset variables as ""). */
@@ -378,6 +388,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   }
   const capabilities = parseCapabilities(e);
   const clients = providerClientsFromEnv(providers, env);
+  const login = loginProvidersFromEnv(env);
+  warnings.push(...login.warnings);
   const providerClientIds: Record<string, string> = {};
   const providerClientSecrets: Record<string, string> = {};
   const providerBaseUrls: Record<string, string> = {};
@@ -427,6 +439,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     appEncryptionKey: blank(env['APP_ENCRYPTION_KEY']),
     sessionSecret: blank(env['SESSION_SECRET']),
     providerClientSecrets,
+    loginProviders: login.clients,
   };
   return { config, secrets, warnings };
 }

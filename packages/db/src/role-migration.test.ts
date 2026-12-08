@@ -79,7 +79,10 @@ describe('migration 0011_owner_user_roles', () => {
       runMigrations(h.db);
 
       expect(h.sqlite.prepare('SELECT id, role FROM "user"').all()).toEqual([{ id: 'u-admin', role: 'owner' }]);
-      for (const [t, rows] of Object.entries(before)) expect(h.sqlite.prepare(`SELECT * FROM "${t}"`).all(), t).toEqual(rows);
+      // 0014 adds `account.token_last_used_at` (null on every existing row); everything else is unchanged.
+      const withoutTokenUse = (rows: unknown[]) => rows.map((r) => Object.fromEntries(Object.entries(r as object).filter(([k]) => k !== 'token_last_used_at')));
+      for (const [t, rows] of Object.entries(before)) expect(withoutTokenUse(h.sqlite.prepare(`SELECT * FROM "${t}"`).all()), t).toEqual(rows);
+      expect(h.sqlite.prepare('SELECT DISTINCT token_last_used_at AS t FROM account').all()).toEqual([{ t: null }]);
       expect(count(h, 'session')).toBe(1);
       expect(count(h, 'passkey')).toBe(1);
       expect(h.sqlite.prepare("SELECT user_id FROM developer WHERE id = 'dev1'").get()).toEqual({ user_id: 'u-admin' });

@@ -48,7 +48,7 @@ const slug: Check = (v) => typeof v === 'string' && SLUG.test(v);
 
 /** Per action, the detail keys kept and the values each accepts. */
 export const AUDIT_DETAIL_ALLOW_LIST: Readonly<Record<AuditAction, Readonly<Record<string, Check>>>> = {
-  'auth.login': { method: oneOf('password', 'passkey') },
+  'auth.login': { method: oneOf('password', 'passkey', 'oauth') },
   'auth.logout': {},
   'admin.create': { via: oneOf('setup', 'cli') },
   'user.role_change': { role: oneOf(...USER_ROLES) },

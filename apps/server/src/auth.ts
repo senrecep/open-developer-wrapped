@@ -1,6 +1,6 @@
 import { passkey } from '@better-auth/passkey';
-import { authSchema, type OdwDatabase, type UserRole } from '@odw/db';
-import { betterAuth } from 'better-auth';
+import { authSchema, users, type OdwDatabase, type UserRole } from '@odw/db';
+import { betterAuth, type BetterAuthOptions } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { adminNameSchema, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from './admin.js';
@@ -25,8 +25,11 @@ export const COOKIE_PREFIX = 'odw';
  */
 export const HOST_COOKIE_PREFIX = '__Host-';
 
-/** Every cookie Better Auth or the passkey plugin can set, by its internal name. */
-const AUTH_COOKIE_NAMES = ['session_token', 'session_data', 'account_data', 'dont_remember', 'better-auth-passkey'] as const;
+/**
+ * Every cookie Better Auth or the passkey plugin can set, by its internal name. `state` and `oauth_state` carry the
+ * OAuth state / PKCE binding of a social sign-in (P1.5-e) and get the `__Host-` name like the session cookie.
+ */
+export const AUTH_COOKIE_NAMES = ['session_token', 'session_data', 'account_data', 'dont_remember', 'better-auth-passkey', 'state', 'oauth_state'] as const;
 
 /** Explicit cookie names: `__Host-odw.<name>` over https, `odw.<name>` over http. */
 export function authCookieNames(secure: boolean): Record<(typeof AUTH_COOKIE_NAMES)[number], { name: string }> {
@@ -54,6 +57,15 @@ export const AUTH_ALLOWED_ROUTES = [
   { method: 'POST', path: '/passkey/verify-authentication' },
   { method: 'POST', path: '/sign-out' },
 ] as const;
+/** Starts an OAuth sign-in; served only when at least one sign-in provider is configured (P1.5-e). */
+export const SOCIAL_SIGN_IN_PATH = '/sign-in/social';
+/** OAuth redirect target of sign-in provider `id`. */
+export function socialCallbackPath(id: string): string {
+  return `/callback/${id}`;
+}
+/** Better Auth's provider id for password accounts. */
+export const CREDENTIAL_PROVIDER_ID = 'credential';
+
 /** Better Auth paths that verify a credential; the HTTP layer's login throttle counts their failures (§11.7). */
 export const SIGN_IN_PATHS = ['/sign-in/email', '/passkey/verify-authentication'] as const;
 /**
@@ -146,6 +158,8 @@ export interface OdwAuth {
   getSession(headers: Headers): Promise<AuthSession | null>;
   /** Paths of every Better Auth endpoint in this configuration (relative to `/api/auth`), for the allow-list tests. */
   readonly endpointPaths: readonly string[];
+  /** Sign-in providers registered from env (empty unless ODW_<ID>_LOGIN_CLIENT_ID/_SECRET are set). */
+  readonly socialProviderIds: readonly string[];
   readonly account: OdwAccountApi;
 }
 
@@ -199,6 +213,35 @@ export interface CreateAuthOptions {
   /** SESSION_SECRET, or the HKDF-derived secret (>= 32 characters). */
   secret: string;
   logger: Logger;
+  /** OAuth sign-in providers (providers.ts `socialProvidersConfig`); none by default. */
+  socialProviders?: NonNullable<BetterAuthOptions['socialProviders']>;
+  /**
+   * Seals OAuth tokens before Better Auth writes them (secrets/oauth-token.ts, injected: R11). Required when
+   * `socialProviders` is set; a token reaching the hook without one is refused, never stored in plaintext.
+   */
+  tokenCipher?: { seal(field: 'access_token' | 'refresh_token', plaintext: string): string };
+}
+
+/** Prefix of a sealed token (secrets/oauth-token.ts); a value already sealed is never sealed twice. */
+const SEALED_TOKEN_PREFIX = 'odw$v1$';
+
+/**
+ * The account row Better Auth is about to write, with every OAuth token sealed and the ID token dropped: ODW never
+ * needs it, and an unsealed JWT at rest would carry the profile. Throws without a cipher when a token is present.
+ */
+export function sealAccountTokens<T extends Record<string, unknown>>(data: T, cipher: CreateAuthOptions['tokenCipher']): T {
+  const out: Record<string, unknown> = { ...data };
+  if ('idToken' in out && out['idToken'] !== null && out['idToken'] !== undefined) out['idToken'] = null;
+  for (const [key, field] of [
+    ['accessToken', 'access_token'],
+    ['refreshToken', 'refresh_token'],
+  ] as const) {
+    const v = out[key];
+    if (typeof v !== 'string' || v === '' || v.startsWith(SEALED_TOKEN_PREFIX)) continue;
+    if (cipher === undefined) throw new Error('OAuth token cipher missing: refusing to store a provider token in plaintext');
+    out[key] = cipher.seal(field, v);
+  }
+  return out as T;
 }
 
 /**
@@ -214,6 +257,10 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
   // The env flag is OR-ed with options.telemetry.enabled inside Better Auth; force it off for this process.
   process.env['BETTER_AUTH_TELEMETRY'] = '0';
   const authLog = logger.child({ component: 'auth' });
+  const socialProviders = options.socialProviders ?? {};
+  const socialProviderIds = Object.keys(socialProviders);
+  if (socialProviderIds.length > 0 && options.tokenCipher === undefined) throw new Error('OAuth sign-in providers need a token cipher');
+  const tokenCipher = options.tokenCipher;
 
   const auth = betterAuth({
     appName: 'Open Developer Wrapped',
@@ -229,6 +276,15 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       minPasswordLength: PASSWORD_MIN_LENGTH,
       maxPasswordLength: PASSWORD_MAX_LENGTH,
       autoSignIn: false,
+    },
+    socialProviders,
+    account: {
+      // An OAuth identity never joins an existing user because an email matches (plan decision: no implicit linking).
+      // Explicit linking stays possible in Better Auth, but `/link-social` is not on the HTTP allow-list.
+      accountLinking: { disableImplicitLinking: true, allowDifferentEmails: false },
+      // Tokens live only in the database, sealed (databaseHooks below); never in a cookie.
+      storeAccountCookie: false,
+      encryptOAuthTokens: false,
     },
     session: {
       expiresIn: SESSION_TTL_SECONDS,
@@ -261,6 +317,8 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
         '/passkey/verify-authentication': { window: 60, max: 10 },
         // Each call inserts a challenge row into `verification` without a session.
         [PASSKEY_AUTH_OPTIONS_PATH]: { window: 60, max: 10 },
+        // Each call inserts an OAuth state row into `verification` without a session.
+        [SOCIAL_SIGN_IN_PATH]: { window: 60, max: 10 },
       },
     },
     advanced: {
@@ -284,6 +342,15 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
     hooks: {
       // The admin name keeps the bounds of `odw admin create` / setup (1-100 characters after trimming).
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === SOCIAL_SIGN_IN_PATH) {
+          // Only the redirect (authorization code + PKCE) flow: an ID token posted by the client would sign in without
+          // the provider round trip ODW's state cookie binds.
+          const body: unknown = ctx.body;
+          if (typeof body === 'object' && body !== null && 'idToken' in body) {
+            throw new APIError('BAD_REQUEST', { message: 'ID token sign-in is not supported', code: 'ID_TOKEN_SIGN_IN_DISABLED' });
+          }
+          return;
+        }
         if (ctx.path !== '/update-user') return;
         const body: unknown = ctx.body;
         if (typeof body !== 'object' || body === null || !('name' in body)) return;
@@ -293,6 +360,22 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       }),
     },
     databaseHooks: {
+      account: {
+        create: {
+          async before(account) {
+            // OAuth sign-in never yields the owner role: an OAuth identity is never attached to the owner's user.
+            if (account.providerId !== CREDENTIAL_PROVIDER_ID && users.roleOf(options.db, account.userId) === 'owner') {
+              throw new APIError('FORBIDDEN', { message: 'Sign in with your password', code: 'OWNER_OAUTH_REFUSED' });
+            }
+            return { data: sealAccountTokens(account, tokenCipher) };
+          },
+        },
+        update: {
+          async before(account) {
+            return { data: sealAccountTokens(account, tokenCipher) };
+          },
+        },
+      },
       user: {
         update: {
           // Backstop for every update path: reject an out-of-bounds name, store the trimmed value.
@@ -306,6 +389,9 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       },
     },
     onAPIError: {
+      // OAuth failures (e.g. `signup_disabled` with ODW_PUBLIC_SIGNUP=off) redirect here with `?error=<code>`, a page
+      // the web app serves; Better Auth's own `/error` page is not on the HTTP allow-list.
+      errorURL: `${publicOrigin}/login`,
       // Without this hook Better Auth prints API errors with its own console logger, unscrubbed (messages can carry
       // request input such as a Content-Type header or an email). Route them through the ODW logger instead.
       onError(error) {
@@ -367,6 +453,7 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
   return {
     account,
     handler: (request) => auth.handler(request),
+    socialProviderIds,
     endpointPaths: Object.values(auth.api as Record<string, { path?: unknown }>).flatMap((e) => (typeof e.path === 'string' ? [e.path] : [])),
     async getSession(headers) {
       // Always read the session row: a cached session_data cookie must not outlive a deleted session or user

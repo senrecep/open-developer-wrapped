@@ -22,6 +22,8 @@ export const HKDF_INFO = {
   auditIp: 'odw/v1/audit-ip',
   /** HMAC key for audit tombstones: the id of an erased account, replaced by a keyed hash. */
   auditTombstone: 'odw/v1/audit-tombstone',
+  /** AES-256-GCM key for the OAuth login tokens Better Auth stores in `account` (secrets/oauth-token.ts). */
+  oauthToken: 'odw/v1/oauth-token',
 } as const;
 
 export type KeyPurpose = Exclude<keyof typeof HKDF_INFO, 'keyId'>;
