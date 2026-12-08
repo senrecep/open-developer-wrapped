@@ -228,6 +228,60 @@ describe('job leases', () => {
     expect(snapshot(h)).toEqual(expected);
   });
 
+  it('a worker whose lease was taken over cannot commit its page: the lease check refuses the write and it stops', async () => {
+    const expected = await reference();
+    const h = setup();
+    h.script.commitQueries = [];
+    // Page 1 of main's graph walk is held twice: first for A (which already stored page 0), then for B (which took the
+    // job over after A's lease expired and resumes from A's stored cursor). Each gate resolves only on release.
+    const gates = [0, 1].map(() => {
+      let reached!: () => void;
+      let release!: () => void;
+      return { reached: new Promise<void>((r) => (reached = r)), onReach: () => reached(), open: new Promise<void>((r) => (release = r)), release: () => release() };
+    });
+    let page1Calls = 0;
+    h.script.beforeCommitsPage = (info) => {
+      if (info.ref !== 'main' || info.fields !== 'graph' || info.page !== 1) return undefined;
+      const gate = gates[page1Calls++];
+      if (gate === undefined) return undefined;
+      gate.onReach();
+      return gate.open;
+    };
+    // A's clock is frozen: its heartbeat never notices the takeover, only the write-time lease check can.
+    const a = h.newEngine({ maxParallel: 1 }, undefined, { db: h.handle.db, clock: h.clock, lease: { owner: 'worker-a', ...LEASE } });
+    engines.push(a);
+    a.start();
+    a.requestSync('k1', 'initial');
+    await gates[0]!.reached;
+    const id = runningJobId(h);
+    expect(h.count('repo_seen_sha')).toBe(2);
+
+    // Time travel for B only: A's lease runs out, B claims the job and blocks on the same page.
+    const clockB = createFakeClock(START);
+    const b = h.newEngine(undefined, undefined, { db: h.openHandle().db, clock: clockB, lease: { owner: 'worker-b', ...LEASE } });
+    engines.push(b);
+    b.start();
+    await drive([clockB], () => job(h, id).lease_owner === 'worker-b');
+    await gates[1]!.reached;
+    expect(job(h, id)).toMatchObject({ state: 'running', attempt: 1, lease_owner: 'worker-b' });
+    const queriesBefore = (h.script.commitQueries ?? []).length;
+
+    // A wakes up holding page 1: its page commit is rejected, nothing is written, and it asks the provider for nothing more.
+    gates[0]!.release();
+    for (let k = 0; k < 20; k++) await tick();
+    await a.settled();
+    expect(h.count('repo_seen_sha')).toBe(2);
+    expect(job(h, id)).toMatchObject({ state: 'running', attempt: 1, lease_owner: 'worker-b' });
+    expect((h.script.commitQueries ?? []).length).toBe(queriesBefore);
+
+    // B, the owner, finishes the job like one uninterrupted engine.
+    gates[1]!.release();
+    await drive([clockB], () => openJobs(h) === 0);
+    await b.settled();
+    expect(job(h, id)).toEqual({ state: 'succeeded', attempt: 1, lease_owner: null, lease_expires_at: null });
+    expect(snapshot(h)).toEqual(expected);
+  });
+
   it('a graceful stop hands the job back at once without spending an attempt', async () => {
     const expected = await reference();
     const h = setup();

@@ -108,6 +108,14 @@ type Outcome =
       refundAttempt: boolean;
     };
 
+/** A job's write was refused because this engine no longer holds the job's lease (lease-checked writes). */
+export class LeaseLostError extends Error {
+  override readonly name = 'LeaseLostError';
+  constructor() {
+    super('the job lease is no longer held by this worker');
+  }
+}
+
 class Engine implements TestableSyncEngine {
   private readonly store: Store;
   private readonly maxParallel: number;
@@ -641,7 +649,7 @@ class Engine implements TestableSyncEngine {
   private async execute(job: JobRow, entry: Running): Promise<void> {
     let outcome: Outcome;
     try {
-      outcome = await this.runHandler(job, entry.controller.signal);
+      outcome = await this.runHandler(job, entry);
     } catch (e) {
       outcome = this.classify(job, e, entry);
     }
@@ -653,7 +661,32 @@ class Engine implements TestableSyncEngine {
     this.settle(job, outcome);
   }
 
-  private async runHandler(job: JobRow, signal: AbortSignal): Promise<Outcome> {
+  /**
+   * Lease mode: the first statement of every write transaction of a job's handler. It confirms this engine still owns
+   * the job's lease (ownership only; renewal stays with watchRunning) and takes the write lock, so a worker whose
+   * lease was taken over can never commit a page after the new owner started. On 0 rows the job is stopped (marked
+   * lost when another engine owns it, so nothing of this attempt is settled) and the transaction is rolled back.
+   */
+  private leaseGuard(jobId: string, entry: Running): (() => void) | undefined {
+    const lease = this.lease;
+    if (lease === null) return undefined;
+    return () => {
+      const owned = this.store.run(
+        "UPDATE sync_job SET lease_owner = lease_owner WHERE id = ? AND state = 'running' AND lease_owner = ?",
+        jobId,
+        lease.owner,
+      );
+      if (owned === 1) return;
+      const row = this.store.get<{ lease_owner: string | null }>('SELECT lease_owner FROM sync_job WHERE id = ?', jobId);
+      const err = new LeaseLostError();
+      if (row === undefined || row.lease_owner !== lease.owner) entry.lost = true;
+      if (!entry.controller.signal.aborted) entry.controller.abort(err);
+      throw err;
+    };
+  }
+
+  private async runHandler(job: JobRow, entry: Running): Promise<Outcome> {
+    const signal = entry.controller.signal;
     const conn = job.connection_id === null ? undefined : this.connection(job.connection_id);
     if (conn === undefined || conn.status === 'disabled' || !isJobType(job.type))
       return { state: 'cancelled', code: 'gone' };
@@ -673,8 +706,10 @@ class Engine implements TestableSyncEngine {
       commitStats: adapter.getCommitStats !== undefined,
       commitDetails: adapter.getCommitDetails !== undefined,
     });
+    const guard = this.leaseGuard(job.id, entry);
+    const store = guard === undefined ? this.store : this.store.withWriteGuard(guard);
     const ctx: HandlerContext = {
-      store: this.store,
+      store,
       conn,
       runId: job.run_id,
       adapter,
@@ -687,7 +722,8 @@ class Engine implements TestableSyncEngine {
       filteredThresholdPerYear: this.deps.commitWalk?.filteredThresholdPerYear ?? DEFAULT_FILTERED_THRESHOLD_PER_YEAR,
       enqueue: (spec) => {
         if (signal.aborted) throw signal.reason;
-        this.enqueue(conn.id, job.run_id, spec);
+        if (guard === undefined) this.enqueue(conn.id, job.run_id, spec);
+        else store.tx(() => this.enqueue(conn.id, job.run_id, spec));
       },
     };
     const result = await handler(ctx, payload);
