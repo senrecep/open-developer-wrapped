@@ -16,7 +16,10 @@ import {
   heatmapCells,
   insightDisplay,
   keyAction,
+  languagePercentText,
+  languageNotes,
   languageSegments,
+  UNKNOWN_LANGUAGE_NOTE,
   longestStreakStampText,
   nextIndex,
   numberTarget,
@@ -262,13 +265,106 @@ describe("chart layout", () => {
     expect(heatmapCells([], 10, 2)).toEqual({ cells: [], width: 0, height: 0 });
   });
 
-  it("turns language shares into band segments with a neutral Other", () => {
+  const legend = (segs: ReturnType<typeof languageSegments>) => segs.map((s) => [s.label, languagePercentText(s.value), s.tone]);
+
+  it("uses the view model's rows, whole percents and kinds as they are", () => {
+    const segs = languageSegments([
+      { name: "TypeScript", share: 0.35, percent: 35, kind: "language" },
+      { name: "Go", share: 0.12, percent: 12, kind: "language" },
+      { name: "Other languages", share: 0.06, percent: 6, kind: "other" },
+      { name: "Unknown language", share: 0.47, percent: 47, kind: "unknown" },
+    ]);
+    expect(legend(segs)).toEqual([
+      ["TypeScript", "35%", "cat-1"],
+      ["Go", "12%", "cat-2"],
+      ["Other languages", "6%", "other"],
+      ["Unknown language", "47%", "other"],
+    ]);
+    expect(segs.reduce((a, s) => a + s.value, 0)).toBeCloseTo(1);
+  });
+
+  it("keeps an unknown-language row under 1% listed as <1%", () => {
+    const segs = languageSegments([
+      { name: "Rust", share: 0.996, percent: 100, kind: "language" },
+      { name: "Unknown language", share: 0.004, percent: 0, kind: "unknown" },
+    ]);
+    expect(legend(segs)).toEqual([
+      ["Rust", "100%", "cat-1"],
+      ["Unknown language", "<1%", "other"],
+    ]);
+  });
+
+  it("reads an unknown row with a whole percent of 0 as <1% even when its raw share would round to 1%", () => {
+    const segs = languageSegments([
+      { name: "Rust", share: 0.993, percent: 100, kind: "language" },
+      { name: "Unknown language", share: 0.007, percent: 0, kind: "unknown" },
+    ]);
+    expect(legend(segs)).toEqual([
+      ["Rust", "100%", "cat-1"],
+      ["Unknown language", "<1%", "other"],
+    ]);
+  });
+
+  it("adds the unknown-language note to an older snapshot whose folded Unknown row has none", () => {
+    const legacy = [{ name: "TypeScript", share: 0.7 }, { name: "Other/none", share: 0.3 }];
+    expect(UNKNOWN_LANGUAGE_NOTE).toBe("Unknown language: activity in repositories with no language data (some providers only report a language the owner set, and none was set).");
+    expect(languageNotes(legacy, [])).toEqual([UNKNOWN_LANGUAGE_NOTE]);
+    // A current snapshot already carries the note: never twice.
+    expect(languageNotes([{ name: "Unknown language", share: 0.3, percent: 30, kind: "unknown" }], [UNKNOWN_LANGUAGE_NOTE])).toEqual([UNKNOWN_LANGUAGE_NOTE]);
+    // No unknown activity: no note.
+    expect(languageNotes([{ name: "TypeScript", share: 1 }], ["Other note."])).toEqual(["Other note."]);
+  });
+
+  it("shapes an older snapshot: Other/none as Unknown language, the long tail folded, no 0.0% rows", () => {
+    const tail = Array.from({ length: 30 }, (_, i) => ({ name: `Lang${String(i).padStart(2, "0")}`, share: 0.0004 }));
+    const items = [
+      { name: "Other/none", share: 0.47 },
+      { name: "TypeScript", share: 0.2 },
+      { name: "Go", share: 0.1 },
+      { name: "Python", share: 0.08 },
+      { name: "Shell", share: 0.05 },
+      { name: "Kotlin", share: 0.04 },
+      { name: "Java", share: 0.028 },
+      { name: "Ruby", share: 0.02 },
+      ...tail,
+    ];
+    const segs = languageSegments(items);
+    expect(legend(segs)).toEqual([
+      ["TypeScript", "20%", "cat-1"],
+      ["Go", "10%", "cat-2"],
+      ["Python", "8%", "cat-3"],
+      ["Shell", "5%", "cat-4"],
+      ["Kotlin", "4%", "cat-5"],
+      ["Java", "3%", "cat-6"],
+      ["Other languages", "3%", "other"],
+      ["Unknown language", "47%", "other"],
+    ]);
+    expect(segs.reduce((a, s) => a + s.value, 0)).toBeCloseTo(1);
+    expect(segs.some((s) => languagePercentText(s.value).includes("."))).toBe(false);
+  });
+
+  it("gives an older Other row the neutral tone and fills what an older list leaves unlisted", () => {
     const segs = languageSegments([{ name: "TypeScript", share: 0.48 }, { name: "Go", share: 0.27 }, { name: "Shell", share: 0.15 }, { name: "Other", share: 0.1 }]);
-    expect(segs.map((s) => [s.label, s.tone])).toEqual([["TypeScript", "cat-1"], ["Go", "cat-2"], ["Shell", "cat-3"], ["Other", "other"]]);
+    expect(legend(segs)).toEqual([
+      ["TypeScript", "48%", "cat-1"],
+      ["Go", "27%", "cat-2"],
+      ["Shell", "15%", "cat-3"],
+      ["Other languages", "10%", "other"],
+    ]);
     const partial = languageSegments([{ name: "Rust", share: 0.6 }, { name: "Zig", share: 0 }, { name: "C", share: Number.NaN }]);
-    expect(partial.map((s) => s.label)).toEqual(["Rust", "Not listed"]);
+    expect(legend(partial)).toEqual([
+      ["Rust", "60%", "cat-1"],
+      ["Not listed", "40%", "other"],
+    ]);
     expect(partial.reduce((a, s) => a + s.value, 0)).toBeCloseTo(1);
     expect(languageSegments([])).toEqual([]);
+  });
+
+  it("prints language percents whole, never 0.0%", () => {
+    expect(languagePercentText(0.35)).toBe("35%");
+    expect(languagePercentText(0.0004)).toBe("<1%");
+    expect(languagePercentText(0)).toBe("0%");
+    expect(languagePercentText(Number.NaN)).toBe("0%");
   });
 });
 

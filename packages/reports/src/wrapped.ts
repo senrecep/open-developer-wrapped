@@ -17,7 +17,7 @@ import {
   type RuleEvaluation,
   type StorySignals,
 } from '@odw/analytics';
-import { KPI_CAPABILITY, KPI_LABELS, KPI_ORDER, MONTH_NAMES, PARTIAL_KPIS, WEEKDAY_NAMES, aboutHref, formatNumber, hasData, levelFn, notCollectedCta, periodLabel } from './dashboard.js';
+import { KPI_CAPABILITY, KPI_LABELS, KPI_ORDER, LANGUAGE_TOP_N, MONTH_NAMES, NO_LANGUAGE_DATA_WHY, percentViaPermille, WEEKDAY_NAMES, aboutHref, formatNumber, hasData, kpiIsLowerBound, largestRemainder, levelFn, notCollectedCta, periodLabel } from './dashboard.js';
 import { ARCHETYPE_NAMES } from './archetype-names.js';
 import type { KpiId } from './types.js';
 import type {
@@ -102,6 +102,10 @@ const LIFETIME_HIDDEN = 'Most merged pull requests have no usable merge date, so
 const STREAK_MAY_BE_LONGER = 'This streak may be longer: some days around it could not be collected.';
 const VENN_SCOPED = 'In the data that could be collected: these counts can change, and commits can move between groups, once the missing data is collected.';
 const APPROXIMATE_NOTE = 'Some repositories report only a primary language, so these shares are approximate.';
+export const OTHER_LANGUAGES_LABEL = 'Other languages';
+export const UNKNOWN_LANGUAGE_LABEL = 'Unknown language';
+/** The note under the languages band when some activity is in repositories without language data (the same why as NOT_DETECTED_REASON). */
+const UNKNOWN_LANGUAGE_NOTE = `${UNKNOWN_LANGUAGE_LABEL}: activity in repositories with no language data ${NO_LANGUAGE_DATA_WHY}.`;
 
 /** Insights whose wording implies a record or a ranking: never shown in a quiet year. */
 const QUIET_DROPPED: ReadonlySet<InsightId> = new Set<InsightId>(['peak_month', 'busiest_week', 'streak', 'top_provider']);
@@ -109,11 +113,12 @@ const QUIET_DROPPED: ReadonlySet<InsightId> = new Set<InsightId>(['peak_month', 
 const BLOCKING_DROPPED: ReadonlySet<InsightId> = new Set<InsightId>(['peak_month', 'busiest_week']);
 /**
  * Insights built on commit data whose sentence carries a share, a ratio, a ranking or a date range: under coverage gaps
- * they are scoped to the collected data (a lower bound would be wrong for them). `polyglot` is a plain count and reads
- * "at least N" instead. `review_balance` and `fast_merges` quote pull-request and review counts, which commit coverage
- * does not limit (they are not PARTIAL_KPIS), so they match the pull-request screen's exact figures.
+ * they are scoped to the collected data (a lower bound would be wrong for them). `polyglot` counts languages over a 5%
+ * share threshold, which a gap could both raise and lower, so it is scoped like the Polyglot archetype line it matches.
+ * `review_balance` and `fast_merges` quote pull-request and review counts, which commit coverage does not limit (they
+ * are not PARTIAL_KPIS), so they match the pull-request screen's exact figures.
  */
-const SCOPED_INSIGHTS: ReadonlySet<InsightId> = new Set<InsightId>(['peak_month', 'busiest_week', 'weekend_share', 'night_work', 'streak', 'top_language', 'top_repo', 'top_provider', 'new_repos', 'yoy']);
+const SCOPED_INSIGHTS: ReadonlySet<InsightId> = new Set<InsightId>(['peak_month', 'busiest_week', 'weekend_share', 'night_work', 'streak', 'polyglot', 'top_language', 'top_repo', 'top_provider', 'new_repos', 'yoy']);
 /** Insights whose sentence opens with a month, language or repository name, which keeps its case once scoped. */
 const PROPER_NOUN_START: ReadonlySet<InsightId> = new Set<InsightId>(['peak_month', 'top_language', 'top_repo']);
 const VOLUME_CAPTION: ReadonlySet<InsightId> = new Set<InsightId>(['peak_month', 'busiest_week', 'streak', 'review_balance', 'fast_merges', 'new_repos', 'yoy']);
@@ -231,10 +236,13 @@ function unsupportedBy(c: Ctx, cap: CapabilityKey, connections?: readonly string
   return { providerIds: providerIds.sort(), caveat: caveat ?? 'The connected accounts do not provide this data.' };
 }
 
-/** A count as a figure; `partial` marks counts that become lower bounds when sync coverage has gaps. */
-function figure(c: Ctx, a: Availability<number>, cap: CapabilityKey, partial: boolean, connections?: readonly string[]): WrappedFigure {
+/**
+ * A count as a figure; `lowerBound` marks a count that is a lower bound (callers decide: a partial count while coverage
+ * has gaps, or a streak that may be longer), and `note` says why.
+ */
+function figure(c: Ctx, a: Availability<number>, cap: CapabilityKey, lowerBound: boolean, connections?: readonly string[], note: string = LOWER_BOUND_NOTE): WrappedFigure {
   if (a.status === 'available') {
-    if (partial && c.gap && a.value > 0) return { kind: 'lower_bound', value: a.value, display: `≥ ${formatNumber(a.value)}`, note: LOWER_BOUND_NOTE };
+    if (lowerBound && a.value > 0) return { kind: 'lower_bound', value: a.value, display: `≥ ${formatNumber(a.value)}`, note };
     return { kind: 'value', value: a.value, display: formatNumber(a.value) };
   }
   if (a.status === 'not_collected') {
@@ -260,7 +268,8 @@ function kpiFigure(c: Ctx, id: KpiId): WrappedFigure {
     reviews_given: r.reviews.prsReviewed,
     lines_changed: linesChanged(r),
   };
-  return figure(c, values[id], KPI_CAPABILITY[id], PARTIAL_KPIS.has(id));
+  // One rule with the streak screen and the share card: the longest streak follows streakMayBeLonger, not the gap.
+  return figure(c, values[id], KPI_CAPABILITY[id], kpiIsLowerBound(id, c.s, c.gap), undefined, id === 'longest_streak' ? STREAK_MAY_BE_LONGER : LOWER_BOUND_NOTE);
 }
 
 function linesChanged(r: AnalyticsResult): Availability<number> {
@@ -287,6 +296,11 @@ function hourShareText(c: Ctx, share: number, window: string): string {
   return `${pct(share)} ${basis} were made between ${window}.`;
 }
 
+/** The Polyglot sentence (insight and archetype line): languages are an activity-weighted repository mix, not code written. */
+function polyglotText(languages: number): string {
+  return `You worked across ${plural(languages, 'language')}, each at least 5% of your activity-weighted repository mix.`;
+}
+
 function insightText(c: Ctx, i: Insight): InsightText {
   const r = c.r;
   const text = ((): string => {
@@ -299,24 +313,44 @@ function insightText(c: Ctx, i: Insight): InsightText {
         return `${pct(i.share)} of your commits landed on a weekend.`;
       case 'night_work':
         return hourShareText(c, i.share, '22:00 and 04:00');
-      case 'streak':
-        return `You kept a ${i.days}-day streak from ${dateLabel(epochToDate(i.startEpochDay))} to ${dateLabel(epochToDate(i.endEpochDay))}${i.continuesFromPreviousPeriod === 1 ? ', carried over from the previous period' : ''}.`;
+      case 'streak': {
+        // The same qualifier as the glance tile, the streak screen and the card: "at least" only when the streak may be longer.
+        const lead = kpiIsLowerBound('longest_streak', c.s, c.gap) ? `You kept a streak of at least ${plural(i.days, 'day')}` : `You kept a ${i.days}-day streak`;
+        return `${lead} from ${dateLabel(epochToDate(i.startEpochDay))} to ${dateLabel(epochToDate(i.endEpochDay))}${i.continuesFromPreviousPeriod === 1 ? ', carried over from the previous period' : ''}.`;
+      }
       case 'review_balance':
         return `You reviewed ${plural(i.reviews, 'pull request')} and opened ${formatNumber(i.authored)}.`;
       case 'fast_merges':
         return `${plural(i.merged, 'pull request')} merged, with a median of ${duration(i.medianHours)} from open to merge.`;
       case 'polyglot':
-        return `You wrote code in ${countText(partialCount(c, i.languages), 'language') ?? `${formatNumber(i.languages)} languages`}.`;
+        return polyglotText(i.languages);
       case 'top_language': {
+        // The share is of activity weighted by each repository's language mix (unknown-language activity included in
+        // the total), never of code written: the same raw basis as the languages screen rows.
+        // The percent is the languages screen row's (largest remainder), so the sentence and the row never disagree. It
+        // ranks only over detected languages ("most common detected"), never over the whole mix (unknown-language activity
+        // can be larger), and only when it strictly leads the next language row (share and printed percent); on a tie or in a
+        // quiet year it does not rank.
         const shares = r.languages.status === 'available' ? r.languages.value.value.shares : [];
-        return `${shares[i.languageIndex]?.language ?? 'One language'} made up ${pct(i.share)} of your code.`;
+        const lang = shares[i.languageIndex]?.language ?? 'One language';
+        const named = wrappedLanguageRows(shares).filter((x) => x.kind === 'language');
+        const row = named.find((x) => x.name === lang);
+        const percent = row === undefined ? pct(i.share) : `${row.percent}%`;
+        const second = named.find((x) => x.name !== lang);
+        const leads = row !== undefined && named[0]?.name === lang && (second === undefined || (row.share > second.share && row.percent > second.percent));
+        return leads && !c.quiet
+          ? `${lang} was your most common detected language (${percent} of activity).`
+          : `${lang} made up ${percent} of activity in your repositories' language mix.`;
       }
       case 'top_repo': {
         const top = availableOr(r.repos.top, []);
         return `${top[i.lineageIndex]?.label ?? 'One repository'} received ${pct(i.share)} of your commits.`;
       }
       case 'top_provider':
-        return i.share > 0.5 ? `Most of your work (${pct(i.share)}) happened on {provider}.` : `The largest share of your work (${pct(i.share)}) happened on {provider}.`;
+        // A share of commits (the slide's overlap bar and the share card's provider band count commits too).
+        // Its basis is distinct commits (the commits total); the card's band splits per-host commit counts. With no commit
+        // seen on two hosts the two are the same number, and percentViaPermille rounds it exactly as the card does.
+        return i.share > 0.5 ? `Most of your commits (${percentViaPermille(i.share)}%) were on {provider}.` : `The largest share of your commits (${percentViaPermille(i.share)}%) was on {provider}.`;
       case 'new_repos':
         return `You started work in ${plural(i.count, 'new repository', 'new repositories')}.`;
       case 'yoy': {
@@ -453,7 +487,7 @@ function busiestMonth(c: Ctx): Built {
   if (peak === null) return skip('no_activity');
   if (r.coverage.blocking) return skip('coverage_blocking');
   if (c.quiet || c.s.totalCommits < T.busiestMonthMinTotal || c.s.activeMonths < T.busiestMonthMinActiveMonths) return skip('below_threshold');
-  const count = figure(c, { status: 'available', value: peak.count }, 'commits', true);
+  const count = figure(c, { status: 'available', value: peak.count }, 'commits', c.gap);
   const months = availableOr(r.commits.byMonth, []);
   // Every month with the peak count is a busiest month: a tie never names one of them as "more than any other".
   const tied = months.filter((m) => m.count === peak.count).map((m) => m.month);
@@ -485,7 +519,7 @@ function busiestDay(c: Ctx): Built {
   const hidden = hoursHidden(c.s);
   const byHour = availableOr(r.commits.byHour, null);
   const hours = hidden || byHour === null ? null : byHour.map((value, hour) => ({ hour, value }));
-  const count = figure(c, { status: 'available', value: day.count }, 'commits', true);
+  const count = figure(c, { status: 'available', value: day.count }, 'commits', c.gap);
   return show({
     id: 'busiest_day',
     title: 'Your busiest day',
@@ -529,7 +563,7 @@ function topRepos(c: Ctx): Built {
   const top = availableOr(r.repos.top, []).filter((l) => l.commits > 0).slice(0, WRAPPED_THRESHOLDS.maxTopRepos);
   if (top.length === 0 || c.s.totalCommits === 0) return skip('no_activity');
   const single = top.length === 1;
-  const repos = top.map((l) => ({ label: l.label, commits: figure(c, { status: 'available', value: l.commits }, 'commits', true), share: l.commits / c.s.totalCommits }));
+  const repos = top.map((l) => ({ label: l.label, commits: figure(c, { status: 'available', value: l.commits }, 'commits', c.gap), share: l.commits / c.s.totalCommits }));
   return show({
     id: 'top_repos',
     variant: single ? 'single' : 'list',
@@ -540,6 +574,35 @@ function topRepos(c: Ctx): Built {
   });
 }
 
+export interface WrappedLanguageRow {
+  name: string;
+  share: number;
+  percent: number;
+  kind: 'language' | 'other' | 'unknown';
+}
+
+/**
+ * The languages screen rows, on the raw analytics basis (shares of activity weighted by each repository's language mix,
+ * with activity in repositories without language data in the total, as the dashboard total and the share card use):
+ * the top LANGUAGE_TOP_N named languages, then the rest folded into 'Other languages', then OTHER_NONE as 'Unknown
+ * language', last. Percents are whole numbers summing to exactly 100 (largest remainder over every row); a row that
+ * rounds to 0% is dropped, except the unknown row, which stays while its share is above 0 (its percent can be 0).
+ */
+export function wrappedLanguageRows(shares: ReadonlyArray<{ language: string; share: number }>): WrappedLanguageRow[] {
+  const unknown = shares.filter((x) => x.language === OTHER_NONE).reduce((a, x) => a + Math.max(0, x.share), 0);
+  const named = shares
+    .filter((x) => x.language !== OTHER_NONE && x.share > 0)
+    .sort((a, b) => b.share - a.share || (a.language < b.language ? -1 : a.language > b.language ? 1 : 0));
+  const rest = named.slice(LANGUAGE_TOP_N).reduce((a, x) => a + x.share, 0);
+  const rows: Omit<WrappedLanguageRow, 'percent'>[] = [
+    ...named.slice(0, LANGUAGE_TOP_N).map((x) => ({ name: x.language, share: x.share, kind: 'language' as const })),
+    ...(rest > 0 ? [{ name: OTHER_LANGUAGES_LABEL, share: rest, kind: 'other' as const }] : []),
+    ...(unknown > 0 ? [{ name: UNKNOWN_LANGUAGE_LABEL, share: unknown, kind: 'unknown' as const }] : []),
+  ];
+  const percents = largestRemainder(rows.map((x) => x.share), 100);
+  return rows.map((x, i) => ({ ...x, percent: percents[i] ?? 0 })).filter((x) => x.percent > 0 || x.kind === 'unknown');
+}
+
 function languages(c: Ctx): Built {
   const l = c.r.languages;
   if (l.status === 'not_collected' || failed(l)) return skip('capability_unavailable');
@@ -548,16 +611,18 @@ function languages(c: Ctx): Built {
   const shares = l.value.value.shares;
   if (!shares.some((x) => x.language !== OTHER_NONE && x.share > 0)) return skip('below_threshold', 'Your repositories report no language data yet.');
   const m = l.value.value;
-  const named = shares.filter((x) => x.language !== OTHER_NONE);
+  const rows = wrappedLanguageRows(shares);
+  const hasUnknown = rows.some((x) => x.kind === 'unknown');
   return show({
     id: 'languages',
     title: 'Your languages',
-    ariaSummary: `Languages you used: ${named.map((x) => `${x.language} ${pct(x.share)}`).join(', ')}.${m.approximate ? ' Shares are approximate.' : ''}`,
-    languages: shares.map((x) => ({ name: x.language, share: x.share })),
+    ariaSummary: `Your repositories' language mix: ${rows.map((x) => `${x.name} ${x.percent > 0 ? `${x.percent}%` : 'under 1%'}`).join(', ')}.${m.approximate ? ' Shares are approximate.' : ''}`,
+    languages: rows.map((x) => ({ name: x.name, share: x.share, percent: x.percent, kind: x.kind })),
     caption: m.caption,
     approximate: m.approximate,
     basisNote: m.approximate ? APPROXIMATE_NOTE : null,
     insights: pick(c, 'polyglot', 'top_language'),
+    notes: hasUnknown ? [UNKNOWN_LANGUAGE_NOTE] : [],
   });
 }
 
@@ -594,7 +659,7 @@ function providers(c: Ctx): Built {
   if (c.s.providersWithActivity < 2) return skip('single_provider');
   const rows = c.s.perProvider.map((p) => {
     const footnotes: string[] = [];
-    const commits = figure(c, p.commits, 'commits', true, p.connectionIds);
+    const commits = figure(c, p.commits, 'commits', c.gap, p.connectionIds);
     const prs = figure(c, p.prsOpened, 'pullRequests', false, p.connectionIds);
     const reviews = figure(c, p.reviews, 'reviews', false, p.connectionIds);
     if (prs.kind === 'unavailable') footnotes.push('Pull requests are not available from this account.');
@@ -630,7 +695,7 @@ function scoped(c: Ctx, sentence: string, keepCase = false): string {
 
 /** A partial count (commits, days, repositories) as a figure, so it becomes "at least N" under coverage gaps. */
 function partialCount(c: Ctx, n: number): WrappedFigure {
-  return figure(c, { status: 'available', value: n }, 'commits', true);
+  return figure(c, { status: 'available', value: n }, 'commits', c.gap);
 }
 
 /**
@@ -645,7 +710,8 @@ function because(c: Ctx, id: ArchetypeChoice, a: ArchetypeResult): string {
     case 'reviewer':
       return `You reviewed ${plural(metricValue(e, 'reviews_given'), 'pull request')} and opened ${formatNumber(metricValue(e, 'prs_authored'))}.`;
     case 'streak_keeper': {
-      const streak = partialCount(c, metricValue(e, 'longest_streak'));
+      // The same qualifier as the glance tile and the streak screen: "at least" only when the streak may be longer.
+      const streak = figure(c, { status: 'available', value: metricValue(e, 'longest_streak') }, 'commits', kpiIsLowerBound('longest_streak', c.s, c.gap), undefined, STREAK_MAY_BE_LONGER);
       const days = countText(kpiFigure(c, 'active_days'), 'active day');
       const lead = streak.kind === 'lower_bound' ? `You kept a streak of ${countText(streak, 'day')}` : `You kept a ${metricValue(e, 'longest_streak')}-day streak`;
       return `${lead}${days === null ? '' : ` across ${days}`}.`;
@@ -662,7 +728,7 @@ function because(c: Ctx, id: ArchetypeChoice, a: ArchetypeResult): string {
     }
     case 'polyglot':
       // A count with a share threshold: a gap could both add languages and change the shares, so it is scoped.
-      return scoped(c, `You wrote code in ${plural(metricValue(e, 'languages_at_5pct'), 'language')}, each at least 5% of the total.`);
+      return scoped(c, polyglotText(metricValue(e, 'languages_at_5pct')));
     case 'deep_diver':
       return scoped(c, `${pct(metricValue(e, 'top_lineage_share'))} of your commits went to ${availableOr(c.r.repos.top, [])[0]?.label ?? 'one repository'}.`);
     case 'explorer':
@@ -791,7 +857,7 @@ export function buildWrapped(input: AnalyticsInput, params: AnalyticsParams, ctx
   }
   const coverageNote = gap ? COVERAGE_NOTE : null;
   const base = {
-    schemaVersion: 1 as const,
+    schemaVersion: 2 as const,
     kind: ctx.kind,
     period: { start: params.period.start as string, end: end as string, label: periodLabel(params.period), kind: params.period.kind },
     throughDate: throughDate as string,

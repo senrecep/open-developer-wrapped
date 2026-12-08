@@ -67,7 +67,7 @@ describe('readShare', () => {
       periodEnd: '2026-04-01',
       reportJson: row.report_json as string,
       configJson: row.config_json as string,
-      schemaVersion: 1,
+      schemaVersion: 2,
       digest: row.digest as string,
       createdAt: NOW,
     });
@@ -75,12 +75,12 @@ describe('readShare', () => {
   });
 
   it.each([
-    ['another schema version', 'update report_snapshot set schema_version = 2 where id = ?'],
+    ['another schema version', 'update report_snapshot set schema_version = 1 where id = ?'],
     ['no digest (written before P5)', "update report_snapshot set digest = '' where id = ?"],
     ['the legacy empty config', "update report_snapshot set config_json = '{}' where id = ?"],
     ['an unparseable config', "update report_snapshot set config_json = 'nope' where id = ?"],
     ['an unparseable view', "update report_snapshot set report_json = 'nope' where id = ?"],
-    ['a view of another schema version', `update report_snapshot set report_json = json_set(report_json, '$.schemaVersion', 2) where id = ?`],
+    ['a view of another schema version', `update report_snapshot set report_json = json_set(report_json, '$.schemaVersion', 1) where id = ?`],
   ])("is 'snapshot_unreadable' for %s", (_name, sql) => {
     const id = created();
     h.sqlite.prepare(sql).run(id);

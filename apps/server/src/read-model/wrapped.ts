@@ -26,7 +26,7 @@ import { parseReportConfig, parseStoredReportConfig, type DashboardQuery, type R
 export type { WrappedViewModel };
 
 /** The view-model schema version this server writes and can recompute (WrappedViewModel.schemaVersion). */
-export const WRAPPED_SCHEMA_VERSION = 1;
+export const WRAPPED_SCHEMA_VERSION = 2;
 
 export interface WrappedBuildContext {
   displayName: string;

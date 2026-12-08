@@ -39,11 +39,13 @@ The card is built from an allow-list (P6-A3), not by removing fields from the fu
 - your display name, or its initials;
 - up to six figures, in this order, each only when your accounts provide it: commits, active days, longest streak
   (days), pull requests opened, pull requests merged, reviews given. While coverage has gaps a figure is shown as a
-  lower bound (`1,234+`);
+  lower bound (`1,234+`). The longest streak is the exception: it is a lower bound only when the streak may be longer
+  (some days around it could not be collected), the same rule as the Wrapped glance tile and streak screen;
 - up to three top repositories with their commit count and share of commits;
 - up to three top languages with their share;
 - the archetype;
-- the provider split (only when more than one provider contributed);
+- the provider split: commits by host (pull requests and reviews are not counted), only when commits came from more
+  than one host, marked partial while coverage has gaps;
 - the activity pattern (contribution heatmap and by-hour profile);
 - the fixed title and the footer "Made with Open Developer Wrapped".
 

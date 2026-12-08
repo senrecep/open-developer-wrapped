@@ -2,7 +2,7 @@
 import type { WrappedViewModel } from "@odw/reports";
 
 export const wrappedNoData = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   kind: "wrapped",
   period: { start: "2025-01-01", end: "2025-12-31", label: "2025", kind: "year" },
   throughDate: "2025-12-31",

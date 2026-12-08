@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_NOW, FixtureBuilder, PERSONA_IDS, PROV_ALPHA, PROV_BETA, monthRange, permuteInput, yearParams, persona, type Persona, type PersonaId } from '@odw/analytics/test-support';
 import { buildDashboard } from './dashboard.js';
-import { WRAPPED_SCREEN_ORDER, buildWrapped, wrappedDigest } from './wrapped.js';
+import { OTHER_LANGUAGES_LABEL, UNKNOWN_LANGUAGE_LABEL, WRAPPED_SCREEN_ORDER, buildWrapped, wrappedDigest, wrappedLanguageRows } from './wrapped.js';
 import type { WrappedFigure, WrappedScreen, WrappedScreenId, WrappedViewModel } from './wrapped-types.js';
 import type { TileState } from './types.js';
 
@@ -168,6 +168,78 @@ describe('buildWrapped acceptance', () => {
     expect(shown(vm, 'archetype').archetype.evaluations.find((e) => e.id === 'polyglot')?.status).toBe('capability_unavailable');
   });
 
+  it('languages: top six named languages, the rest folded, unknown-language activity last, whole percents', () => {
+    // 2 named-language repositories with 100 commits, 8 more with 1 to 8 commits, and 1 repository without language data.
+    const b = new FixtureBuilder().connection('c1', PROV_ALPHA).account(PROV_ALPHA);
+    const langs = ['TypeScript', 'Go', 'Rust', 'Shell', 'C#', 'Python', 'Ruby', 'Kotlin', 'Swift', 'Lua'];
+    const commits = [100, 100, 8, 7, 6, 5, 4, 3, 2, 1];
+    langs.forEach((lang, i) => {
+      b.repo(`r${i}`, 'c1').cells(`r${i}`, monthRange('2024-12', '2025-12')).language(`r${i}`, lang, 'bytes', 1000);
+      for (let k = 0; k < (commits[i] ?? 0); k++) b.commit(`r${i}`, `2025-0${1 + (k % 9)}-${String(1 + (k % 27)).padStart(2, '0')}T10:00:00Z`);
+    });
+    b.repo('none', 'c1').cells('none', monthRange('2024-12', '2025-12'));
+    for (let k = 0; k < 150; k++) b.commit('none', `2025-0${1 + (k % 9)}-${String(1 + (k % 27)).padStart(2, '0')}T11:00:00Z`);
+    const vm = buildWrapped(b.build(), yearParams(2025, DEFAULT_NOW), { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' });
+    const screen = shown(vm, 'languages');
+    const names = screen.languages.map((l) => l.name);
+    expect(names.slice(0, 6)).toEqual(['Go', 'TypeScript', 'Rust', 'Shell', 'C#', 'Python']);
+    expect(names.slice(6)).toEqual([OTHER_LANGUAGES_LABEL, UNKNOWN_LANGUAGE_LABEL]);
+    expect(names).not.toContain('Other/none');
+    expect(screen.languages.map((l) => l.kind)).toEqual(['language', 'language', 'language', 'language', 'language', 'language', 'other', 'unknown']);
+    for (const l of screen.languages) expect(Number.isInteger(l.percent)).toBe(true);
+    expect(screen.languages.reduce((a, l) => a + (l.percent ?? 0), 0)).toBe(100);
+    // The raw basis: unknown-language activity stays in the total (150 of 386 commits).
+    expect(screen.languages.find((l) => l.kind === 'unknown')?.percent).toBe(39);
+    expect(screen.notes).toEqual(['Unknown language: activity in repositories with no language data (some providers only report a language the owner set, and none was set).']);
+    expect(screen.ariaSummary).toBe("Your repositories' language mix: Go 26%, TypeScript 26%, Rust 2%, Shell 2%, C# 1%, Python 1%, Other languages 3%, Unknown language 39%.");
+    for (const i of screen.insights) expect(i.text).not.toMatch(/wrote code|of your code/);
+    // Go and TypeScript tie at 26% and unknown-language activity is larger: no ranking, the row's percent.
+    expect(screen.insights.find((i) => i.id === 'top_language')?.text).toBe("Go made up 26% of activity in your repositories' language mix.");
+  });
+
+  it('top_language: "most common detected language" only when it strictly leads, with the row percent', () => {
+    const vmOf = (commits: Record<string, number>) => {
+      const b = new FixtureBuilder().connection('c1', PROV_ALPHA).account(PROV_ALPHA);
+      Object.entries(commits).forEach(([lang, n], i) => {
+        b.repo(`r${i}`, 'c1').cells(`r${i}`, monthRange('2024-12', '2025-12'));
+        if (lang !== 'none') b.language(`r${i}`, lang, 'bytes', 1000);
+        for (let k = 0; k < n; k++) b.commit(`r${i}`, `2025-0${1 + (k % 9)}-${String(1 + (k % 27)).padStart(2, '0')}T10:00:00Z`);
+      });
+      return shown(buildWrapped(b.build(), yearParams(2025, DEFAULT_NOW), { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' }), 'languages');
+    };
+    // Unknown-language activity (43%) is larger than TypeScript (34%): the sentence ranks only detected languages.
+    const lead = vmOf({ TypeScript: 120, Go: 80, none: 150 });
+    const ts = lead.languages.find((l) => l.name === 'TypeScript');
+    expect(lead.languages.find((l) => l.kind === 'unknown')?.percent).toBeGreaterThan(ts?.percent ?? 0);
+    expect(lead.insights.find((i) => i.id === 'top_language')?.text).toBe(`TypeScript was your most common detected language (${ts?.percent}% of activity).`);
+    expect(ts?.percent).toBe(34);
+    // An exact tie never ranks, even when largest remainder prints one row a point higher.
+    const tie = vmOf({ TypeScript: 71, Go: 71, Rust: 58 });
+    expect(tie.languages.slice(0, 2).map((l) => [l.name, l.percent])).toEqual([['Go', 36], ['TypeScript', 35]]);
+    expect(tie.insights.find((i) => i.id === 'top_language')?.text).toBe("Go made up 36% of activity in your repositories' language mix.");
+    // 35.5% rounds to 36% on its own, but largest remainder gives its row 35% (and Go's 34.6% row 35%): the sentence
+    // reads the row's 35%, and does not rank over a row printed with the same percent.
+    const odd = vmOf({ TypeScript: 355, Go: 346, Rust: 299 });
+    expect(odd.languages.slice(0, 2).map((l) => [l.name, l.percent])).toEqual([['TypeScript', 35], ['Go', 35]]);
+    expect(odd.insights.find((i) => i.id === 'top_language')?.text).toBe("TypeScript made up 35% of activity in your repositories' language mix.");
+  });
+
+  it('language rows: no 0% row except unknown-language activity, which is kept while above 0', () => {
+    const rows = wrappedLanguageRows([
+      { language: 'TypeScript', share: 0.6 },
+      { language: 'Go', share: 0.396 },
+      { language: 'Lua', share: 0.001 },
+      { language: 'Other/none', share: 0.003 },
+    ]);
+    expect(rows.map((r) => [r.name, r.percent, r.kind])).toEqual([
+      ['TypeScript', 60, 'language'],
+      ['Go', 40, 'language'],
+      [UNKNOWN_LANGUAGE_LABEL, 0, 'unknown'],
+    ]);
+    expect(rows[2]?.share).toBe(0.003);
+    expect(wrappedLanguageRows([{ language: 'TypeScript', share: 1 }])).toEqual([{ name: 'TypeScript', share: 1, percent: 100, kind: 'language' }]);
+  });
+
   it('multi-provider: providers screen and the top_provider token', () => {
     const vm = wrap(persona('multi_provider'));
     const screen = shown(vm, 'providers');
@@ -175,6 +247,7 @@ describe('buildWrapped acceptance', () => {
     expect(screen.venn.some((v) => v.providerIds.length === 2 && v.commits === 5)).toBe(true);
     expect(screen.insight).toMatchObject({ id: 'top_provider', providerId: PROV_ALPHA });
     expect(screen.insight?.text).toContain('{provider}');
+    expect(screen.insight?.text).toMatch(/^(Most|The largest share) of your commits \(\d+%\) (were|was) on \{provider\}\.$/);
     expect(shown(vm, 'welcome').providerIds).toEqual([PROV_ALPHA, PROV_BETA]);
   });
 
@@ -189,7 +262,8 @@ describe('buildWrapped acceptance', () => {
 
   it('fallback runners-up never cite a rule with no progress at all', () => {
     const runners = (id: PersonaId): string[] => shown(wrap(persona(id)), 'archetype').archetype.runnersUp.map((r) => r.id);
-    expect(runners('builder')).toEqual(['steady_builder']);
+    // builder's steady_builder gap (0.82) is above ARCHETYPE_THRESHOLDS.runnerUp.maxGap, so it is no near-miss.
+    expect(runners('builder')).toEqual([]);
     expect(runners('blocking_coverage')).toEqual([]);
     expect(runners('multi_provider')).toEqual(['steady_builder']);
     for (const id of PERSONA_IDS.filter((x) => x !== 'no_data')) {

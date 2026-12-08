@@ -14,6 +14,7 @@ export {
   buildDashboard,
   coAuthoredCoverageDetail,
   formatNumber,
+  kpiIsLowerBound,
   largestRemainder,
   linesCoverageDetail,
   linesCoverageFootnote,

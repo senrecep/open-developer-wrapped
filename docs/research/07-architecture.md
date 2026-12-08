@@ -1340,13 +1340,13 @@ Sat/Sun, from locale). Templates print the actual window.
 | Busiest week | ≥ 4 active weeks; max rolling 7-day window ≥ 2 × median 7-day window | "Your busiest stretch was {start}–{end}: {n} commits." |
 | Weekend share | active days ≥ 30; `weekendShare / (weekendDaysElapsed / elapsedDays) ≥ 1.4` | "{p}% of your commits landed on {weekendLabel}." |
 | Night work | ≥ 50 commits with author time; `nightShare / 0.25 ≥ 1.4` | "{p}% of your commits came between 22:00 and 04:00." |
-| Streak | longest streak ≥ 7 | "Your longest streak was {n} days ({start}–{end})." (+ "continuing from last year" flag) |
+| Streak | longest streak ≥ 7 | "You kept a {n}-day streak from {start} to {end}." (+ ", carried over from the previous period"); when the streak may be longer (some days around it could not be collected), "You kept a streak of at least {n} days from {start} to {end}.", the same qualifier as the glance tile and the share card |
 | Review balance | reviews ≥ 10 and ratio ≥ 1.5 | "You reviewed {r} PRs, more than you opened." |
 | Fast merges | merged PRs ≥ 10 | "Half of your PRs merged within {median}." |
-| Polyglot | ≥ 4 languages with share ≥ 5 %, language coverage ≥ 0.7 | "You worked across {k} languages." |
-| Top language | language coverage ≥ 0.7 | "{lang} led your year at {p}%." |
+| Polyglot | ≥ 4 languages with share ≥ 5 %, language coverage ≥ 0.7 | "You worked across {k} languages, each at least 5% of your activity-weighted repository mix." |
+| Top language | language coverage ≥ 0.7 | "{lang} was your most common detected language ({p}% of activity)." only when it strictly leads the next named language (share and printed percent) and the year is not quiet; otherwise "{lang} made up {p}% of activity in your repositories' language mix." `{p}` is the languages screen row percent (largest remainder), and unknown-language activity is never ranked against |
 | Top repo | commit coverage gate passes | "{repo} got {p}% of your commits." |
-| Top provider | ≥ 2 providers with activity; shares on deduplicated commits (Venn) | "Most of your work ({p}%) happened on {provider}." |
+| Top provider | ≥ 2 providers with activity; share of deduplicated commits (Venn) | "Most of your commits ({p}%) were on {provider}." (over 50%) or "The largest share of your commits ({p}%) was on {provider}." The share card's provider band splits per-host commit counts (it sums to 100%), so with commits seen on two hosts its share is lower; with no overlap both read the same percent |
 | New repos (issue 68) | Per repo: decidable only if `rangeStart ≤ period.start − 1 year` or repo `createdAt` is in the period; emit only when ≥ 80 % of active repos are decidable and ≥ 3 qualify | "You started contributing to {k} new repositories." |
 | YoY | comparable (§6.5) and \|Δ\| ≥ 20 % | "{Up/down} {p}% from {previous period}." |
 

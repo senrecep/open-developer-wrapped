@@ -3,7 +3,8 @@ import { Frame, type ScreenProps } from "./Frame";
 
 /**
  * Screen 1: who and what this Wrapped covers, in words: no avatar, no picture, no host badges. The greeting is the
- * lead; scope and sources are the record's header, a ruled label/value list like every other sheet's readings.
+ * lead; scope and sources are the record's header, a ruled label/value list like every other sheet's readings. A
+ * partial-coverage note shows once, as the Frame footnote every screen carries.
  */
 export function WelcomeScreen({ screen, headingRef, coverageNote }: ScreenProps<"welcome">) {
   return (
@@ -23,7 +24,6 @@ export function WelcomeScreen({ screen, headingRef, coverageNote }: ScreenProps<
           )}
         </dl>
       </div>
-      {screen.coverageNote && <p className="wr-fig-note">{screen.coverageNote}</p>}
     </Frame>
   );
 }

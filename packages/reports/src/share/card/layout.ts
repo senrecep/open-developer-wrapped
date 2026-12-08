@@ -177,6 +177,13 @@ function heading(ctx: Ctx, x: number, y: number, w: number, value: string): numb
   return 38 * s;
 }
 
+/** A section heading with the ochre partial mark in front of it (the same mark as figure() draws). */
+function markedHeading(ctx: Ctx, x: number, y: number, w: number, value: string): number {
+  const { s } = ctx;
+  figure(ctx, x, y + 22 * s, value, 24, true, { weight: 500, fill: ctx.p.label, maxWidth: w });
+  return 38 * s;
+}
+
 /** Wordmark row ('ODW' + product name), the period title and the identity line. */
 function header(withArchetype: boolean): Section {
   return (ctx, x, y, w) => {
@@ -305,11 +312,12 @@ function strip(maxPitch: number): Section {
 
 /**
  * A banded share (stacked segments with ground gaps) over a ruled legend table of `cols` columns: swatch, name and the
- * mono percent set right after the longest name of its column, a rule under each row.
+ * mono percent set right after the longest name of its column, a rule under each row. `partial`: the shares come from
+ * partial counts, so the heading carries the ochre partial mark (a share is no lower bound, so no "≥" is printed).
  */
-function band(ctx: Ctx, x: number, y: number, w: number, title: string, items: { label: string; share: string; permille: number }[], cols: number): number {
+function band(ctx: Ctx, x: number, y: number, w: number, title: string, items: { label: string; share: string; permille: number }[], cols: number, partial = false): number {
   const { s } = ctx;
-  let h = heading(ctx, x, y, w, title);
+  let h = partial ? markedHeading(ctx, x, y, w, title) : heading(ctx, x, y, w, title);
   const barH = 26 * s;
   const seg = 4;
   let cursor = x;
@@ -360,7 +368,7 @@ function providersIn(cols: number): Section {
   return (ctx, x, y, w) => {
     const { t } = ctx;
     if (t.providers.length === 0) return 0;
-    return band(ctx, x, y, w, t.providersHeading, t.providers.map((p) => ({ label: ctx.providerLabel(p.provider), share: p.share, permille: p.sharePermille })), cols);
+    return band(ctx, x, y, w, t.providersHeading, t.providers.map((p) => ({ label: ctx.providerLabel(p.provider), share: p.share, permille: p.sharePermille })), cols, t.providersPartial);
   };
 }
 

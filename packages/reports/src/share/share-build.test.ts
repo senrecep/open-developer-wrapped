@@ -2,11 +2,12 @@
 // commit message, pull request title or description unless the owner revealed that one name.
 import { describe, expect, it } from 'vitest';
 import type { CivilDate, InstantUtc } from '@odw/domain';
-import { FixtureBuilder, PROV_ALPHA, monthRange, yearParams } from '@odw/analytics/test-support';
+import { DEFAULT_NOW, FixtureBuilder, PROV_ALPHA, PROV_BETA, monthRange, persona as analyticsPersona, yearParams } from '@odw/analytics/test-support';
 import { buildWrapped } from '../wrapped.js';
 import type { WrappedFigure } from '../wrapped-types.js';
+import { percentViaPermille } from '../dashboard.js';
 import { buildShareViewModel, bucketFloor } from './build.js';
-import { shareChecklist, sharePeriodText } from './text.js';
+import { shareChecklist, sharePercentText, sharePeriodText } from './text.js';
 import { DEFAULT_SHARE_OPTIONS, type ShareFigure, type ShareKpiId, type ShareOptions } from './types.js';
 import {
   BETA_PUBLIC_NAME,
@@ -244,6 +245,77 @@ describe('buildShareViewModel allow-list', () => {
     expect(build({ hideProviders: true }).share.redaction.providersHidden).toBe(true);
   });
 
+  it('providers: commits by host only (no pull requests or reviews), the counts of the Wrapped providers screen', () => {
+    const persona = markerPersona();
+    const { share } = build({}, persona);
+    const vm = buildWrapped(persona.input, persona.params, { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' });
+    const slot = vm.screens.find((x) => x.id === 'providers');
+    if (slot?.state !== 'shown' || slot.screen.id !== 'providers') throw new Error('providers not shown');
+    const commits = new Map(slot.screen.providers.map((p) => [p.providerId, p.commits.kind === 'value' || p.commits.kind === 'lower_bound' ? p.commits.value : 0]));
+    const total = [...commits.values()].reduce((a, b) => a + b, 0);
+    for (const p of share.providers ?? []) expect(p.sharePermille).toBe(Math.round(((commits.get(p.provider) ?? 0) / total) * 1000));
+    // Fully collected: the split carries no partial mark.
+    expect(vm.coverage.note).toBeNull();
+    expect(share.providers?.every((p) => p.partial === false)).toBe(true);
+  });
+
+  it('providers: under a coverage gap the commits split is kept and marked partial, never hidden', () => {
+    const persona = markerPersona();
+    let flipped = false;
+    const coverage = persona.input.coverage.map((cell) => {
+      if (flipped || cell.status !== 'synced' || !cell.month.startsWith('2025')) return cell;
+      flipped = true;
+      return { ...cell, status: 'not_synced' as const };
+    });
+    expect(flipped).toBe(true);
+    const gapped = { ...persona, input: { ...persona.input, coverage } };
+    expect(buildWrapped(gapped.input, gapped.params, { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' }).coverage.note).not.toBeNull();
+    const { share } = build({}, gapped);
+    expect(share.providers?.length).toBe(2);
+    expect(share.providers?.every((p) => p.partial === true)).toBe(true);
+  });
+
+  it('providers: with commits seen on two hosts the band splits per-host counts, the insight distinct commits', () => {
+    // multi_provider: 30 commits on alpha only, 20 on beta only, 5 seen on both (55 distinct, 60 per-host).
+    const p = analyticsPersona('multi_provider');
+    const ctx = { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' as const };
+    const { share } = buildShareViewModel(p.input, p.params, ctx, DEFAULT_SHARE_OPTIONS);
+    expect(share.providers?.map((x) => [x.provider, x.sharePermille])).toEqual([
+      [PROV_ALPHA, Math.round((35 / 60) * 1000)],
+      [PROV_BETA, Math.round((25 / 60) * 1000)],
+    ]);
+    expect(share.providers?.reduce((a, x) => a + x.sharePermille, 0)).toBe(1000);
+    const vm = buildWrapped(p.input, p.params, ctx);
+    const slot = vm.screens.find((x) => x.id === 'providers');
+    if (slot?.state !== 'shown' || slot.screen.id !== 'providers') throw new Error('providers not shown');
+    // The insight counts each commit once (35 of 55 = 64%); the card's leading band is 35 of 60 = 58%.
+    expect(slot.screen.insight?.text).toBe('Most of your commits (64%) were on {provider}.');
+    expect(sharePercentText(share.providers?.[0]?.sharePermille ?? 0)).toBe('58%');
+  });
+
+  it('providers: with no overlap the insight rounds exactly as the card band does', () => {
+    // 0.6845 sits on a rounding boundary: Math.round(68.45) is 68, the card's permille route gives 685 → 69%.
+    for (const [part, total] of [[6845, 10000], [2, 3], [1, 8], [35, 55]] as const) {
+      expect(`${percentViaPermille(part / total)}%`).toBe(sharePercentText(Math.round((part / total) * 1000)));
+    }
+    expect(percentViaPermille(0.6845)).toBe(69);
+  });
+
+  it('providers: two active providers with commits on only one host read "commits on one host"', () => {
+    const b = new FixtureBuilder().connection('c1', PROV_ALPHA).connection('c2', PROV_BETA);
+    b.repo('a1', 'c1').cells('a1', monthRange('2024-12', '2025-12')).repo('b1', 'c2').cells('b1', monthRange('2024-12', '2025-12'));
+    for (let i = 1; i <= 20; i++) b.commit('a1', `2025-03-${String(i).padStart(2, '0')}T14:00:00Z`);
+    for (let i = 1; i <= 3; i++) b.pr('b1', { number: i, createdAt: `2025-04-0${i}T10:00:00Z` });
+    const ctx = { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' as const };
+    const { share } = buildShareViewModel(b.build(), yearParams(2025, DEFAULT_NOW), ctx, DEFAULT_SHARE_OPTIONS);
+    expect(share.providers).toBeNull();
+    expect(share.redaction.providersNotShown).toBe('commits_on_one_host');
+    expect(shareChecklist(share)).toContain('Provider split: not shown (commits on one host)');
+    // A shown split, or a hidden one, carries no not-shown reason.
+    expect(build().share.redaction.providersNotShown).toBeUndefined();
+    expect(build({ hideProviders: true }).share.redaction.providersNotShown).toBeUndefined();
+  });
+
   it('languages: top three named languages', () => {
     const { share } = build();
     expect(share.languages.map((l) => l.name)).toEqual(['TypeScript', 'Rust', 'Go']);
@@ -330,10 +402,13 @@ describe('unavailable figures', () => {
 });
 
 describe('longest streak lower bound', () => {
-  function streakPersona(mayMonth: 'synced' | 'failed') {
+  /** `far`: May is collected, but October is not, so coverage has a gap that does not touch the April streak. */
+  function streakPersona(mayMonth: 'synced' | 'failed' | 'far') {
     const b = new FixtureBuilder().connection('c1', PROV_ALPHA).account(PROV_ALPHA).repo('r1', 'c1');
-    b.cells('r1', monthRange('2024-12', '2025-12').filter((m) => m !== '2025-05'));
-    b.cells('r1', ['2025-05'], mayMonth, mayMonth === 'failed' ? { reason: 'access_lost', pushedInMonth: true } : {});
+    const lost = { reason: 'access_lost' as const, pushedInMonth: true };
+    b.cells('r1', monthRange('2024-12', '2025-12').filter((m) => m !== '2025-05' && m !== '2025-10'));
+    b.cells('r1', ['2025-05'], mayMonth === 'failed' ? 'failed' : 'synced', mayMonth === 'failed' ? lost : {});
+    b.cells('r1', ['2025-10'], mayMonth === 'far' ? 'failed' : 'synced', mayMonth === 'far' ? lost : {});
     // A 10-day run ending on the last day of April: the uncollected May touches it, so it may be longer.
     for (let d = 21; d <= 30; d++) for (const h of [10, 15]) b.commit('r1', `2025-04-${d}T${h}:00:00Z`);
     return b.build();
@@ -355,6 +430,60 @@ describe('longest streak lower bound', () => {
     expect(kpi?.figure).toEqual({ kind: 'exact', value: 10, lowerBound: true });
     const rounded = buildShareViewModel(input, params, ctx, { ...DEFAULT_SHARE_OPTIONS, roundCounts: true }).share.kpis.find((k) => k.id === 'longest_streak');
     expect(rounded?.figure).toMatchObject({ kind: 'bucket', lowerBound: true });
+  });
+
+  function wrappedFor(input: ReturnType<typeof streakPersona>) {
+    return buildWrapped(input, params, { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' });
+  }
+  function glanceTile(input: ReturnType<typeof streakPersona>, id: string): WrappedFigure | undefined {
+    const slot = wrappedFor(input).screens.find((x) => x.id === 'summary');
+    if (slot?.state !== 'shown' || slot.screen.id !== 'summary') throw new Error('summary not shown');
+    return slot.screen.tiles.find((t) => t.id === id)?.figure;
+  }
+
+  it.each(['failed', 'synced', 'far'] as const)('the glance tile, the streak screen and the share card agree on the streak qualifier (%s)', (mode) => {
+    const input = streakPersona(mode);
+    const mayBeLonger = streakScreen(input).mayBeLonger;
+    expect(mayBeLonger).toBe(mode === 'failed');
+    expect(glanceTile(input, 'longest_streak')?.kind).toBe(mayBeLonger ? 'lower_bound' : 'value');
+    const kpi = buildShareViewModel(input, params, ctx, DEFAULT_SHARE_OPTIONS).share.kpis.find((k) => k.id === 'longest_streak');
+    expect(kpi?.figure).toEqual({ kind: 'exact', value: 10, lowerBound: mayBeLonger });
+    // The current streak has no lower-bound signal: plain on every surface.
+    const current = glanceTile(input, 'current_streak');
+    if (current !== undefined) expect(current.kind).not.toBe('lower_bound');
+  });
+
+  it('a streak that may be longer reads "≥ N" on the glance tile and "at least N days" in its summary', () => {
+    const vm = wrappedFor(streakPersona('failed'));
+    const slot = vm.screens.find((x) => x.id === 'summary');
+    if (slot?.state !== 'shown' || slot.screen.id !== 'summary') throw new Error('summary not shown');
+    expect(slot.screen.tiles.find((t) => t.id === 'longest_streak')?.figure).toEqual({
+      kind: 'lower_bound',
+      value: 10,
+      display: '≥ 10',
+      note: 'This streak may be longer: some days around it could not be collected.',
+    });
+    expect(slot.screen.ariaSummary).toContain('a streak of at least 10 days');
+  });
+
+  it('a gap far from the streak keeps the streak plain while partial counts are lower bounds', () => {
+    const input = streakPersona('far');
+    expect(wrappedFor(input).coverage.note).not.toBeNull();
+    expect(glanceTile(input, 'longest_streak')?.kind).toBe('value');
+    expect(glanceTile(input, 'commits')?.kind).toBe('lower_bound');
+    const { share } = buildShareViewModel(input, params, ctx, DEFAULT_SHARE_OPTIONS);
+    expect(share.kpis.find((k) => k.id === 'commits')?.figure).toMatchObject({ lowerBound: true });
+  });
+
+  it('a streak from the period start with the earlier days unknown is a lower bound without any coverage gap', () => {
+    const b = new FixtureBuilder().connection('c1', PROV_ALPHA).account(PROV_ALPHA).repo('r1', 'c1').cells('r1', monthRange('2025-01', '2025-12'));
+    for (let d = 1; d <= 10; d++) for (const h of [10, 15]) b.commit('r1', `2025-01-${String(d).padStart(2, '0')}T${h}:00:00Z`);
+    const input = b.build();
+    const vm = wrappedFor(input);
+    const mayBeLonger = streakScreen(input).mayBeLonger;
+    expect(vm.coverage.note === null && mayBeLonger).toBe(true);
+    expect(glanceTile(input, 'longest_streak')?.kind).toBe('lower_bound');
+    expect(buildShareViewModel(input, params, ctx, DEFAULT_SHARE_OPTIONS).share.kpis.find((k) => k.id === 'longest_streak')?.figure).toMatchObject({ lowerBound: true });
   });
 
   it('a fully collected streak stays exact', () => {

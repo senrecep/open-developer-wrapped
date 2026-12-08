@@ -3,7 +3,7 @@ import type { WrappedViewModel } from "@odw/reports";
 import { about, heatmap, insight, monthBars, shown, skipped, value } from "./wrapped-common";
 
 export const wrappedQuiet = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   kind: "wrapped",
   period: { start: "2025-01-01", end: "2025-12-31", label: "2025", kind: "year" },
   throughDate: "2025-12-31",

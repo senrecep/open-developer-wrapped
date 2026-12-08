@@ -16,20 +16,26 @@
 .instrument-body { padding: var(--space-3); }
 .instrument-foot { padding: var(--space-2) var(--space-3); border-top: var(--hairline) solid var(--rule-soft); font-size: var(--text-small); color: var(--ink-2); }
 
-/* Readings: 6 -> 3 -> 2 columns, hairline cells. */
+/* Readings: 6 -> 3 -> 2 -> 1 columns, hairline cells. 6 only from 1280px, where a cell fits "≥ 12,345" and its footnote mark. */
 .reading-row {
   display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0;
   border-top: var(--hairline) solid var(--rule-soft); border-left: var(--hairline) solid var(--rule-soft);
 }
-@media (max-width: 1023.98px) { .reading-row { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 639.98px) { .reading-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1279.98px) { .reading-row { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 767.98px) { .reading-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 399.98px) { .reading-row { grid-template-columns: minmax(0, 1fr); } }
 .reading {
   display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-3);
   border-right: var(--hairline) solid var(--rule-soft); border-bottom: var(--hairline) solid var(--rule-soft); overflow-wrap: anywhere;
+  container-type: inline-size;
 }
 .reading-label { color: var(--ink-2); font-weight: 600; }
 .reading dd { margin: 0; }
-.reading-value { font-family: var(--font-mono); font-size: var(--text-reading); font-weight: 500; line-height: 1.1; color: var(--ink); display: flex; align-items: baseline; gap: 2px; }
+/* A reading never breaks inside its number: it stays on one line and scales down with its cell instead. */
+.reading-value {
+  font-family: var(--font-mono); font-size: clamp(1.125rem, 13cqi, var(--text-reading)); font-weight: 500; line-height: 1.1; color: var(--ink);
+  display: flex; align-items: baseline; gap: 2px; white-space: nowrap; overflow-wrap: normal;
+}
 .reading-unit { font-family: var(--font-sans); font-size: var(--text-small); color: var(--ink-2); font-weight: 400; }
 .reading-detail { font-size: var(--text-small); color: var(--ink-2); }
 .reading[data-state="zero"] .reading-value { color: var(--ink-2); }
@@ -38,7 +44,7 @@
 .partial-mark { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: 0.35em; background: var(--partial); border-radius: 1px; }
 .partial-ge { font-variant-numeric: tabular-nums; }
 .reading-value .partial-mark { align-self: center; margin-right: 4px; }
-.reading-word { font-family: var(--font-sans); font-size: var(--text-body); font-weight: 600; color: var(--ink-2); }
+.reading-word { font-family: var(--font-sans); font-size: var(--text-body); font-weight: 600; color: var(--ink-2); white-space: normal; overflow-wrap: break-word; }
 .reading[data-state="not_collected"] .reading-word { font-style: italic; }
 
 /* Record stamp: static, never animated. Long text wraps instead of pushing a phone-width column wider. */

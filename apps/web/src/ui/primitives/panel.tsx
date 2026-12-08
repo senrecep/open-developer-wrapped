@@ -36,7 +36,7 @@ export function InstrumentPanel({
   );
 }
 
-/** A row of readings: 6 columns wide, 3 at tablet width, 2 on phones. */
+/** A row of readings: 6 columns wide from 1280px, 3 below, 2 on phones, 1 below 400px. */
 export function ReadingRow({ children, label }: { children: ReactNode; label?: string }) {
   return (
     <dl className="reading-row" {...(label ? { "aria-label": label } : {})}>

@@ -266,22 +266,109 @@ export function heatmapCells(days: readonly { date: string; level: 0 | 1 | 2 | 3
 
 const LANGUAGE_TONES: readonly BandTone[] = ["cat-1", "cat-2", "cat-3", "cat-4", "cat-5", "cat-6", "cat-7"];
 
+/** A languages-screen row as the view model carries it; `percent` and `kind` are absent from older frozen snapshots. */
+export interface LanguageItem {
+  name: string;
+  share: number;
+  percent?: number;
+  kind?: "language" | "other" | "unknown";
+}
+
+// The reports package's labels (OTHER_LANGUAGES_LABEL, UNKNOWN_LANGUAGE_LABEL) and the raw analytics key older
+// snapshots carry for activity in repositories without language data (OTHER_NONE).
+const OTHER_LANGUAGES = "Other languages";
+const UNKNOWN_LANGUAGE = "Unknown language";
+const LEGACY_UNKNOWN = "other/none";
+const LEGACY_OTHER = new Set(["other", "other languages"]);
+const LEGACY_TOP_N = 6;
+/** The reports package's unknown-language note (UNKNOWN_LANGUAGE_NOTE); older snapshots that fold "Other/none" lack it. */
+export const UNKNOWN_LANGUAGE_NOTE = "Unknown language: activity in repositories with no language data (some providers only report a language the owner set, and none was set).";
+/** A share below 0.5%, so languagePercentText prints "<1%" for an unknown row whose whole percent is 0. */
+const UNDER_ONE_PERCENT = 0.004;
+
+const languageKind = (i: LanguageItem): "language" | "other" | "unknown" => {
+  if (i.kind) return i.kind;
+  const name = i.name.trim().toLowerCase();
+  if (name === LEGACY_UNKNOWN || name === UNKNOWN_LANGUAGE.toLowerCase()) return "unknown";
+  return LEGACY_OTHER.has(name) ? "other" : "language";
+};
+
+/** Whole percents of `values` summing to `total` (largest remainder; ties go to the earlier value). */
+function largestRemainder(values: readonly number[], total: number): number[] {
+  const sum = values.reduce((a, v) => a + v, 0);
+  if (sum <= 0) return values.map(() => 0);
+  const exact = values.map((v) => (v / sum) * total);
+  const out = exact.map(Math.floor);
+  let left = total - out.reduce((a, v) => a + v, 0);
+  const order = exact.map((v, i) => ({ i, r: v - Math.floor(v) })).sort((a, b) => b.r - a.r || a.i - b.i);
+  for (const { i } of order) {
+    if (left <= 0) break;
+    out[i] = (out[i] ?? 0) + 1;
+    left -= 1;
+  }
+  return out;
+}
+
 /**
- * Band segments for language shares, in the view model's order. A language named "Other", and any remainder the list
- * leaves unlisted, take the neutral tone; the rest take the categorical tones in turn. Non-positive shares are dropped.
+ * Older snapshots list every raw share (the analytics "Other/none" key and a long tail of tiny shares included). Shape
+ * them like the reports package does today: the top named languages, the rest folded into "Other languages", "Other/none"
+ * as "Unknown language" last, and whole percents over the listed shares plus whatever the list leaves unlisted.
  */
-export function languageSegments(items: readonly { name: string; share: number }[]): BandSegment[] {
+function legacyLanguageRows(items: readonly LanguageItem[]): Required<LanguageItem>[] {
+  const valid = items.filter((i) => Number.isFinite(i.share) && i.share > 0);
+  const unknown = valid.filter((i) => languageKind(i) === "unknown").reduce((a, i) => a + i.share, 0);
+  const named = valid.filter((i) => languageKind(i) === "language").sort((a, b) => b.share - a.share);
+  const folded = named.slice(LEGACY_TOP_N).reduce((a, i) => a + i.share, 0) + valid.filter((i) => languageKind(i) === "other").reduce((a, i) => a + i.share, 0);
+  const rows: Omit<Required<LanguageItem>, "percent">[] = [
+    ...named.slice(0, LEGACY_TOP_N).map((i) => ({ name: i.name, share: i.share, kind: "language" as const })),
+    ...(folded > 0 ? [{ name: OTHER_LANGUAGES, share: folded, kind: "other" as const }] : []),
+    ...(unknown > 0 ? [{ name: UNKNOWN_LANGUAGE, share: unknown, kind: "unknown" as const }] : []),
+  ];
+  const listed = rows.reduce((a, r) => a + r.share, 0);
+  const unlisted = listed > 0 && listed < 0.995 ? 1 - listed : 0;
+  const percents = largestRemainder([...rows.map((r) => r.share), unlisted], 100);
+  return rows.map((r, i) => ({ ...r, percent: percents[i] ?? 0 })).filter((r) => r.percent > 0 || r.kind === "unknown");
+}
+
+/** A language row's percent as printed: whole percents, and "<1%" for a share too small to round to 1%. */
+export function languagePercentText(value: number): string {
+  const s = Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+  if (s > 0 && s < 0.005) return "<1%";
+  return `${Math.round(s * 100)}%`;
+}
+
+/**
+ * Band segments for the languages screen, in the view model's order, valued as whole percents (shown with
+ * languagePercentText). Rows with a `percent` are used as they are; older snapshots without one are shaped first (see
+ * legacyLanguageRows). Named languages take the categorical tones in turn; "Other languages" and "Unknown language" take
+ * the neutral tone. An unknown row whose whole percent is 0 stays listed, valued under 0.5% so it reads "<1%" (never a
+ * rounded-up "1%" that would push the legend past 100%). Whatever an older list leaves
+ * unlisted is a neutral "Not listed" segment.
+ */
+export function languageSegments(items: readonly LanguageItem[]): BandSegment[] {
+  const modern = items.length > 0 && items.every((i) => typeof i.percent === "number" && Number.isFinite(i.percent));
+  const rows = modern ? items.map((i) => ({ ...i, percent: i.percent ?? 0, kind: languageKind(i) })) : legacyLanguageRows(items);
   let tone = 0;
-  const segments: BandSegment[] = items
-    .filter((i) => Number.isFinite(i.share) && i.share > 0)
-    .map((i, index) => {
-      const other = i.name.trim().toLowerCase() === "other";
-      const t: BandTone = other ? "other" : (LANGUAGE_TONES[tone++ % LANGUAGE_TONES.length] ?? "other");
-      return { key: `${index}-${i.name}`, label: i.name, value: i.share, tone: t };
+  const segments: BandSegment[] = rows
+    .map((r) => ({ ...r, value: r.percent > 0 ? r.percent / 100 : r.kind === "unknown" && Number.isFinite(r.share) && r.share > 0 ? Math.min(r.share, UNDER_ONE_PERCENT) : 0 }))
+    .filter((r) => r.value > 0)
+    .map((r, index) => {
+      const t: BandTone = r.kind === "language" ? (LANGUAGE_TONES[tone++ % LANGUAGE_TONES.length] ?? "other") : "other";
+      return { key: `${index}-${r.name}`, label: r.kind === "unknown" ? UNKNOWN_LANGUAGE : r.name, value: r.value, tone: t };
     });
-  const sum = segments.reduce((a, s) => a + s.value, 0);
-  if (segments.length > 0 && sum < 0.995) segments.push({ key: "unlisted", label: "Not listed", value: 1 - sum, tone: "other" });
+  const listed = rows.reduce((a, r) => a + r.percent, 0);
+  if (!modern && segments.length > 0 && listed < 100) segments.push({ key: "unlisted", label: "Not listed", value: (100 - listed) / 100, tone: "other" });
   return segments;
+}
+
+/**
+ * The languages screen's notes. A snapshot made before the unknown-language note existed folds "Other/none" into an
+ * "Unknown language" row with no note; then the web adds the reports package's wording, so the row is never unexplained.
+ */
+export function languageNotes(items: readonly LanguageItem[], notes: readonly string[]): string[] {
+  const hasUnknownRow = items.some((i) => Number.isFinite(i.share) && i.share > 0 && languageKind(i) === "unknown");
+  const hasUnknownNote = notes.some((n) => n.startsWith(`${UNKNOWN_LANGUAGE}:`));
+  return hasUnknownRow && !hasUnknownNote ? [...notes, UNKNOWN_LANGUAGE_NOTE] : [...notes];
 }
 
 // ---------------------------------------------------------------------------------------------------------------

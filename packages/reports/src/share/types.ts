@@ -68,7 +68,11 @@ export interface ShareViewModel {
   topRepos: { position: number; name: ShareRepoName; commits: ShareFigure; sharePermille: number }[];
   languages: { name: LanguageName; sharePermille: number }[];
   archetype: ArchetypeId | null;
-  providers: { provider: ShareProviderKey; sharePermille: number }[] | null;
+  /**
+   * Commits by host. `partial`: the split is built from partial (lower-bound) commit counts, drawn with the partial mark;
+   * optional so a share stored before it existed still reads.
+   */
+  providers: { provider: ShareProviderKey; sharePermille: number; partial?: boolean }[] | null;
   activity: { heatmapStart: ShareDate; heatmap: (0 | 1 | 2 | 3 | 4)[]; byHourPermille: number[] } | null;
   redaction: {
     privateRepoCount: number;
@@ -82,6 +86,12 @@ export interface ShareViewModel {
     activityHidden: boolean;
     activityHiddenReason: ShareActivityHiddenReason | null;
     providersHidden: boolean;
+    /**
+     * Why the provider split is not on the card when it is not hidden: `one_provider` (one host had activity) or
+     * `commits_on_one_host` (two or more hosts had activity, but commits only on one). Optional so a share stored before
+     * it existed still reads (as `one_provider`).
+     */
+    providersNotShown?: 'one_provider' | 'commits_on_one_host';
     initials: boolean;
   };
 }

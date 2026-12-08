@@ -55,7 +55,10 @@
 .wr-fig-na { display: inline-flex; align-items: center; gap: var(--space-1); font-family: var(--font-sans); font-size: var(--text-body); font-weight: 600; color: var(--ink-2); letter-spacing: 0; }
 .wr-count { display: inline-flex; align-items: baseline; gap: 0.08em; }
 .wr-count-prefix { font-size: 0.6em; color: var(--ink-2); margin-right: 0.1em; }
-.wr-unit { font-family: var(--font-sans); font-size: max(0.22em, var(--text-small)); font-weight: 600; color: var(--ink-2); letter-spacing: 0; margin-left: 0.3em; }
+/* The story root lets long text break anywhere; a unit breaks only between its words ("lines changed"), never inside
+   one ("day/s"). In the counted figure's flex row it does not shrink either, so "days" always stays whole. */
+.wr-unit { font-family: var(--font-sans); font-size: max(0.22em, var(--text-small)); font-weight: 600; color: var(--ink-2); letter-spacing: 0; margin-left: 0.3em; overflow-wrap: normal; }
+.wr-count > .wr-unit { flex-shrink: 0; }
 .wr-count-static { display: inline; }
 /* NumberFlow pads its digits by a mask height for the rolling effect; a slimmer mask keeps readings on their rule. */
 number-flow-react { --number-flow-mask-height: 0.1em; }
@@ -140,7 +143,9 @@ number-flow-react { --number-flow-mask-height: 0.1em; }
 .wr-heat-3 { fill: var(--ramp-3); }
 .wr-heat-4 { fill: var(--ramp-4); }
 .wr-band { min-width: 0; }
-.wr-share, .wr-overlap { display: block; width: 100%; max-width: 32rem; }
+.wr-share { display: block; width: 100%; max-width: 32rem; }
+/* The provider overlap bar spans the row, like the provider list above it. */
+.wr-overlap { display: block; width: 100%; }
 .wr-share-track { fill: var(--ramp-0); }
 .wr-share-fill { fill: var(--blue); }
 rect.wr-cat-1 { fill: var(--cat-1); }

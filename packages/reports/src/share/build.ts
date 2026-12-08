@@ -4,8 +4,7 @@
 // ShareProviderKey minted in names.ts. Pure: the same analytics pass as buildWrapped (computeStory), time from params.
 import { addDays, toLocalDate, type Availability, type CivilDate, type InstantUtc } from '@odw/domain';
 import { OTHER_NONE, computeStory, type AnalyticsInput, type AnalyticsParams, type AnalyticsResult, type LineageCount, type StorySignals } from '@odw/analytics';
-import { KPI_ORDER, PARTIAL_KPIS, hasData } from '../dashboard.js';
-import type { KpiId } from '../types.js';
+import { hasData, kpiIsLowerBound } from '../dashboard.js';
 import { WRAPPED_THRESHOLDS, hoursHidden, periodHeatmap, wrappedFlags } from '../wrapped.js';
 import { initialsOf, revealName, toLanguageName, toShareProviderKey } from './names.js';
 import {
@@ -72,10 +71,6 @@ function figureOf(a: Availability<number>, lowerBound: boolean): ShareFigure | n
   if (a.status === 'available') return { kind: 'exact', value: a.value, lowerBound: lowerBound && a.value > 0 };
   if (a.status === 'unavailable' && a.reason === 'zero_denominator') return { kind: 'exact', value: 0, lowerBound: false };
   return null;
-}
-
-function isPartial(id: ShareKpiId): boolean {
-  return (KPI_ORDER as readonly string[]).includes(id) && PARTIAL_KPIS.has(id as KpiId);
 }
 
 function kpiValues(r: AnalyticsResult): Record<ShareKpiId, Availability<number>> {
@@ -178,19 +173,27 @@ function languages(r: AnalyticsResult): ShareViewModel['languages'] {
   return out;
 }
 
-function providers(s: StorySignals, hide: boolean): ShareViewModel['providers'] {
+/**
+ * Commits by host (pull requests and reviews are not added in): each host's commit count over the sum of the per-host
+ * counts, so the band always adds up to 100%. A commit seen on two hosts counts once on each, so with overlap a host's
+ * band share is lower than the Wrapped top_provider insight's, whose basis is distinct commits (the commits total).
+ * With no overlap the two bases are equal and the insight rounds as the card does (percentViaPermille), so the leading
+ * host reads the same percent on both. Under coverage gaps every commit count is a lower bound, so the split is marked
+ * partial.
+ */
+function providers(s: StorySignals, hide: boolean, gap: boolean): ShareViewModel['providers'] {
   if (hide || s.providersWithActivity < 2) return null;
-  const events = new Map<ShareProviderKey, number>();
+  const commits = new Map<ShareProviderKey, number>();
   for (const p of s.perProvider) {
     const key = toShareProviderKey(p.providerId);
     if (key === null) continue;
-    const n = availableOr(p.commits, 0) + availableOr(p.prsOpened, 0) + availableOr(p.reviews, 0);
-    if (n > 0) events.set(key, (events.get(key) ?? 0) + n);
+    const n = availableOr(p.commits, 0);
+    if (n > 0) commits.set(key, (commits.get(key) ?? 0) + n);
   }
-  if (events.size < 2) return null;
-  const total = [...events.values()].reduce((a, b) => a + b, 0);
-  return [...events]
-    .map(([provider, n]) => ({ provider, sharePermille: permille(n, total) }))
+  if (commits.size < 2) return null;
+  const total = [...commits.values()].reduce((a, b) => a + b, 0);
+  return [...commits]
+    .map(([provider, n]) => ({ provider, sharePermille: permille(n, total), partial: gap }))
     .sort((a, b) => b.sharePermille - a.sharePermille || (a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0));
 }
 
@@ -214,9 +217,9 @@ export function buildShareViewModel(input: AnalyticsInput, params: AnalyticsPara
   const values = kpiValues(r);
   const kpis: ShareViewModel['kpis'] = [];
   for (const id of SHARE_KPI_ORDER) {
-    // The longest streak is a lower bound whenever the Wrapped says it "may be longer" (an uncollected month touches the
-    // run, or it starts at the period start with the earlier days unknown), exactly as the Wrapped streak screen does.
-    const f = figureOf(values[id], id === 'longest_streak' ? s.streakMayBeLonger : isPartial(id) && gap);
+    // One rule with the Wrapped glance tiles and streak screen (kpiIsLowerBound): the longest streak is a lower bound
+    // whenever it "may be longer", a partial count whenever coverage has gaps.
+    const f = figureOf(values[id], kpiIsLowerBound(id, s, gap));
     if (f !== null) kpis.push({ id, figure: rounded(f, options.roundCounts) });
   }
 
@@ -264,7 +267,7 @@ export function buildShareViewModel(input: AnalyticsInput, params: AnalyticsPara
 
   // A display name that looks like an email address is never printed: the card falls back to initials.
   const useInitials = options.initials || ctx.displayName.includes('@');
-  const provs = providers(s, options.hideProviders);
+  const provs = providers(s, options.hideProviders, gap);
   const ready = input.connections.length > 0 && hasData(input);
   // The card never names a day the data cannot cover yet: an in-progress period ends at today in the developer's
   // timezone (the Wrapped throughDate), never before its own first day.
@@ -293,6 +296,7 @@ export function buildShareViewModel(input: AnalyticsInput, params: AnalyticsPara
       activityHidden: act === null,
       activityHiddenReason: hiddenReason,
       providersHidden: options.hideProviders,
+      ...(provs === null && !options.hideProviders ? { providersNotShown: s.providersWithActivity >= 2 && s.perProvider.filter((p) => availableOr(p.commits, 0) > 0).length <= 1 ? ('commits_on_one_host' as const) : ('one_provider' as const) } : {}),
       initials: useInitials,
     },
   };

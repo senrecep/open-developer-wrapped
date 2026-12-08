@@ -158,9 +158,10 @@ describe('partial coverage reads as a lower bound in the insight texts (P5-R2-01
     expect(shown(sp, 'top_repos').insight?.text).toMatch(/^In the data that could be collected, octo-org\/s1 received \d+% of your commits\.$/);
   });
 
-  it('a language count reads "at least N" under a gap', () => {
+  it('a language count over a share threshold is scoped under a gap', () => {
     const t = withGap('polyglot', '2025-0').insights.find((i) => i.id === 'polyglot');
-    expect(t?.text).toMatch(/^You wrote code in at least \d+ languages\.$/);
+    expect(t?.text).toMatch(/^In the data that could be collected, you worked across \d+ languages, each at least 5% of your activity-weighted repository mix\.$/);
+    expect(t?.text).not.toMatch(/wrote code|of your code/);
   });
 
   it('without a gap the insight texts are unscoped', () => {
@@ -206,12 +207,12 @@ describe('partial coverage reads as a lower bound in every archetype line (P5-R3
     }
   });
 
-  it('the reported sentence: the Polyglot line under a gap is scoped, matching the lower-bound insight', () => {
+  it('the reported sentence: the Polyglot line under a gap is scoped, matching the scoped insight', () => {
     const vm = withGap('polyglot', '2025-0');
     const card = shown(vm, 'archetype').archetype;
     expect(card.id).toBe('polyglot');
-    expect(card.because).toMatch(/^In the data that could be collected, you wrote code in \d+ languages, each at least 5% of the total\.$/);
-    expect(shown(vm, 'languages').insights.find((i) => i.id === 'polyglot')?.text).toMatch(/^You wrote code in at least \d+ languages\.$/);
+    expect(card.because).toMatch(/^In the data that could be collected, you worked across \d+ languages, each at least 5% of your activity-weighted repository mix\.$/);
+    expect(shown(vm, 'languages').insights.find((i) => i.id === 'polyglot')?.text).toBe(card.because);
   });
 });
 
@@ -531,5 +532,67 @@ describe('the total-activity summary reads grammatically for every availability 
         { figure: unavailable, one: 'review', suffix: ' given', name: 'reviews given' },
       ]),
     ).toBe('1 commit. Active days and reviews given are not available. Pull requests opened are not collected yet.');
+  });
+});
+
+describe('language and provider sentences name their basis (owner decisions D1, D2, D4)', () => {
+  const cases: [string, WrappedViewModel][] = [
+    ...PERSONA_IDS.filter((id) => id !== 'no_data').map((id): [string, WrappedViewModel] => [id, buildWrapped(persona(id).input, persona(id).params, CTX)]),
+    ...gapCases(),
+  ];
+  it.each(cases)('%s', (_name, vm) => {
+    for (const t of sentences(vm)) expect(t).not.toMatch(/wrote code|of your code|of your work/);
+    const slot = vm.screens.find((s) => s.id === 'languages');
+    if (slot?.state !== 'shown' || slot.screen.id !== 'languages') return;
+    const rows = slot.screen.languages;
+    expect(rows.map((r) => r.name)).not.toContain('Other/none');
+    expect(rows.filter((r) => r.kind === 'language').length).toBeLessThanOrEqual(6);
+    for (const r of rows) {
+      expect(Number.isInteger(r.percent)).toBe(true);
+      if (r.kind !== 'unknown') expect(r.percent).toBeGreaterThan(0);
+    }
+    expect(rows.reduce((a, r) => a + (r.percent ?? 0), 0)).toBe(100);
+  });
+});
+
+describe('the streak_keeper line qualifies the streak by the same rule as the glance tile (owner decision D5)', () => {
+  const cases: [string, WrappedViewModel][] = [
+    ...PERSONA_IDS.filter((id) => id !== 'no_data').map((id): [string, WrappedViewModel] => [id, buildWrapped(persona(id).input, persona(id).params, CTX)]),
+    ...gapCases(),
+  ];
+  it('says "at least" exactly when the longest-streak tile is a lower bound', () => {
+    let checked = 0;
+    for (const [name, vm] of cases) {
+      const card = shown(vm, 'archetype').archetype;
+      const line = card.id === 'streak_keeper' ? card.because : card.runnersUp.find((r) => r.id === 'streak_keeper')?.because;
+      const tile = shown(vm, 'summary').tiles.find((t) => t.id === 'longest_streak');
+      if (line === undefined || tile === undefined) continue;
+      checked += 1;
+      expect(line.startsWith('You kept a streak of at least '), name).toBe(tile.figure.kind === 'lower_bound');
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+});
+
+describe('the streak insight qualifies the streak by the same rule as the glance tile and the streak screen', () => {
+  const cases: [string, WrappedViewModel][] = [
+    ...PERSONA_IDS.filter((id) => id !== 'no_data').map((id): [string, WrappedViewModel] => [id, buildWrapped(persona(id).input, persona(id).params, CTX)]),
+    ...gapCases(),
+  ];
+  it('says "at least" exactly when the streak may be longer', () => {
+    let checked = 0;
+    let lowerBound = 0;
+    for (const [name, vm] of cases) {
+      const slot = vm.screens.find((s) => s.id === 'longest_streak');
+      if (slot?.state !== 'shown' || slot.screen.id !== 'longest_streak' || slot.screen.insight === null) continue;
+      const tile = shown(vm, 'summary').tiles.find((t) => t.id === 'longest_streak');
+      checked += 1;
+      const atLeast = slot.screen.insight.text.includes('streak of at least ');
+      expect(atLeast, name).toBe(slot.screen.mayBeLonger);
+      expect(atLeast, name).toBe(tile?.figure.kind === 'lower_bound');
+      if (atLeast) lowerBound += 1;
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(lowerBound).toBeGreaterThan(0);
   });
 });

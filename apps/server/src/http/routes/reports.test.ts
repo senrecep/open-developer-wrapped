@@ -41,7 +41,7 @@ describe('GET /api/reports/monthly/:yyyy-mm', () => {
     expect(res.status).toBe(200);
     const { view, ...rest } = (await res.json()) as { view: ViewJson };
     expect(rest).toEqual({});
-    expect(view).toMatchObject({ schemaVersion: 1, kind: 'monthly', period: { kind: 'month', start: '2026-03-01', end: '2026-03-31' } });
+    expect(view).toMatchObject({ schemaVersion: 2, kind: 'monthly', period: { kind: 'month', start: '2026-03-01', end: '2026-03-31' } });
     expect(view.screens.map((s) => s.id)).toEqual(SCREEN_IDS);
     expect(view.screens.find((s) => s.id === 'busiest_month')).toMatchObject({ state: 'skipped', skipReason: 'period_too_short' });
     expect(h.handle.db.select().from(reportSnapshot).all()).toEqual([]);

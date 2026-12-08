@@ -11,6 +11,7 @@ import {
   type ConnectionInfo,
   OTHER_NONE,
   monthsIn,
+  type StorySignals,
   type StreakResult,
 } from '@odw/analytics';
 import { buildRecords, recordsEmpty } from './dashboard-records.js';
@@ -84,6 +85,18 @@ const KPI_UNITS: Readonly<Record<DashboardKpiId, string | null>> = {
 
 /** KPIs that are lower bounds when sync coverage has gaps. */
 export const PARTIAL_KPIS: ReadonlySet<KpiId> = new Set<KpiId>(['commits', 'active_days', 'active_repos', 'lines_changed']);
+
+/**
+ * Whether a Wrapped or share KPI reads as a lower bound ("≥ N", "at least N"): the longest streak when the story says
+ * it may be longer (an uncollected month touches the run, or it starts at the period start with the earlier days
+ * unknown), whether or not coverage has gaps elsewhere; a PARTIAL_KPIS count while coverage has gaps. The current
+ * streak has no such signal and stays plain. One rule for the Wrapped glance tiles, the streak_keeper line and the
+ * share card; the dashboard's longest-streak detail keeps its own rule.
+ */
+export function kpiIsLowerBound(id: string, signals: Pick<StorySignals, 'streakMayBeLonger'>, gap: boolean): boolean {
+  if (id === 'longest_streak') return signals.streakMayBeLonger;
+  return gap && PARTIAL_KPIS.has(id as KpiId);
+}
 
 export const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -472,7 +485,17 @@ export function largestRemainder(weights: readonly number[], units: number): num
 
 export const LANGUAGE_TOP_N = 6;
 export const OTHER_LANGUAGES = 'Other';
-export const NOT_DETECTED_REASON = 'These repositories carry no language data (some providers only report a language the owner set, and none was set).';
+/**
+ * A share as a whole percent, rounded through permille the way the share card prints a band (permille, then
+ * Math.round(permille / 10)): the Wrapped top_provider sentence uses it so it reads the same percent as the card.
+ */
+export function percentViaPermille(share: number): number {
+  return Math.round(Math.round(share * 1000) / 10);
+}
+
+/** Why a repository has no language data: shared by NOT_DETECTED_REASON and the Wrapped unknown-language note. */
+export const NO_LANGUAGE_DATA_WHY = '(some providers only report a language the owner set, and none was set)';
+export const NOT_DETECTED_REASON = `These repositories carry no language data ${NO_LANGUAGE_DATA_WHY}.`;
 export const ALL_NOT_DETECTED_MESSAGE = `No language detected for this period. ${NOT_DETECTED_REASON}`;
 
 /**

@@ -245,10 +245,28 @@ describe('layoutShareCard: content', () => {
 
   it('leaves out the provider split when providers are hidden', () => {
     const shown = texts(layoutShareCard(SHARE_VMS['default']!, opts('story')));
-    expect(shown).toEqual(expect.arrayContaining(['Providers', label(SHARE_VMS['default']!.providers![0]!.provider)]));
+    expect(shown).toEqual(expect.arrayContaining(['Commits by host', label(SHARE_VMS['default']!.providers![0]!.provider)]));
     const hidden = texts(layoutShareCard(SHARE_VMS['providersHidden']!, opts('story')));
-    expect(hidden).not.toContain('Providers');
+    expect(hidden).not.toContain('Commits by host');
     for (const p of SHARE_VMS['default']!.providers ?? []) expect(hidden).not.toContain(label(p.provider));
+  });
+
+  it('marks a provider split built from partial commit counts with the ochre square before its heading, never a "≥"', () => {
+    for (const theme of CARD_THEMES) {
+      const p = cardPalette(theme);
+      const nodes = layoutShareCard(SHARE_VMS['providersPartial']!, opts('story', theme));
+      const heading = textNodes(nodes).find((n) => n.text === 'Commits by host');
+      expect(heading, theme).toBeDefined();
+      const marks = nodes.filter((n): n is Extract<CardNode, { type: 'rect' }> => n.type === 'rect' && n.fill === p.partial);
+      // The lower-bound reading of the fixture plus the provider heading.
+      expect(marks, theme).toHaveLength(2);
+      const mark = marks.find((m) => Math.abs(m.y + m.h / 2 - (heading!.y - heading!.size * 0.36)) < 1);
+      expect(mark, theme).toBeDefined();
+      expect(mark!.x + mark!.w).toBeLessThan(heading!.x);
+      for (const pr of SHARE_VMS['providersPartial']!.providers ?? []) expect(texts(nodes)).not.toContain(`≥ ${pr.sharePermille / 10}%`);
+      const plain = layoutShareCard(SHARE_VMS['default']!, opts('story', theme));
+      expect(plain.filter((n) => n.type === 'rect' && n.fill === p.partial)).toHaveLength(1);
+    }
   });
 
   it('adds the quiet note for a quiet report', () => {

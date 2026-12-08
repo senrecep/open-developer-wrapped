@@ -15,7 +15,7 @@ export const SHARE_STATIC = {
   quietNote: 'A quiet year',
   topRepos: 'Top repositories',
   languages: 'Top languages',
-  providers: 'Providers',
+  providers: 'Commits by host',
   archetype: 'Archetype',
   activity: 'Activity',
   hours: 'By hour',
@@ -110,7 +110,8 @@ function activityLine(vm: ShareViewModel): string {
 
 function providerLine(vm: ShareViewModel): string {
   if (vm.redaction.providersHidden) return 'Provider split: hidden';
-  return vm.providers === null ? 'Provider split: not shown (one provider)' : 'Provider split: shown';
+  if (vm.providers !== null) return 'Provider split: shown';
+  return vm.redaction.providersNotShown === 'commits_on_one_host' ? 'Provider split: not shown (commits on one host)' : 'Provider split: not shown (one provider)';
 }
 
 /** Where private repository owners appear on the card: exactly one of four fixed lines. */

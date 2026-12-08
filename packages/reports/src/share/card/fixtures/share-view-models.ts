@@ -100,6 +100,8 @@ export const SHARE_VMS: Record<string, ShareViewModel> = {
     redaction: { ...base.redaction, activityHidden: false, activityHiddenReason: null },
   },
   providersHidden: { ...base, providers: null, redaction: { ...base.redaction, providersHidden: true } },
+  /** A commits-by-host split built from partial (lower-bound) commit counts. */
+  providersPartial: { ...base, providers: (base.providers ?? []).map((p) => ({ ...p, partial: true })) },
   quiet: {
     ...base,
     quiet: true,

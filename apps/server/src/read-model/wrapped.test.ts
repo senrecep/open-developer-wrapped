@@ -31,7 +31,7 @@ function fakeBuilder() {
   const build = (input: AnalyticsInput, params: AnalyticsParams, ctx: WrappedBuildContext): WrappedViewModel => {
     calls.push({ params, ctx, commits: input.observations.length });
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       kind: ctx.kind,
       period: { start: params.period.start, end: params.period.endExclusive, label: `label-${params.period.start}`, kind: params.period.kind },
       throughDate: params.period.start,
@@ -59,7 +59,7 @@ function changes(): number {
 }
 
 describe('createWrapped', () => {
-  it('builds once from one database snapshot and stores view, config, version 1 and digest', () => {
+  it('builds once from one database snapshot and stores view, config, version 2 and digest', () => {
     seedDataset(h);
     const f = fakeBuilder();
     const r = createWrapped(h.db, { year: 2025 }, { now: NOW, build: f.build, digest: f.digest });
@@ -70,7 +70,7 @@ describe('createWrapped', () => {
     const developerId = primaryDeveloperId(h.db);
     if (developerId === undefined) throw new Error('expected a developer');
     const row = h.sqlite.prepare('select * from report_snapshot where id = ?').get(r.id) as Record<string, unknown>;
-    expect(row).toMatchObject({ developer_id: developerId, kind: 'wrapped', period_start: '2025-01-01', period_end: '2026-01-01', schema_version: 1, created_at: NOW.toISOString() });
+    expect(row).toMatchObject({ developer_id: developerId, kind: 'wrapped', period_start: '2025-01-01', period_end: '2026-01-01', schema_version: 2, created_at: NOW.toISOString() });
     expect(row.digest).toBe(`d:a:${f.calls[0]?.commits}`);
     expect(JSON.parse(row.config_json as string)).toEqual({ year: 2025, basis: 'author', activity: 'all' });
     expect(JSON.parse(row.report_json as string)).toMatchObject({ kind: 'wrapped', period: { label: 'label-2025-01-01' } });
@@ -130,11 +130,11 @@ describe('readWrapped', () => {
   });
 
   it.each([
-    ['another schema version', 'update report_snapshot set schema_version = 2 where id = ?'],
+    ['another schema version', 'update report_snapshot set schema_version = 1 where id = ?'],
     ['no digest (written before P5)', "update report_snapshot set digest = '' where id = ?"],
     ['the legacy empty config', "update report_snapshot set config_json = '{}' where id = ?"],
     ['an unparseable config', "update report_snapshot set config_json = 'nope' where id = ?"],
-    ['a view of another schema version', `update report_snapshot set report_json = json_set(report_json, '$.schemaVersion', 2) where id = ?`],
+    ['a view of another schema version', `update report_snapshot set report_json = json_set(report_json, '$.schemaVersion', 1) where id = ?`],
   ])("reports 'schema_changed' without recomputing for %s", (_name, sql) => {
     const { f, id, developerId, opts } = created();
     h.sqlite.prepare(sql).run(id);

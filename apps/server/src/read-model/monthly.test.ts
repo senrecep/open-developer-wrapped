@@ -13,7 +13,7 @@ function fakeBuilder() {
   const calls: Array<{ params: AnalyticsParams; ctx: WrappedBuildContext }> = [];
   const build = (_input: AnalyticsInput, params: AnalyticsParams, ctx: WrappedBuildContext): WrappedViewModel => {
     calls.push({ params, ctx });
-    return { schemaVersion: 1, kind: ctx.kind, period: { start: params.period.start, end: params.period.endExclusive, label: 'm', kind: params.period.kind } } as unknown as WrappedViewModel;
+    return { schemaVersion: 2, kind: ctx.kind, period: { start: params.period.start, end: params.period.endExclusive, label: 'm', kind: params.period.kind } } as unknown as WrappedViewModel;
   };
   return { calls, build };
 }

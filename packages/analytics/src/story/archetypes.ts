@@ -42,7 +42,7 @@ export interface ArchetypeResult {
   fallbackReason: null | 'no_rule_matched' | 'insufficient_data' | 'coverage_blocking';
   /** All 11 rules, in §10.8 priority order. */
   evaluations: RuleEvaluation[];
-  /** At most 2: other matched rules first (priority order), then not_met rules with gap < 1 by smallest gap. */
+  /** At most 2: other matched rules first (priority order), then not_met rules with gap < 1 and gap <= ARCHETYPE_THRESHOLDS.runnerUp.maxGap by smallest gap. */
   runnersUp: ArchetypeRuleId[];
 }
 
@@ -259,9 +259,10 @@ export function selectArchetype(result: AnalyticsResult, signals: StorySignals):
   const others = evaluations.filter((e) => e.id !== first?.id);
   const matched = others.filter((e) => e.status === 'matched');
   const notMet = others
-    // A rule with a relative gap of 1 (or unknown) shows no progress at all (for example 0 reviews), so it is no
-    // runner-up. [Assumption]
-    .filter((e) => e.status === 'not_met' && e.gap !== null && e.gap < 1)
+    // A rule with a relative gap of 1 (or unknown) shows no progress at all (for example 0 reviews), and one farther
+    // than runnerUp.maxGap from its threshold is not close either (for example 4 reviews against 1089 authored PRs),
+    // so neither is a runner-up. [Assumption]
+    .filter((e) => e.status === 'not_met' && e.gap !== null && e.gap < 1 && e.gap <= A.runnerUp.maxGap)
     .map((e, i) => ({ e, i }))
     .sort((a, b) => (a.e.gap ?? 1) - (b.e.gap ?? 1) || a.i - b.i)
     .map((x) => x.e);

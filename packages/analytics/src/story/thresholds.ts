@@ -42,6 +42,8 @@ export const ARCHETYPE_THRESHOLDS = {
   explorer: { minLineages: 15, minCommitsPerLineage: 3, minCommits: 100 },
   sprinter: { minTopFourWeeksShare: 0.4, minCommits: 100 },
   steadyBuilder: { minActiveWeekRatio: 0.75, minElapsedWeeks: 26 },
+  /** A not_met rule is a runner-up only when it is within this relative gap of its threshold (§13.3 screen 10, P5-A13). [Assumption] */
+  runnerUp: { maxGap: 0.75 },
   /**
    * Hour-based rules (Night Owl, Early Bird) are capability_unavailable when more than half of the counted commits have
    * a date of unknown kind, or fewer than half carry an author time.

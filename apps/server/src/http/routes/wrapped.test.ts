@@ -146,13 +146,13 @@ describe('POST /api/wrapped', () => {
     const id = await create(h, cookie, { year: 2025, basis: 'committer' });
     expect(id).toMatch(UUID_RE);
     const row = storedRow(h, id);
-    expect(row).toMatchObject({ kind: 'wrapped', schemaVersion: 1, createdAt: '2026-12-05T12:00:00.000Z' });
+    expect(row).toMatchObject({ kind: 'wrapped', schemaVersion: 2, createdAt: '2026-12-05T12:00:00.000Z' });
     expect(row?.digest).not.toBe('');
     expect(JSON.parse(row?.configJson ?? '')).toEqual({ year: 2025, basis: 'committer', activity: 'all' });
     const view = JSON.parse(row?.reportJson ?? '') as ViewJson;
     expect(row?.periodStart).toBe(view.period.start);
     expect(row?.periodEnd).toBe(view.period.end);
-    expect(view).toMatchObject({ schemaVersion: 1, kind: 'wrapped', status: 'ready', period: { kind: 'year', start: '2025-01-01' } });
+    expect(view).toMatchObject({ schemaVersion: 2, kind: 'wrapped', status: 'ready', period: { kind: 'year', start: '2025-01-01' } });
     expect(view.screens.map((s) => s.id)).toEqual(SCREEN_IDS);
     expect(h.engine.calls).toEqual({ requestSync: [], cancelConnection: [], cancelRun: [], reattribute: [] });
   });
@@ -292,7 +292,7 @@ describe('GET and DELETE /api/wrapped/:id', () => {
   it("reports 'schema_changed' for a snapshot written with another schema version", async () => {
     const { h, cookie } = await setup();
     const id = await create(h, cookie);
-    h.handle.sqlite.prepare('update report_snapshot set schema_version = 2 where id = ?').run(id);
+    h.handle.sqlite.prepare('update report_snapshot set schema_version = 1 where id = ?').run(id);
     expect((await read(h, cookie, id)).stale).toEqual({ stale: true, reason: 'schema_changed' });
   });
 

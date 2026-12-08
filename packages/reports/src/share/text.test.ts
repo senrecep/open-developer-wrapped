@@ -34,7 +34,7 @@ describe('static texts', () => {
       quietNote: 'A quiet year',
       topRepos: 'Top repositories',
       languages: 'Top languages',
-      providers: 'Providers',
+      providers: 'Commits by host',
       archetype: 'Archetype',
       activity: 'Activity',
       hours: 'By hour',
@@ -132,6 +132,13 @@ describe('checklist', () => {
     const lines = shareChecklist({ ...vm, activity: null, providers: null, redaction: { ...vm.redaction, activityHidden: true, activityHiddenReason: 'unavailable' } });
     expect(lines).toContain('Activity pattern: not available');
     expect(lines).toContain('Provider split: not shown (one provider)');
+  });
+
+  it('two active providers with commits on only one host get their own provider line', () => {
+    const vm = vmOf({});
+    const lines = shareChecklist({ ...vm, providers: null, redaction: { ...vm.redaction, providersNotShown: 'commits_on_one_host' } });
+    expect(lines).toContain('Provider split: not shown (commits on one host)');
+    expect(lines).not.toContain('Provider split: not shown (one provider)');
   });
 });
 

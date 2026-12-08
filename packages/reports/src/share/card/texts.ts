@@ -43,6 +43,8 @@ export interface CardTexts {
   providersHeading: string;
   /** Provider split rows (the label is resolved by the caller through capability-presentation). */
   providers: { provider: ShareProviderKey; share: string; sharePermille: number }[];
+  /** True when the provider split is built from partial commit counts: its heading carries the ochre partial mark. */
+  providersPartial: boolean;
   activityHeading: string;
   quietNote: string | null;
   /** 'Open Developer Wrapped · 2025 · generated 2026-01-01'. */
@@ -97,6 +99,7 @@ export function cardTexts(vm: ShareViewModel, generatedAt: string): CardTexts {
     languages: vm.languages.map((l) => ({ name: l.name, share: sharePercentText(l.sharePermille), sharePermille: l.sharePermille })),
     providersHeading: SHARE_STATIC.providers,
     providers: (vm.providers ?? []).map((p) => ({ provider: p.provider, share: sharePercentText(p.sharePermille), sharePermille: p.sharePermille })),
+    providersPartial: (vm.providers ?? []).some((p) => p.partial === true),
     activityHeading: CARD_ACTIVITY_HEADING,
     quietNote: vm.quiet ? SHARE_STATIC.quietNote : null,
     footer: cardFooterText(vm, generatedAt),

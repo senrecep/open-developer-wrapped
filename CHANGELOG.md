@@ -9,6 +9,34 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+Wrapped reports made before this release are read as made by an older version of the app: regenerate them, and
+republish any public page or share made from them, to get the fixes below.
+
+### Changed
+
+- The languages screen of a Wrapped shows the top six languages, then "Other languages", then "Unknown language" for
+  activity in repositories with no language data, with whole percents that add up to 100. A short note explains the
+  unknown row, also on reports made before this release.
+- The top-language sentence no longer calls a language the largest share of your whole language mix. It says "your most
+  common detected language" only when that language clearly leads the next one, and it prints the same percent as its
+  row.
+- The provider split on the share card and the public page is now commits by host, without pull requests or reviews,
+  and is marked partial while coverage has gaps. When two hosts had activity but commits came from only one, the
+  share checklist says "not shown (commits on one host)".
+- The longest streak is shown as "at least N days" by one rule everywhere (the glance tile, the streak screen, its
+  sentence, the archetype line and the share card): only when the streak may be longer because some days around it
+  could not be collected.
+- Archetype runners-up are listed only when they came close to their threshold.
+
+### Fixed
+
+- The partial-coverage note on the Wrapped cover screen is shown once instead of twice.
+- Large numbers and their units no longer wrap onto two lines on the public page and in Wrapped.
+- Wrapped language sentences no longer say you "wrote code" in a language: languages are an activity-weighted mix
+  of your repositories' languages. The provider sentence now speaks of commits, not "work", and its percent matches
+  the share card when no commit is counted on two hosts.
+- An "Unknown language" row under 1% now reads "<1%" instead of a rounded-up "1%".
+
 ## [1.2.1] - 2026-12-08
 
 ### Fixed

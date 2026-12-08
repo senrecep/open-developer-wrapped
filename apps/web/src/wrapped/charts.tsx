@@ -3,7 +3,7 @@
 // the survey colours, and record red appears only on a record bar. Each chart is decorative for assistive technology
 // and paired with a visually hidden table (or an accessible name) holding the same numbers.
 import { Band } from "../ui/primitives";
-import { heatmapCells, languageSegments, shareText, verticalBars } from "./model";
+import { heatmapCells, languagePercentText, languageSegments, shareText, verticalBars, type LanguageItem } from "./model";
 
 const integer = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
@@ -149,14 +149,14 @@ export function MiniHeatmap({ days, caption }: { days: readonly { date: string; 
 }
 
 /** The language mix as one band (the Band primitive) with its legend; shares are printed, never colour alone. */
-export function LanguageBand({ items, caption }: { items: readonly { name: string; share: number }[]; caption: string }) {
+export function LanguageBand({ items, caption }: { items: readonly LanguageItem[]; caption: string }) {
   const segments = languageSegments(items);
   if (segments.length === 0) return null;
   const total = segments.reduce((a, s) => a + s.value, 0);
-  const label = `${caption}: ${segments.map((s) => `${s.label} ${shareText(s.value)}`).join(", ")}`;
+  const label = `${caption}: ${segments.map((s) => `${s.label} ${languagePercentText(s.value)}`).join(", ")}`;
   return (
     <div className="wr-band">
-      <Band ariaLabel={label} segments={segments} total={total} formatValue={shareText} sumLine={false} />
+      <Band ariaLabel={label} segments={segments} total={total} formatValue={languagePercentText} sumLine={false} />
     </div>
   );
 }

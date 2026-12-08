@@ -50,7 +50,7 @@ test("the {provider} token is resolved through capability-presentation", async (
   await page.getByRole("navigation", { name: "Story progress" }).getByRole("button", { name: /^Screen 9 of 11/ }).click();
   const insight = page.locator("[data-insight=top_provider]");
   await expect(insight).not.toContainText("{provider}");
-  await expect(insight).toContainText(/Most of your commits were on \S+/);
+  await expect(insight).toContainText(/Most of your commits \(70%\) were on \S+/);
 });
 
 test("the list is a ruled table with Play, Share and Delete per snapshot, and a chosen scope is sent", async ({ page, mock }) => {
