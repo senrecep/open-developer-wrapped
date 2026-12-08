@@ -38,3 +38,13 @@ and probes ran on 2026-12-05.
 4. **OQ-GH5, observed:** REST author-filtered listing on a very large repo returned HTTP 500 unless bounded with
    `since`. The cause is unknown. If filtered mode ever uses REST, the 5xx handling (page-halving or bounding) should
    cover it. GraphQL behaviour is untested.
+
+## P0 spike reports (hosted plan §11 P0)
+
+Run on 2026-12-08. S5 and S7 made no network call and used no token; the live spikes are only a runbook so far.
+
+| Spike | Question | Status | Result / next step | Fallback in force |
+|---|---|---|---|---|
+| [S5](S5-better-auth.md) | Does Better Auth 1.7.29 support social + `genericOAuth` login with passkey/step-up, `encryptOAuthTokens` rotation, Turnstile captcha, no email auto-linking, and a non-`admin` default role? | **ANSWERED-FROM-SOURCE + OFFLINE-PROBE** | Login, account linking and roles: Go. Step-up for OAuth-only users, token-key rotation and Turnstile on the lookup route: Partial; each needs ODW-side work (listed in the note). | Sign-up stays closed until the hardcoded `'admin'` is replaced by `owner`/`user` (P1.5 gate). |
+| [S7](S7-single-instance-sqlite.md) | Can `web` and `worker` share one SQLite file (WAL) without breaking fast-lane latency? | **GO (conditional, local only)** | Passes with one transaction per page (hold p95 ~16 ms); ~40 ms transactions exceeded 50 ms (9/525). Target hold ≤ ~20 ms. Linux/Docker, Litestream and restart/lease are not verified. | Latency failure: Postgres. Lock/`-shm` sharing failure: single container, two processes. |
+| [P0 runbook](P0-live-spikes-runbook.md) | S1, S2, S3, S4, S6: live provider behaviour with real tokens | **PENDING** | Harnesses are syntax-checked only and have never run live. The owner runs them with real tokens. | Per spike, as in plan §11 P0. |
