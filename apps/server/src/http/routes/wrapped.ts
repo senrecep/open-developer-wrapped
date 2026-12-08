@@ -1,4 +1,5 @@
 import type { OdwDatabase } from '@odw/db';
+import type { Logger } from '../../logger.js';
 import { Hono } from 'hono';
 import {
   createWrapped,
@@ -16,6 +17,8 @@ import { readJson } from '../body.js';
 export interface WrappedRouteDeps {
   /** The database itself (not a transaction): a delete checkpoints the WAL. */
   db: OdwDatabase;
+  /** Warns when the WAL checkpoint after a delete stayed blocked by another reader. */
+  logger?: Logger;
   now: () => Date;
   build?: WrappedBuilder;
   digest?: WrappedDigester;
@@ -56,8 +59,17 @@ export function wrappedRoutes(deps: WrappedRouteDeps): Hono<ApiEnv> {
     handle(c, async () => {
       await readJson(c);
       const developerId = primaryDeveloperId(deps.db);
-      const deleted = developerId !== undefined && deleteWrapped(deps.db, developerId, c.req.param('id'));
-      if (!deleted) return c.json(notFound, 404);
+      const deleted = developerId === undefined ? false : deleteWrapped(deps.db, developerId, c.req.param('id'));
+      if (deleted === false) return c.json(notFound, 404);
+      if (deleted.walCheckpoint === 'pending') {
+        const { busy, log, checkpointed, attempts } = deleted.checkpoint;
+        deps.logger?.warn(
+          { event: 'db.wal_checkpoint_pending', reason: 'wrapped_delete', busy, log, checkpointed, attempts },
+          'another database reader blocked the WAL checkpoint; deleted pages may stay on disk until the next checkpoint (daily maintenance or a restart)',
+        );
+        // The snapshot is deleted, but not yet erased from disk: say so instead of the plain 204.
+        return c.json({ walCheckpoint: 'pending' }, 200);
+      }
       return c.body(null, 204);
     }),
   );

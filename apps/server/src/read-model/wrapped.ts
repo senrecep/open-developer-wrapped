@@ -18,6 +18,7 @@ import {
   type DbExecutor,
   type OdwDatabase,
   type ReportKind,
+  type ReportSnapshotDeleted,
 } from '@odw/db';
 import { availableYears, buildParams, developerTimezone } from './dashboard.js';
 import { loadAnalyticsInput } from './load-input.js';
@@ -256,8 +257,9 @@ export function loadSnapshotInputs(db: DbExecutor, developerId: string, id: stri
 
 /**
  * Deletes one of the developer's stored reports; false when there is none with this id. Needs the database, not a
- * transaction: the delete is followed by a WAL checkpoint so the deleted JSON leaves odw.db-wal (deleteReportSnapshot).
+ * transaction: the delete is followed by a WAL checkpoint so the deleted JSON leaves odw.db-wal (deleteReportSnapshot);
+ * `walCheckpoint: 'pending'` when another reader kept that checkpoint from finishing.
  */
-export function deleteWrapped(db: OdwDatabase, developerId: string, id: string): boolean {
+export function deleteWrapped(db: OdwDatabase, developerId: string, id: string): ReportSnapshotDeleted | false {
   return deleteReportSnapshot(db, developerId, id);
 }

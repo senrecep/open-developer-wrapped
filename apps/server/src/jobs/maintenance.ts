@@ -1,14 +1,17 @@
 // Daily maintenance (report §11.6): VACUUM INTO backup with retention, pruning of finished sync jobs, expired
-// sign-in/registration challenges and expired step-up tokens, and a database size warning. Scheduled with croner like the sync scheduler; each run holds the MaintenanceLock so it never overlaps
+// sign-in/registration challenges and expired step-up tokens, a WAL checkpoint (finishes an erase a reader blocked), and a database size warning. Scheduled with croner like the sync scheduler; each run holds the MaintenanceLock so it never overlaps
 // "Delete everything".
 import { basename } from 'node:path';
 import {
   backupTo,
+  checkpointTruncate,
   pruneBackups,
   pruneExpiredStepUpTokens,
   pruneExpiredVerifications,
   pruneFinishedSyncJobs,
+  walCheckpointStatus,
   type DatabaseHandle,
+  type WalCheckpointStatus,
 } from '@odw/db';
 import type { RedactingLogger } from '@odw/provider-sdk';
 import { Cron } from 'croner';
@@ -45,6 +48,8 @@ export interface MaintenanceRunResult {
   prunedVerifications: number;
   /** Expired step-up tokens (`step_up_token`) deleted; logged as `prunedStepUps` (the log redacts keys naming a token). */
   prunedStepUpTokens: number;
+  /** `wal_checkpoint(TRUNCATE)` after the prunes; it also finishes an earlier delete whose checkpoint a reader blocked. */
+  walCheckpoint: WalCheckpointStatus;
   dbBytes: number;
   sizeWarning: boolean;
 }
@@ -66,7 +71,7 @@ export function databaseBytes(handle: Pick<DatabaseHandle, 'sqlite'>): number {
 
 export function createMaintenance(o: MaintenanceOptions): Maintenance {
   function run(): MaintenanceRunResult {
-    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, prunedVerifications: 0, prunedStepUpTokens: 0, dbBytes: 0, sizeWarning: false };
+    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, prunedVerifications: 0, prunedStepUpTokens: 0, walCheckpoint: 'done', dbBytes: 0, sizeWarning: false };
     const release = o.lock.tryAcquire('maintenance');
     if (release === null) {
       o.logger.info({ event: 'maintenance.skipped', reason: o.lock.holder() ?? 'locked' }, 'maintenance skipped: another maintenance task is running');
@@ -110,6 +115,20 @@ export function createMaintenance(o: MaintenanceOptions): Maintenance {
         }
       } catch (err) {
         o.logger.error({ event: 'maintenance.step_up_prune_failed', err }, 'pruning expired step-up tokens failed');
+      }
+      try {
+        const checkpoint = checkpointTruncate(o.handle.sqlite);
+        result.walCheckpoint = walCheckpointStatus(checkpoint);
+        if (!checkpoint.ok) {
+          const { busy, log, checkpointed, attempts } = checkpoint;
+          o.logger.warn(
+            { event: 'db.wal_checkpoint_pending', reason: 'maintenance', busy, log, checkpointed, attempts },
+            'another database reader blocked the WAL checkpoint; it is retried on the next maintenance run or restart',
+          );
+        }
+      } catch (err) {
+        result.walCheckpoint = 'pending';
+        o.logger.error({ event: 'maintenance.wal_checkpoint_failed', err }, 'WAL checkpoint failed');
       }
       result.dbBytes = databaseBytes(o.handle);
       if (o.sizeWarnMb > 0 && result.dbBytes > o.sizeWarnMb * 1024 * 1024) {

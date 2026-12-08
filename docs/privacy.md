@@ -160,6 +160,15 @@ SQLite normally leaves deleted data in free pages. Open Developer Wrapped opens 
 `PRAGMA secure_delete=ON`, so deleted content is overwritten, and runs `PRAGMA wal_checkpoint(TRUNCATE)` after a
 data delete so it does not linger in the write-ahead log.
 
+The checkpoint can only finish when no other database connection still reads an older snapshot (for example an
+export that is streaming, `odw backup now` in a second container, or a replication sidecar). The app retries it a few
+times within a fraction of a second. If a reader still blocks it, the delete itself has happened (the rows are gone
+from every query), but the old pages can stay in the database file and the `-wal` file for now. The app does not
+report that as a finished erase: the disconnect response carries `"walCheckpoint": "pending"`, deleting a Wrapped
+answers `200 {"walCheckpoint": "pending"}` instead of `204`, `odw credentials purge` prints a warning, and the server
+logs `db.wal_checkpoint_pending`. The next checkpoint finishes the erase: the next delete, the daily maintenance run,
+or a server restart (the server checkpoints at startup).
+
 Backups and replicas you made earlier still contain the deleted data until you delete or rotate them.
 
 ## Wrapped and reports
@@ -193,7 +202,9 @@ ids are random UUIDs. There is no public or unauthenticated link to a Wrapped.
 
 - `DELETE /api/wrapped/:id` deletes one snapshot ([env-reference.md](env-reference.md), "Wrapped and report API").
   The database runs with `PRAGMA secure_delete=ON`, and the delete is followed by `PRAGMA wal_checkpoint(TRUNCATE)`,
-  so the deleted report JSON and its digest are overwritten in the database file and leave the `-wal` file.
+  so the deleted report JSON and its digest are overwritten in the database file and leave the `-wal` file. When
+  another reader blocks that checkpoint, the route answers `200 {"walCheckpoint": "pending"}` and the bytes stay on
+  disk until the next checkpoint (see "Secure delete" above).
 - Snapshots are **frozen**: they are never rewritten when your data changes. Disconnecting a connection with
   **Delete data** does not remove snapshots built from it. When you open such a snapshot it is flagged as stale
   (`data_changed`) because today's numbers differ; delete it if it should not keep aggregates from that connection.

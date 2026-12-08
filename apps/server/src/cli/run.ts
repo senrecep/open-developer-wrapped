@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Readable, Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
-import { credentials, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
+import { checkpointTruncate, credentials, openDatabase, runMigrations, walCheckpointStatus, type DatabaseHandle, type WalCheckpointStatus } from '@odw/db';
 import { ZodError } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import { ConfigError, loadConfig } from '../config.js';
@@ -189,6 +189,12 @@ async function credentialsPurge(args: string[], io: CliIo): Promise<number> {
     }
     const result = purgeCredentials(handle);
     write(io.stdout, `Deleted ${result.deleted} credential(s); ${result.connections} connection(s) marked needs_reauth.\n`);
+    if (result.walCheckpoint === 'pending') {
+      write(
+        io.stderr,
+        'Warning: another database connection (for example the running server) blocked the WAL checkpoint, so the deleted ciphertext may stay on disk until the next checkpoint. Run the command again, or restart the server, to finish erasing.\n',
+      );
+    }
     return 0;
   } finally {
     handle.close();
@@ -198,9 +204,10 @@ async function credentialsPurge(args: string[], io: CliIo): Promise<number> {
 /**
  * Deletes every `provider_credential` row and marks the connections that had one `needs_reauth`, in one
  * transaction, then checkpoints and truncates the WAL so the ciphertext pages leave the WAL file too
- * (`secure_delete` already zeroes freed pages in the main file).
+ * (`secure_delete` already zeroes freed pages in the main file). `walCheckpoint` is `pending` when another connection
+ * (e.g. the running server) kept the checkpoint from finishing; the old pages then stay until a later checkpoint.
  */
-export function purgeCredentials(handle: DatabaseHandle): { deleted: number; connections: number } {
+export function purgeCredentials(handle: DatabaseHandle): { deleted: number; connections: number; walCheckpoint: WalCheckpointStatus } {
   const { sqlite } = handle;
   const now = new Date().toISOString();
   const tx = sqlite.transaction(() => {
@@ -213,8 +220,7 @@ export function purgeCredentials(handle: DatabaseHandle): { deleted: number; con
     return { deleted, connections };
   });
   const result = tx.immediate();
-  sqlite.pragma('wal_checkpoint(TRUNCATE)');
-  return result;
+  return { ...result, walCheckpoint: walCheckpointStatus(checkpointTruncate(sqlite)) };
 }
 
 /** Runs `odw <args>` and returns the exit code. Never prints passwords or key material (except `keygen --stdout`). */

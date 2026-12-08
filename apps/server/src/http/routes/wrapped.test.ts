@@ -1,6 +1,6 @@
 // /api/wrapped and /api/reports/monthly over the real app (contract K3): admin-only, JSON-validated, built from the
 // database only, frozen snapshots that report staleness without being rewritten.
-import { insertReportSnapshot, reportSnapshot, user } from '@odw/db';
+import { insertReportSnapshot, openDatabase, reportSnapshot, user } from '@odw/db';
 import { buildWrapped, wrappedDigest } from '@odw/reports';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createP2Harness, type P2Harness } from '../../test-support/p2-harness.js';
@@ -249,6 +249,29 @@ describe('GET and DELETE /api/wrapped/:id', () => {
     expect(gone.status).toBe(404);
     expect(await gone.json()).toEqual({ error: 'not_found' });
     expect((await h.del(`/api/wrapped/${id}`, cookie)).status).toBe(404);
+  });
+
+  it('answers 200 walCheckpoint pending (not 204) when another reader blocks the WAL checkpoint, and warns without ids', async () => {
+    const { h, cookie } = await setup();
+    const id = await create(h, cookie);
+    // What a streaming export does: a second connection with an open read transaction that has read a page.
+    const reader = openDatabase(h.handle.sqlite.name, { readonly: true });
+    reader.sqlite.exec('BEGIN');
+    reader.sqlite.prepare('SELECT count(*) AS n FROM report_snapshot').get();
+    try {
+      const del = await h.del(`/api/wrapped/${id}`, cookie);
+      expect(del.status).toBe(200);
+      expect(await del.json()).toEqual({ walCheckpoint: 'pending' });
+    } finally {
+      reader.sqlite.exec('COMMIT');
+      reader.close();
+    }
+    expect((await h.get(`/api/wrapped/${id}`, cookie)).status).toBe(404);
+    const warning = h.logs.find((l) => l.includes('db.wal_checkpoint_pending'));
+    expect(warning).toBeDefined();
+    expect(warning).toContain('"reason":"wrapped_delete"');
+    expect(warning).toContain('"busy":1');
+    expect(warning).not.toContain(id);
   });
 
   it.each(['00000000-0000-4000-8000-000000000000', 'not-a-uuid'])('answers 404 not_found for the unknown id %s', async (id) => {

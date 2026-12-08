@@ -1,6 +1,6 @@
-import { readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { enqueueJob } from '@odw/db';
+import { enqueueJob, openDatabase } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createLogger, createRedactingLogger } from '../logger.js';
 import { tempDatabase } from '../test-support/seed.js';
@@ -188,5 +188,27 @@ describe('MaintenanceLock', () => {
     expect(lock.holder()).toBe('wipe');
     b?.();
     expect(lock.isHeld()).toBe(false);
+  });
+});
+
+describe('maintenance WAL checkpoint', () => {
+  it('reports pending while a reader blocks it and finishes the checkpoint on the next run', () => {
+    const t = setup({ backupDir: null });
+    t.db.sqlite.exec('CREATE TABLE wal_probe (body TEXT)');
+    t.db.sqlite.pragma('wal_checkpoint(TRUNCATE)');
+    const reader = openDatabase(t.db.sqlite.name, { readonly: true });
+    reader.sqlite.exec('BEGIN');
+    reader.sqlite.prepare('SELECT count(*) AS n FROM wal_probe').get();
+    try {
+      t.db.sqlite.prepare('INSERT INTO wal_probe (body) VALUES (?)').run('x'.repeat(10_000));
+      expect(t.m.run().walCheckpoint).toBe('pending');
+      expect(t.events().some((e) => e.event === 'db.wal_checkpoint_pending' && e.reason === 'maintenance' && e.busy === 1)).toBe(true);
+    } finally {
+      reader.sqlite.exec('COMMIT');
+      reader.close();
+    }
+    expect(t.m.run().walCheckpoint).toBe('done');
+    const wal = `${t.db.sqlite.name}-wal`;
+    expect(existsSync(wal) ? statSync(wal).size : 0).toBe(0);
   });
 });

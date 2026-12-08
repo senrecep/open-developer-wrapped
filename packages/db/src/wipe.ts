@@ -1,6 +1,7 @@
 // "Delete everything" (report §11.6): empties every table except migration bookkeeping, then rewrites the file so the
 // deleted rows leave no recoverable bytes in the database, WAL or free pages (secure_delete is also on).
 import type { DatabaseHandle } from './database.js';
+import { checkpointTruncateOnce } from './wal-checkpoint.js';
 
 export interface DeleteEverythingResult {
   /** Tables that were emptied (excluding sqlite_sequence). */
@@ -21,19 +22,9 @@ export class WipeIncompleteError extends Error {
   }
 }
 
-interface CheckpointRow {
-  busy: number;
-  log: number;
-  checkpointed: number;
-}
-
-/** Runs `wal_checkpoint(TRUNCATE)`; true when every WAL frame was copied back and the WAL was reset. */
+/** One `wal_checkpoint(TRUNCATE)` with the connection's busy_timeout; true when the WAL was copied back and reset. */
 function checkpointTruncate(sqlite: DatabaseHandle['sqlite']): boolean {
-  const rows = sqlite.pragma('wal_checkpoint(TRUNCATE)') as CheckpointRow[];
-  const row = rows[0];
-  // Not in WAL mode (e.g. an in-memory database): there is no WAL that could hold pages back.
-  if (row === undefined || row.log === -1) return true;
-  return row.busy === 0;
+  return checkpointTruncateOnce(sqlite).ok;
 }
 
 function quoteIdent(name: string): string {

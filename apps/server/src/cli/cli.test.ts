@@ -182,6 +182,22 @@ describe('odw credentials purge', () => {
     if (existsSync(wal)) expect(readFileSync(wal).includes(Buffer.from('plain-access-token-value'))).toBe(false);
   });
 
+  it('warns on stderr when another connection blocks the WAL checkpoint after the delete', async () => {
+    seed();
+    const reader = openDatabase(join(dir, 'data', 'odw.db'), { readonly: true });
+    reader.sqlite.exec('BEGIN');
+    reader.sqlite.prepare('SELECT count(*) AS n FROM provider_credential').get();
+    try {
+      const r = await run(['credentials', 'purge', '--yes']);
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain('Deleted 2 credential(s)');
+      expect(r.stderr).toContain('blocked the WAL checkpoint');
+    } finally {
+      reader.sqlite.exec('COMMIT');
+      reader.close();
+    }
+  });
+
   it('refuses without --yes when not on a terminal and deletes nothing', async () => {
     seed();
     const r = await run(['credentials', 'purge']);

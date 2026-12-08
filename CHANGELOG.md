@@ -9,6 +9,15 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+### Fixed
+
+- Deleting data (disconnect with **Delete data**, deleting a Wrapped, `odw credentials purge`) no longer assumes the
+  WAL checkpoint that erases the old pages succeeded. The checkpoint is retried briefly while another database reader
+  blocks it; if it stays blocked, the disconnect response carries `"walCheckpoint": "pending"`, deleting a Wrapped
+  answers `200 {"walCheckpoint": "pending"}` instead of `204`, the CLI prints a warning and the server logs
+  `db.wal_checkpoint_pending`. The daily maintenance run and server startup now checkpoint the WAL too, so a blocked
+  erase finishes later.
+
 ## [1.2.4] - 2026-12-08
 
 - Share cards and public pages now account for every language percent: after the top three languages they show

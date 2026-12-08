@@ -177,6 +177,7 @@ It answers `200` with:
 | `revoke` | `revoked`: the provider confirmed the revocation. `not_supported`: the provider or method has no revoke endpoint (or no client secret is configured for it), so revoke the grant yourself. `failed`: the request failed or the stored credentials could not be decrypted; the local credentials are deleted anyway. `skipped_instance_changed`: the connection was created against an instance that is no longer configured (neither `ODW_<ID>_BASE_URL` nor an entry of `ODW_<ID>_EXTRA_BASE_URLS`), so no revoke request was sent (the configured host never issued those credentials); revoke the grant on the old instance yourself. `no_credentials`: no credential was stored any more (a refused refresh or `odw credentials purge` deleted it), so there was nothing to revoke with; check the grant at the provider and revoke it there if it is still listed. |
 | `dataDeleted` | `true` with `data=delete` |
 | `instanceBaseUrl` | The instance the connection was created against, as stored (for github.com connections this is the API host `https://api.github.com`), so the UI can say where to revoke manually |
+| `walCheckpoint` | Only present, as `"pending"`, when another database reader kept the WAL checkpoint after the delete from finishing: the deleted rows are gone, but their old pages stay on disk until the next checkpoint (next delete, daily maintenance or a restart; [privacy.md](privacy.md), "Secure delete") |
 
 ## Host allow-list and `/healthz`
 
@@ -197,7 +198,7 @@ reads the database only; none of them calls a provider. What a snapshot stores i
 | `POST /api/wrapped` | Report request body (below) | `201 {"id": "<uuid>"}`: a new frozen snapshot |
 | `GET /api/wrapped` | — | `200 {"reports": [{"id", "kind": "wrapped", "periodLabel", "periodStart", "periodEnd", "createdAt"}], "availableYears": [number], "defaultYear": number \| null}` |
 | `GET /api/wrapped/:id` | — | `200 {"meta": {"id", "kind", "createdAt", "config"}, "view": WrappedViewModel, "stale": {"stale": boolean, "reason": "data_changed" \| "schema_changed" \| null}}`; an unknown id is `404 {"error":"not_found"}` |
-| `DELETE /api/wrapped/:id` | No body needed | `204` (no content) |
+| `DELETE /api/wrapped/:id` | No body needed | `204` (no content); `200 {"walCheckpoint": "pending"}` when the snapshot was deleted but another database reader kept the WAL checkpoint from finishing, so its bytes stay on disk until the next checkpoint ([privacy.md](privacy.md), "Secure delete") |
 | `GET /api/reports/monthly/:yyyy-mm` | Month in the path, for example `2026-03` | `200 {"view": WrappedViewModel}` with `kind: "monthly"`, computed live and not stored. A malformed month is `400`; a month after the current month is `400 {"error":"future_period"}` |
 
 `availableYears` lists the years the Wrapped picker offers and `defaultYear` the one it preselects (`null` when there

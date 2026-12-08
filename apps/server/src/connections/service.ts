@@ -147,6 +147,12 @@ export interface DisconnectView {
    * self-managed instances. Never contains credentials (config and the SDK refuse URLs with userinfo).
    */
   instanceBaseUrl: string;
+  /**
+   * Present only when the WAL checkpoint after the delete stayed blocked by another reader: the deleted rows are gone
+   * from queries, but their old pages may remain on disk until a later checkpoint (next delete, daily maintenance or a
+   * restart).
+   */
+  walCheckpoint?: 'pending';
 }
 
 export interface ConnectionsServiceOptions {
@@ -526,8 +532,11 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     } catch (err) {
       // No connection without credentials: undo the insert, or put a re-authorized connection back (its synced data
       // is never deleted here). Its old credential rows are gone, so a live one now needs re-authorization.
-      if (reconnected === undefined) o.connections.disconnect(created.id, 'delete_data');
-      else o.connections.setStatus(created.id, reconnected === 'disabled' ? 'disabled' : 'needs_reauth');
+      if (reconnected === undefined) {
+        if (o.connections.disconnect(created.id, 'delete_data').walCheckpoint === 'pending') {
+          o.logger.warn({ event: 'db.wal_checkpoint_pending', reason: 'connect_rollback' }, 'another database reader blocked the WAL checkpoint; it is retried by the daily maintenance run or a restart');
+        }
+      } else o.connections.setStatus(created.id, reconnected === 'disabled' ? 'disabled' : 'needs_reauth');
       throw err;
     }
     o.logger.info(
@@ -809,9 +818,17 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
           }
         }
       }
-      const { deletedRows } = o.connections.disconnect(conn.id, mode);
+      const { deletedRows, walCheckpoint, checkpoint } = o.connections.disconnect(conn.id, mode);
       o.logger.info({ event: 'connection.disconnected', connectionId: conn.id, mode, revoke, deletedRows }, 'provider connection disconnected');
-      return { revoke, dataDeleted: mode === 'delete_data', instanceBaseUrl: conn.instanceBaseUrl };
+      const view: DisconnectView = { revoke, dataDeleted: mode === 'delete_data', instanceBaseUrl: conn.instanceBaseUrl };
+      if (walCheckpoint === 'pending') {
+        o.logger.warn(
+          { event: 'db.wal_checkpoint_pending', reason: 'disconnect', busy: checkpoint?.busy, log: checkpoint?.log, checkpointed: checkpoint?.checkpointed, attempts: checkpoint?.attempts },
+          'another database reader blocked the WAL checkpoint; deleted pages may stay on disk until the next checkpoint (daily maintenance or a restart)',
+        );
+        view.walCheckpoint = 'pending';
+      }
+      return view;
     },
 
     requestSync(id) {

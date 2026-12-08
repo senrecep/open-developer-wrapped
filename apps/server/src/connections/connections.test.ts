@@ -1,7 +1,7 @@
 // End-to-end tests of the provider-connection API: the real connections module, credential store and SDK HTTP stack
 // over a fake provider whose hosts are answered by MSW. Nothing leaves the process.
 import { createHash } from 'node:crypto';
-import { developersRepo, getConnectionOptIns, identityAlias, providerCredential, user } from '@odw/db';
+import { developersRepo, getConnectionOptIns, identityAlias, openDatabase, providerCredential, user } from '@odw/db';
 import { asConnectionId, toInstantUtc, type CapabilityMap, type ResolvedCapabilities } from '@odw/domain';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -685,6 +685,27 @@ describe('DELETE /api/connections/:id', () => {
     const sync = await c.h.post(`/api/connections/${conn.id}/sync`, undefined, c.cookie);
     expect(sync.status).toBe(409);
     expect(await json(sync)).toEqual({ error: 'connection_disabled' });
+  });
+
+  it('delete: reports walCheckpoint pending (and warns without the connection id) when another reader blocks the checkpoint', async () => {
+    const c = await setup();
+    const { conn } = await connectFineGrained(c);
+    const reader = openDatabase(c.h.handle.sqlite.name, { readonly: true });
+    reader.sqlite.exec('BEGIN');
+    reader.sqlite.prepare('SELECT count(*) AS n FROM provider_connection').get();
+    try {
+      const res = await c.h.del(`/api/connections/${conn.id}?data=delete`, c.cookie);
+      expect(res.status).toBe(200);
+      expect(await json(res)).toEqual({ revoke: 'not_supported', dataDeleted: true, instanceBaseUrl: API_BASE, walCheckpoint: 'pending' });
+    } finally {
+      reader.sqlite.exec('COMMIT');
+      reader.close();
+    }
+    expect(c.h.connections.list()).toEqual([]);
+    const warning = c.h.logs.find((l) => l.includes('db.wal_checkpoint_pending'));
+    expect(warning).toContain('"reason":"disconnect"');
+    expect(warning).toContain('"busy":1');
+    expect(warning).not.toContain(conn.id);
   });
 
   it('delete: removes the connection and its data', async () => {

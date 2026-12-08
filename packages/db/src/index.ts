@@ -63,6 +63,7 @@ export {
   type ConnectionRow,
   type ConnectionStatus,
   type DisconnectMode,
+  type DisconnectResult,
   type GovernorStore,
   type NewConnection,
 } from './connections.js';
@@ -114,6 +115,7 @@ export {
 export {
   REPORT_KINDS,
   deleteReportSnapshot,
+  type ReportSnapshotDeleted,
   getReportSnapshot,
   insertReportSnapshot,
   isReportKind,
@@ -144,6 +146,14 @@ export {
   type OdwExport,
 } from './export.js';
 export { deleteEverything, wipeableTables, WipeIncompleteError, type DeleteEverythingResult } from './wipe.js';
+export {
+  checkpointTruncate,
+  checkpointTruncateOnce,
+  walCheckpointStatus,
+  type CheckpointTruncateOptions,
+  type WalCheckpointResult,
+  type WalCheckpointStatus,
+} from './wal-checkpoint.js';
 export {
   BACKUP_FILE_PATTERN,
   PARTIAL_BACKUP_PATTERN,

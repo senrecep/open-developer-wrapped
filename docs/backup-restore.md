@@ -211,7 +211,9 @@ Before you enable it, know that:
 **Data settings → Delete everything** (`/settings/data`) empties the database but does **not** delete backups or replicas (see
 [privacy.md](privacy.md)). If another process has the database open when you delete (for example `odw backup now` run
 from a second container, or a replication sidecar), the app may report that the erase is unfinished; restart the server
-to complete it. Delete backups and replicas yourself:
+to complete it. The same applies to disconnecting with **Delete data**, deleting a Wrapped and `odw credentials purge`:
+they report `walCheckpoint: "pending"` (or print a warning) when a reader blocked the final checkpoint, and the next
+delete, the daily maintenance run or a restart finishes it. Delete backups and replicas yourself:
 
 ```sh
 docker compose exec odw sh -c 'rm -f /backups/odw-*.db'

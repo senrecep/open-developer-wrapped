@@ -769,7 +769,7 @@ describe('disconnectConnection', () => {
   });
 
   it('is a no-op for an unknown connection', () => {
-    expect(disconnectConnection(handle.db, asConnectionId('nope'), 'delete_data')).toEqual({ deletedRows: 0 });
+    expect(disconnectConnection(handle.db, asConnectionId('nope'), 'delete_data')).toMatchObject({ deletedRows: 0, walCheckpoint: 'done' });
   });
 
   it('runs with secure_delete enabled', () => {

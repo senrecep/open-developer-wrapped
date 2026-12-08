@@ -87,7 +87,7 @@ function setup(s: Setup = {}) {
     setLabel: notInThisTest('setLabel'),
     disconnect: (id, mode) => {
       calls.disconnect.push({ id, mode });
-      return { deletedRows: 0 };
+      return { deletedRows: 0, walCheckpoint: 'done' };
     },
     capabilities: () => null,
   };

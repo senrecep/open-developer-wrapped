@@ -1,6 +1,6 @@
 // Storage and engine ports of the connections module. The production implementations live in db-stores.ts (over the
 // @odw/db repositories) and the sync engine; tests substitute their own.
-import type { aliasesRepo, ConnectionRow, EncryptedCredential } from '@odw/db';
+import type { aliasesRepo, ConnectionRow, EncryptedCredential, WalCheckpointResult, WalCheckpointStatus } from '@odw/db';
 import type { ConnectionId, ResolvedCapabilities } from '@odw/domain';
 import type { ReattributeResult, SyncEngine } from '@odw/sync';
 
@@ -33,8 +33,11 @@ export interface ConnectionStore {
   updateValidation(id: ConnectionId, v: { scopes: string[]; writeCapable: boolean; login: string }): void;
   /** Sets or (null) clears the user's name for the connection; false when it does not exist. */
   setLabel(id: ConnectionId, label: string | null): boolean;
-  /** Deletes the credentials and cancels jobs; keep_data disables the connection, delete_data removes its rows. */
-  disconnect(id: ConnectionId, mode: DisconnectMode): { deletedRows: number };
+  /**
+   * Deletes the credentials and cancels jobs; keep_data disables the connection, delete_data removes its rows. Then
+   * checkpoints the WAL: `pending` when another reader kept the deleted pages from leaving the -wal file.
+   */
+  disconnect(id: ConnectionId, mode: DisconnectMode): { deletedRows: number; walCheckpoint: WalCheckpointStatus; checkpoint?: WalCheckpointResult };
   /** The capabilities sync resolved and stored for the connection on discover; null when none (or unreadable). */
   capabilities(id: ConnectionId): ResolvedCapabilities | null;
 }

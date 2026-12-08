@@ -174,7 +174,7 @@ describe('publication helpers', () => {
     revokePublication(handle.db, 'dev1', reportA);
     createPublication(handle.db, { developerId: 'dev1', reportSnapshotId: reportA, optionsJson: OPTIONS });
     const other = createPublication(handle.db, { developerId: 'dev1', reportSnapshotId: reportB, optionsJson: OPTIONS });
-    expect(deleteReportSnapshot(handle.db, 'dev1', reportA)).toBe(true);
+    expect(deleteReportSnapshot(handle.db, 'dev1', reportA)).toMatchObject({ walCheckpoint: 'done' });
     expect(getLivePublicationBySlug(handle.db, live.slug)).toBeUndefined();
     expect(count(`select count(*) as n from publication where report_snapshot_id = '${reportA}'`)).toBe(0);
     expect(getLivePublicationBySlug(handle.db, other.slug)).toEqual(other);

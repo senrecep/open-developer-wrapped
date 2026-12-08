@@ -289,7 +289,8 @@ export type DisconnectRevoke = "revoked" | "not_supported" | "failed" | "skipped
 /** The same union under its earlier name. */
 export type RevokeResult = DisconnectRevoke;
 /** `instanceBaseUrl` is the instance the connection belongs to, as stored on the server (not necessarily a web root). */
-export interface DisconnectResponse { revoke: DisconnectRevoke; dataDeleted: boolean; instanceBaseUrl: string }
+/** `walCheckpoint: "pending"`: the rows are deleted, but another reader kept their old pages on disk for now. */
+export interface DisconnectResponse { revoke: DisconnectRevoke; dataDeleted: boolean; instanceBaseUrl: string; walCheckpoint?: "pending" }
 
 export interface SyncRequestResponse { runId: string; deduped: boolean }
 export interface CancelRunResponse { cancelled: boolean }

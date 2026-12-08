@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { serve, type ServerType } from '@hono/node-server';
-import { createGovernorStore, credentials, openDatabase, runMigrations, users, type DatabaseHandle, type OdwDatabase } from '@odw/db';
+import { checkpointTruncate, createGovernorStore, credentials, openDatabase, runMigrations, users, type DatabaseHandle, type OdwDatabase } from '@odw/db';
 import type { ConnectionId } from '@odw/domain';
 import { type Clock, type ProviderDeps, type ProviderRegistry, type RedactingLogger } from '@odw/provider-sdk';
 import { createApp } from './app.js';
@@ -108,6 +108,16 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
   let maintenance: Maintenance | undefined;
   try {
     runMigrations(handle.db);
+    // Finishes an erase whose WAL checkpoint another reader blocked before the last shutdown (deleted pages could
+    // otherwise stay in the -wal file until SQLite's next automatic checkpoint).
+    const checkpoint = checkpointTruncate(handle.sqlite);
+    if (!checkpoint.ok) {
+      const { busy, log, checkpointed, attempts } = checkpoint;
+      logger.warn(
+        { event: 'db.wal_checkpoint_pending', reason: 'startup', busy, log, checkpointed, attempts },
+        'another database reader blocked the startup WAL checkpoint; it is retried by the daily maintenance run',
+      );
+    }
 
     const keys = bootstrapKeys({
       keyFile: config.keyFile,

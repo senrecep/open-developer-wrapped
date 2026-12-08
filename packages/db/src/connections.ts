@@ -11,6 +11,7 @@ import { and, asc, eq, inArray, isNull, notExists, notInArray, sql } from 'drizz
 import { analyticsSettings } from './analytics-settings.js';
 import type { DbExecutor, OdwDatabase } from './database.js';
 import { newId } from './ids.js';
+import { checkpointTruncate, walCheckpointStatus, type WalCheckpointResult, type WalCheckpointStatus } from './wal-checkpoint.js';
 import { SETTING_KEYS, settings } from './repositories.js';
 import {
   CONNECTION_STATUSES,
@@ -685,16 +686,24 @@ export function createGovernorStore(db: OdwDatabase): GovernorStore {
 
 export type DisconnectMode = 'keep_data' | 'delete_data';
 
+export interface DisconnectResult {
+  deletedRows: number;
+  walCheckpoint: WalCheckpointStatus;
+  checkpoint: WalCheckpointResult;
+}
+
 /**
  * Disconnects a connection in one transaction (report §11.2, §12.8):
  * - always: deletes its credential rows, cancels its non-terminal jobs and finishes its open runs as cancelled;
  * - keep_data: marks the connection 'disabled' and keeps every synced row;
  * - delete_data: deletes every row the connection owns, then garbage-collects canonical rows (commits, pull requests,
  *   repositories) and provider accounts that nothing references any more.
- * After the commit the WAL is checkpointed with TRUNCATE so deleted pages leave the -wal file (secure_delete is set
- * by openDatabase). Returns the number of rows deleted (updates are not counted).
+ * After the commit the WAL is checkpointed with TRUNCATE (retried briefly while busy) so deleted pages leave the -wal
+ * file (secure_delete is set by openDatabase). Returns the number of rows deleted (updates are not counted) and the
+ * checkpoint outcome: `pending` when another connection's read snapshot kept it from finishing, in which case the
+ * deleted pages stay until a later checkpoint (next delete, daily maintenance or a restart).
  */
-export function disconnectConnection(db: OdwDatabase, id: ConnectionId, mode: DisconnectMode): { deletedRows: number } {
+export function disconnectConnection(db: OdwDatabase, id: ConnectionId, mode: DisconnectMode): DisconnectResult {
   const deletedRows = db.transaction((tx) => {
     const now = new Date().toISOString();
     let deleted = tx.delete(providerCredential).where(eq(providerCredential.connectionId, id)).run().changes;
@@ -715,8 +724,8 @@ export function disconnectConnection(db: OdwDatabase, id: ConnectionId, mode: Di
     deleted += deleteConnectionData(tx, conn, now);
     return deleted;
   });
-  db.$client.pragma('wal_checkpoint(TRUNCATE)');
-  return { deletedRows };
+  const checkpoint = checkpointTruncate(db.$client);
+  return { deletedRows, walCheckpoint: walCheckpointStatus(checkpoint), checkpoint };
 }
 
 /**

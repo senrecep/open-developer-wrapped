@@ -254,7 +254,7 @@ describe('report snapshot repository', () => {
     expect(getReportSnapshot(handle.db, 'dev1', 'missing')).toBeUndefined();
     expect(deleteReportSnapshot(handle.db, 'dev1', theirs.id)).toBe(false);
     expect(getReportSnapshot(handle.db, 'dev2', theirs.id)).toBeDefined();
-    expect(deleteReportSnapshot(handle.db, 'dev1', mine.id)).toBe(true);
+    expect(deleteReportSnapshot(handle.db, 'dev1', mine.id)).toMatchObject({ walCheckpoint: 'done' });
     expect(deleteReportSnapshot(handle.db, 'dev1', mine.id)).toBe(false);
     expect(getReportSnapshot(handle.db, 'dev1', mine.id)).toBeUndefined();
   });
@@ -275,7 +275,7 @@ describe('report snapshot repository', () => {
     const { id } = insertReportSnapshot(handle.db, snap({ reportJson: JSON.stringify({ top: marker }), digest: JSON.stringify({ top: marker }) }));
     if (checkpointFirst) handle.sqlite.pragma('wal_checkpoint(TRUNCATE)');
     expect(count(path) + count(`${path}-wal`)).toBe(2);
-    expect(deleteReportSnapshot(handle.db, 'dev1', id)).toBe(true);
+    expect(deleteReportSnapshot(handle.db, 'dev1', id)).toMatchObject({ walCheckpoint: 'done' });
     expect(count(path)).toBe(0);
     expect(count(`${path}-wal`)).toBe(0);
   });

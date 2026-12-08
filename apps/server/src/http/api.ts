@@ -380,7 +380,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   api.use('/wrapped/*', requireSession, requireAdmin);
   api.route(
     '/wrapped',
-    wrappedRoutes({ db, now, ...reportBuild, ...(read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {}) }),
+    wrappedRoutes({ db, now, logger, ...reportBuild, ...(read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {}) }),
   );
   // The share view of a stored Wrapped (P6, §11.5): allow-list fields only, but it also returns the composer's
   // private details, so it is admin-only like the other report routes.
