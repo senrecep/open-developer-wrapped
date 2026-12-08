@@ -36,7 +36,7 @@ export function invalidAdminFields(input: unknown): string[] {
  * (report §11.1). Callers: the setup-token route and the `odw admin create` CLI only: they are the only code paths
  * that create an owner. Any other user row gets the column default `user`.
  *
- * The "no user exists" check and both inserts run in one `BEGIN IMMEDIATE` transaction, so two concurrent callers
+ * The "no owner exists" check and both inserts run in one `BEGIN IMMEDIATE` transaction, so two concurrent callers
  * (two requests, or the CLI racing the server) cannot both create an admin. The password is hashed with Better
  * Auth's own `hashPassword`, so Better Auth's email sign-in verifies it unchanged.
  *
@@ -44,7 +44,7 @@ export function invalidAdminFields(input: unknown): string[] {
  */
 export async function createAdmin(handle: DatabaseHandle, input: AdminInput, now: () => Date = () => new Date()): Promise<CreateAdminResult> {
   const data = adminInputSchema.parse(input);
-  if (countUsers(handle) > 0) return { status: 'exists' };
+  if (countOwners(handle) > 0) return { status: 'exists' };
   const passwordHash = await hashPassword(data.password);
   const userId = generateRandomString(32, 'a-z', 'A-Z', '0-9');
   const accountId = generateRandomString(32, 'a-z', 'A-Z', '0-9');
@@ -58,7 +58,7 @@ export async function createAdmin(handle: DatabaseHandle, input: AdminInput, now
     `INSERT INTO account (id, account_id, provider_id, user_id, password, created_at, updated_at) VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
   );
   const tx = sqlite.transaction((): CreateAdminResult => {
-    if (countUsers(handle) > 0) return { status: 'exists' };
+    if (countOwners(handle) > 0) return { status: 'exists' };
     insertUser.run(userId, data.name, data.email, ts, ts);
     insertAccount.run(accountId, userId, userId, passwordHash, ts, ts);
     return { status: 'created', userId };
@@ -66,7 +66,11 @@ export async function createAdmin(handle: DatabaseHandle, input: AdminInput, now
   return tx.immediate();
 }
 
-function countUsers(handle: DatabaseHandle): number {
-  const row = handle.sqlite.prepare('SELECT count(*) AS n FROM "user"').get() as { n: number } | undefined;
+/**
+ * Owners only: a `user` row (an OAuth account) never counts as the instance admin, so a stray one cannot block setup.
+ * Better Auth refuses OAuth user creation until an owner exists (auth.ts), so such a row is not expected.
+ */
+function countOwners(handle: DatabaseHandle): number {
+  const row = handle.sqlite.prepare(`SELECT count(*) AS n FROM "user" WHERE role = 'owner'`).get() as { n: number } | undefined;
   return row?.n ?? 0;
 }

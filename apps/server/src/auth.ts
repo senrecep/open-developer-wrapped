@@ -219,11 +219,40 @@ export interface CreateAuthOptions {
    * Seals OAuth tokens before Better Auth writes them (secrets/oauth-token.ts, injected: R11). Required when
    * `socialProviders` is set; a token reaching the hook without one is refused, never stored in plaintext.
    */
-  tokenCipher?: { seal(field: 'access_token' | 'refresh_token', plaintext: string): string };
+  tokenCipher?: {
+    seal(field: 'access_token' | 'refresh_token', plaintext: string): string;
+    /** Opens a value sealed for `field`; throws for anything this keyring did not seal. */
+    open(field: 'access_token' | 'refresh_token', value: string): string;
+  };
 }
 
 /** Prefix of a sealed token (secrets/oauth-token.ts); a value already sealed is never sealed twice. */
 const SEALED_TOKEN_PREFIX = 'odw$v1$';
+
+/**
+ * Body keys `/sign-in/social` accepts (allow-list). Everything else is refused: `scopes` would widen the provider
+ * scopes past `read:user`, `idToken` would skip the redirect flow, `requestSignUp`/`loginHint`/`additionalData` are
+ * not used by ODW.
+ */
+export const SOCIAL_SIGN_IN_BODY_KEYS: ReadonlySet<string> = new Set(['provider', 'callbackURL', 'errorCallbackURL', 'newUserCallbackURL', 'disableRedirect']);
+
+/** True when `value` is an envelope this cipher sealed for `field` (the prefix alone proves nothing). */
+function sealedBy(cipher: NonNullable<CreateAuthOptions['tokenCipher']>, field: 'access_token' | 'refresh_token', value: string): boolean {
+  if (!value.startsWith(SEALED_TOKEN_PREFIX)) return false;
+  try {
+    cipher.open(field, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Refuses OAuth user creation and sign-in until the instance has an owner (setup token or `odw admin create`). */
+function refuseWithoutOwner(db: OdwDatabase): void {
+  if (users.countOwners(db) === 0) {
+    throw new APIError('FORBIDDEN', { message: 'This instance is not set up yet', code: 'OWNER_SETUP_PENDING' });
+  }
+}
 
 /**
  * The account row Better Auth is about to write, with every OAuth token sealed and the ID token dropped: ODW never
@@ -237,8 +266,10 @@ export function sealAccountTokens<T extends Record<string, unknown>>(data: T, ci
     ['refreshToken', 'refresh_token'],
   ] as const) {
     const v = out[key];
-    if (typeof v !== 'string' || v === '' || v.startsWith(SEALED_TOKEN_PREFIX)) continue;
+    if (typeof v !== 'string' || v === '') continue;
     if (cipher === undefined) throw new Error('OAuth token cipher missing: refusing to store a provider token in plaintext');
+    // A provider token that merely looks like an envelope is sealed like any other value.
+    if (sealedBy(cipher, field, v)) continue;
     out[key] = cipher.seal(field, v);
   }
   return out as T;
@@ -343,12 +374,21 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       // The admin name keeps the bounds of `odw admin create` / setup (1-100 characters after trimming).
       before: createAuthMiddleware(async (ctx) => {
         if (ctx.path === SOCIAL_SIGN_IN_PATH) {
-          // Only the redirect (authorization code + PKCE) flow: an ID token posted by the client would sign in without
-          // the provider round trip ODW's state cookie binds.
+          // Only the redirect (authorization code + PKCE) flow with the configured scopes: an ID token posted by the
+          // client would sign in without the provider round trip ODW's state cookie binds, and `scopes` would be
+          // appended to `read:user`. Allow-list, so a new Better Auth body option is refused until reviewed.
           const body: unknown = ctx.body;
-          if (typeof body === 'object' && body !== null && 'idToken' in body) {
+          if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+            throw new APIError('BAD_REQUEST', { message: 'Invalid request body', code: 'INVALID_SOCIAL_SIGN_IN_BODY' });
+          }
+          if ('idToken' in body) {
             throw new APIError('BAD_REQUEST', { message: 'ID token sign-in is not supported', code: 'ID_TOKEN_SIGN_IN_DISABLED' });
           }
+          if (Object.keys(body).some((k) => !SOCIAL_SIGN_IN_BODY_KEYS.has(k))) {
+            throw new APIError('BAD_REQUEST', { message: 'Unsupported sign-in option', code: 'INVALID_SOCIAL_SIGN_IN_BODY' });
+          }
+          // No state row or cookie before the owner exists (the user create hook below is the backstop).
+          refuseWithoutOwner(options.db);
           return;
         }
         if (ctx.path !== '/update-user') return;
@@ -363,9 +403,13 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       account: {
         create: {
           async before(account) {
-            // OAuth sign-in never yields the owner role: an OAuth identity is never attached to the owner's user.
-            if (account.providerId !== CREDENTIAL_PROVIDER_ID && users.roleOf(options.db, account.userId) === 'owner') {
-              throw new APIError('FORBIDDEN', { message: 'Sign in with your password', code: 'OWNER_OAUTH_REFUSED' });
+            if (account.providerId !== CREDENTIAL_PROVIDER_ID) {
+              // An OAuth account before the owner exists would leave the instance without one (setup counts owners).
+              refuseWithoutOwner(options.db);
+              // OAuth sign-in never yields the owner role: an OAuth identity is never attached to the owner's user.
+              if (users.roleOf(options.db, account.userId) === 'owner') {
+                throw new APIError('FORBIDDEN', { message: 'Sign in with your password', code: 'OWNER_OAUTH_REFUSED' });
+              }
             }
             return { data: sealAccountTokens(account, tokenCipher) };
           },
@@ -377,6 +421,13 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
         },
       },
       user: {
+        create: {
+          // Better Auth creates users only for OAuth sign-up (email sign-up is disabled; the owner is inserted directly by
+          // admin.ts). None before the owner exists: the first account of an instance is always its owner.
+          async before() {
+            refuseWithoutOwner(options.db);
+          },
+        },
         update: {
           // Backstop for every update path: reject an out-of-bounds name, store the trimmed value.
           async before(user) {

@@ -443,7 +443,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   // reach the instance: whether at least one passkey is enrolled (docs/security.md).
   api.get('/setup/status', (c) =>
     c.json({
-      adminExists: users.countAll(db) > 0,
+      adminExists: users.countOwners(db) > 0,
       setupComplete: setupState.get(db).setupComplete,
       keyBackupConfirmed: backupConfirmed(),
       passkeyAvailable: anyPasskeyEnrolled(handle),
@@ -458,7 +458,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       if (err instanceof BadBody) return badBodyResponse(c, err);
       throw err;
     }
-    if (users.countAll(db) > 0) return c.json({ error: 'admin_exists' }, 409);
+    if (users.countOwners(db) > 0) return c.json({ error: 'admin_exists' }, 409);
     // The setup token is checked before the audit row: without it a caller is anonymous and must not be able to write
     // audit rows at will (the rejection is still logged).
     const token = typeof body === 'object' && body !== null ? (body as { setupToken?: unknown }).setupToken : undefined;

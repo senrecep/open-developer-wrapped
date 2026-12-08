@@ -66,10 +66,10 @@ export interface UnusedOAuthToken {
 }
 
 const UNUSED_WHERE = `u.role = 'user' AND a.provider_id <> ? AND (a.access_token IS NOT NULL OR a.refresh_token IS NOT NULL)
-  AND coalesce(a.token_last_used_at, a.updated_at) < ?`;
+  AND max(coalesce(a.token_last_used_at, 0), a.updated_at) < ?`;
 
 /**
- * Stored OAuth tokens of public `user` accounts last used (or, never used, last written by a sign-in) before `cutoff`
+ * Stored OAuth tokens of public `user` accounts neither used nor written (a sign-in rewrites them) since `cutoff`
  * (plan decision #14: 90 days). The owner's rows and password rows never match.
  */
 export function listUnusedOAuthTokens(sqlite: Database.Database, cutoff: Date, limit = 100): UnusedOAuthToken[] {

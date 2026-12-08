@@ -1,5 +1,6 @@
-// The optional card render pool (P1.5-e): bounded queue, per-job deadline, crash isolation, and the real worker
-// entry producing the same PNG as the inline renderer.
+// The optional card render pool (P1.5-e): bounded queue, per-job deadline and crash isolation, against a fake worker
+// (test-support/fixtures/fake-render-worker.mjs). The built worker entry (dist/render/render-worker.js) is not loaded
+// here: vitest runs the TypeScript sources, where that file does not exist.
 import { afterEach, describe, expect, it } from 'vitest';
 import { createRenderPool, RenderPoolError, type RenderPool } from './render-pool.js';
 

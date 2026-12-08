@@ -1,6 +1,7 @@
 // Maintenance upkeep of stored OAuth sign-in tokens (P1.5-e): the 90-day unused-token sweep (public users only,
 // audited as `connection.token_revoked`) and re-encryption under the active key, run from the maintenance job.
 import { randomBytes } from 'node:crypto';
+import { streamDomainExport, type DatabaseHandle, type OdwExport } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
 import { MAINTENANCE_LAST_RUN_KEY, createMaintenance } from '../jobs/maintenance.js';
@@ -63,11 +64,13 @@ describe('unused OAuth token sweep', () => {
     t.addAccount('alice-stale', 'alice', { updatedDaysAgo: 120 });
     t.addAccount('alice-used', 'alice', { updatedDaysAgo: 120, usedDaysAgo: 10, provider: 'second-provider' });
     t.addAccount('bob-fresh', 'bob', { updatedDaysAgo: 30 });
+    // Last used long ago, but a sign-in rewrote the token yesterday: the fresh token is kept.
+    t.addAccount('bob-resigned', 'bob', { updatedDaysAgo: 1, usedDaysAgo: 120, provider: 'second-provider' });
 
     expect(t.upkeep.revokeUnused(new Date(NOW.getTime() - 90 * DAY))).toBe(1);
     expect(t.tokens('alice-stale')).toEqual({ a: null, r: null });
-    for (const kept of ['owner-old', 'alice-used', 'bob-fresh']) expect(t.tokens(kept).a).not.toBeNull();
-    expect(t.db.sqlite.prepare('SELECT count(*) AS n FROM account').get()).toEqual({ n: 4 });
+    for (const kept of ['owner-old', 'alice-used', 'bob-fresh', 'bob-resigned']) expect(t.tokens(kept).a).not.toBeNull();
+    expect(t.db.sqlite.prepare('SELECT count(*) AS n FROM account').get()).toEqual({ n: 5 });
     // A swept user has no token to read until the next sign-in stores a new one.
     expect(createLoginTokenReader({ sqlite: t.db.sqlite, keyring: t.keyring, now: () => NOW }).read('alice', GH)).toBeNull();
 
@@ -96,6 +99,7 @@ describe('unused OAuth token sweep', () => {
       oauthTokens: t.upkeep,
     });
     cleanups.push(() => m.stop());
+    const before = exportTables(t.db);
     const r = m.run();
     expect(r).toMatchObject({ rotatedOAuthTokens: 1, unopenableOAuthTokens: 0, revokedOAuthTokens: 1 });
     expect(parseOAuthTokenEnvelope(t.tokens('alice-old-key').a!)?.keyId).toBe(t.activeKey.keyId);
@@ -104,5 +108,17 @@ describe('unused OAuth token sweep', () => {
     expect(u).toEqual({ u: NOW.getTime() - 5 * DAY, l: null });
     const last = t.db.sqlite.prepare('SELECT value_json AS v FROM app_settings WHERE key = ?').get(MAINTENANCE_LAST_RUN_KEY) as { v: string };
     expect(JSON.parse(last.v)).toMatchObject({ at: NOW.toISOString() });
+    // Flags-off parity: the run's bookkeeping row is not owner data, so the owner's export does not change.
+    const after = exportTables(t.db);
+    expect(after).toEqual(before);
+    expect((after['app_settings'] ?? []).filter((row) => String(row['key']).startsWith('maintenance.'))).toEqual([]);
   });
 });
+
+function exportTables(handle: DatabaseHandle): OdwExport['tables'] {
+  let text = '';
+  streamDomainExport(handle, NOW, (chunk) => {
+    text += chunk;
+  });
+  return (JSON.parse(text) as OdwExport).tables;
+}

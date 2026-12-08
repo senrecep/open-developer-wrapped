@@ -38,7 +38,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 - Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,
   `ODW_GITLAB_LOGIN_CLIENT_ID`/`_SECRET`), off by default. OAuth accounts get the role `user`, are never linked to an
-  existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on`, and can export, sign out other sessions and
+  existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on` and only after the owner exists, ask the
+  provider for read-only profile scopes only, and can export, sign out other sessions and
   delete their own account under `/api/me/*`. Their provider tokens are stored encrypted and deleted after 90 days
   without use (audit action `connection.token_revoked`). See docs/env-reference.md, "OAuth sign-in".
 - `GET /api/owner/health` (owner only): database, migration, worker heartbeat, queue and last maintenance run status.

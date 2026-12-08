@@ -145,6 +145,7 @@ export {
 export {
   EXPORT_EXCLUDED_TABLES,
   EXPORT_TABLES,
+  OPERATIONAL_SETTING_PREFIX,
   appliedMigrationCount,
   domainExportChunks,
   streamDomainExport,

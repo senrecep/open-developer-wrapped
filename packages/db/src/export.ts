@@ -18,8 +18,14 @@ export interface OdwExport {
  * exactly one of {@link EXPORT_TABLES} and {@link EXPORT_EXCLUDED_TABLES} (a test enforces this, so a new table forces
  * a decision).
  */
-export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly string[] }>> = {
-  app_settings: { omitColumns: [] },
+/**
+ * `app_settings` keys with this prefix are operational bookkeeping written by the process itself (e.g. the last
+ * maintenance run), not owner settings: never exported, so the export stays the same across maintenance runs.
+ */
+export const OPERATIONAL_SETTING_PREFIX = 'maintenance.';
+
+export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly string[]; omitKeyPrefix?: string }>> = {
+  app_settings: { omitColumns: [], omitKeyPrefix: OPERATIONAL_SETTING_PREFIX },
   developer: { omitColumns: [] },
   identity_alias: { omitColumns: [] },
   provider_account: { omitColumns: [] },
@@ -113,13 +119,18 @@ export function* domainExportChunks(handle: Pick<DatabaseHandle, 'sqlite'>, now:
   };
   let buf = `${JSON.stringify(head).slice(0, -1)},"tables":{`;
   let firstTable = true;
-  for (const [table, { omitColumns }] of Object.entries(EXPORT_TABLES)) {
+  for (const [table, { omitColumns, omitKeyPrefix }] of Object.entries(EXPORT_TABLES)) {
     if (!present.has(table)) continue;
     buf += `${firstTable ? '' : ','}${JSON.stringify(table)}:[`;
     firstTable = false;
     const omit = new Set(omitColumns);
     let firstRow = true;
-    for (const row of sqlite.prepare(`SELECT * FROM ${quoteIdent(table)}`).iterate() as IterableIterator<Record<string, unknown>>) {
+    const rows = (
+      omitKeyPrefix === undefined
+        ? sqlite.prepare(`SELECT * FROM ${quoteIdent(table)}`).iterate()
+        : sqlite.prepare(`SELECT * FROM ${quoteIdent(table)} WHERE substr("key", 1, ?) <> ?`).iterate(omitKeyPrefix.length, omitKeyPrefix)
+    ) as IterableIterator<Record<string, unknown>>;
+    for (const row of rows) {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(row)) if (!omit.has(k)) out[k] = jsonValue(v);
       buf += `${firstRow ? '' : ','}${JSON.stringify(out)}`;

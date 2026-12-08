@@ -192,7 +192,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     const setupToken = new SetupToken(config.setupTokenPath);
     if (!servesHttp) {
       // The worker serves no setup page: the web process owns the setup token.
-    } else if (users.countAll(handle.db) === 0) {
+    } else if (users.countOwners(handle.db) === 0) {
       const expiresAt = setupToken.issue();
       logger.warn(
         { event: 'setup.token_issued', path: config.setupTokenPath, expiresAt: expiresAt.toISOString() },

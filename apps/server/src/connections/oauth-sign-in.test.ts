@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createLoginTokenReader } from './login-tokens.js';
+import { createAdmin } from '../admin.js';
 import { CONTENT_SECURITY_POLICY, HSTS, PERMISSIONS_POLICY } from '../http/security.js';
 import { LOGIN_PROVIDER_IDS, socialProvidersConfig, syntheticLoginEmail, type LoginProviderClient } from '../providers.js';
 import { createKeyring, MasterKey, oauthTokenCipher, parseOAuthTokenEnvelope, type Keyring } from '../secrets/index.js';
@@ -32,18 +33,27 @@ afterEach(() => {
   state.tokenRequests = [];
 });
 
-function harness(o: { signUp: boolean; secure?: boolean }): { h: LifecycleHarness; keyring: Keyring } {
+/** OAuth sign-in needs an owner first; `owner: false` leaves the instance in setup (the test creates it, or not). */
+function harness(o: { signUp: boolean; secure?: boolean; owner?: boolean }): { h: LifecycleHarness; keyring: Keyring } {
   const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
   h = createLifecycleHarness({
     secure: o.secure ?? true,
     auth: { socialProviders: socialProvidersConfig(clients, { signUp: o.signUp }), tokenCipher: oauthTokenCipher(keyring) },
   });
+  if (o.owner !== false) seedOwner(h);
   return { h, keyring };
+}
+
+function seedOwner(hh: LifecycleHarness): void {
+  const now = Date.now();
+  hh.handle.sqlite
+    .prepare('INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at, role) VALUES (?, ?, ?, 0, ?, ?, ?)')
+    .run('seeded-owner', 'Owner', 'owner@example.com', now, now, 'owner');
 }
 
 /** Starts the flow and follows the provider back to the callback, as a browser would. */
 async function signInWith(hh: LifecycleHarness, provider: string, body: Record<string, unknown> = {}) {
-  const start = await hh.post('/api/auth/sign-in/social', { provider, callbackURL: '/', errorURL: '/login', ...body });
+  const start = await hh.post('/api/auth/sign-in/social', { provider, callbackURL: '/', errorCallbackURL: '/login', ...body });
   expect(start.status).toBe(200);
   const { url } = (await start.json()) as { url: string };
   const stateParam = new URL(url).searchParams.get('state');
@@ -97,6 +107,29 @@ describe('OAuth sign-in: cookies and scopes', () => {
     expect((await hh.get('/api/auth/callback/unknown-provider?code=a&state=b')).status).toBe(404);
   });
 
+  it('accepts only the allow-listed body keys: extra scopes and other options are refused, scopes stay exact', async () => {
+    const { h: hh } = harness({ signUp: true });
+    // Eight requests in all: the route allows ten per minute per client.
+    for (const extra of [{ scopes: ['repo', 'admin:org'] }, { loginHint: 'octocat' }, { additionalData: { a: 1 } }, { unknown: 1 }]) {
+      const r = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', ...extra });
+      expect(r.status, JSON.stringify(extra)).toBe(400);
+      expect(r.headers.getSetCookie()).toEqual([]);
+    }
+    for (const body of ['[]', 'null']) {
+      expect((await hh.post('/api/auth/sign-in/social', body)).status, body).toBe(400);
+    }
+    expect(hh.handle.sqlite.prepare('SELECT count(*) AS n FROM verification').get()).toEqual({ n: 0 });
+    // Every accepted key at once still yields exactly the configured scopes.
+    for (const [provider, scope] of [
+      [GH, 'read:user'],
+      [GL, 'read_user openid profile'],
+    ] as const) {
+      const r = await hh.post('/api/auth/sign-in/social', { provider, callbackURL: '/', errorCallbackURL: '/login', newUserCallbackURL: '/', disableRedirect: true });
+      expect(r.status).toBe(200);
+      expect(new URL(((await r.json()) as { url: string }).url).searchParams.get('scope')).toBe(scope);
+    }
+  });
+
   it('serves no OAuth route at all when no sign-in provider is configured (v1.2.5 behaviour)', async () => {
     h = createLifecycleHarness({ secure: true });
     expect((await h.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/' })).status).toBe(404);
@@ -145,9 +178,52 @@ describe('OAuth sign-in: token storage', () => {
   });
 });
 
+describe('OAuth sign-in: before the owner exists', () => {
+  it('creates no user while setup is pending, so the setup token still creates the owner afterwards', async () => {
+    const { h: hh } = harness({ signUp: true, owner: false });
+    state.identity = { id: 3, login: 'octocat', email: null, accessToken: 'gho_too-early' };
+    // The start is refused: no state row, no cookie.
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/' });
+    expect(start.status).toBe(403);
+    expect(start.headers.getSetCookie()).toEqual([]);
+    expect(hh.handle.sqlite.prepare('SELECT count(*) AS n FROM verification').get()).toEqual({ n: 0 });
+
+    // Backstop: a state minted while an owner existed (e.g. just before an instance wipe) reaches the callback after.
+    seedOwner(hh);
+    const minted = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', errorCallbackURL: '/login' });
+    expect(minted.status).toBe(200);
+    hh.handle.sqlite.prepare('DELETE FROM "user"').run();
+    const st = new URL(((await minted.json()) as { url: string }).url).searchParams.get('state')!;
+    const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(minted.headers.getSetCookie()));
+    expect(cb.status).toBe(302);
+    expect(new URL(cb.headers.get('location')!, hh.origin).pathname).toBe('/login');
+    expect(cb.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(false);
+    for (const table of ['"user"', 'account', 'session']) {
+      expect(hh.handle.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get(), table).toEqual({ n: 0 });
+    }
+
+    const status = (await (await hh.get('/api/setup/status')).json()) as { adminExists: boolean };
+    expect(status.adminExists).toBe(false);
+    await hh.signIn();
+    expect(hh.handle.sqlite.prepare('SELECT role FROM "user"').all()).toEqual([{ role: 'owner' }]);
+  });
+
+  it('a stray public user row does not count as the owner: setup status, the setup route and the CLI still create one', async () => {
+    const { h: hh } = harness({ signUp: true, owner: false });
+    const now = Date.now();
+    hh.handle.sqlite
+      .prepare('INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at, role) VALUES (?, ?, ?, 0, ?, ?, ?)')
+      .run('stray-user', 'octocat', syntheticLoginEmail(GH, 4), now, now, 'user');
+    expect(((await (await hh.get('/api/setup/status')).json()) as { adminExists: boolean }).adminExists).toBe(false);
+    expect(await createAdmin(hh.handle, { name: 'Owner', email: 'owner@example.com', password: 'correct horse battery staple' })).toMatchObject({ status: 'created' });
+    expect(await createAdmin(hh.handle, { name: 'Other', email: 'other@example.com', password: 'correct horse battery staple' })).toEqual({ status: 'exists' });
+    expect(((await (await hh.get('/api/setup/status')).json()) as { adminExists: boolean }).adminExists).toBe(true);
+  });
+});
+
 describe('OAuth sign-in: identities, roles and sign-up', () => {
   it('never links to the owner by email: a profile with the owner email becomes a separate user, never owner', async () => {
-    const { h: hh } = harness({ signUp: true });
+    const { h: hh } = harness({ signUp: true, owner: false });
     await hh.signIn();
     state.identity = { id: 7, login: 'octocat', email: ADMIN.email, accessToken: 'gho_owner-lookalike' };
     const { callback } = await signInWith(hh, GH);
@@ -173,19 +249,21 @@ describe('OAuth sign-in: identities, roles and sign-up', () => {
     state.identity = { id: 9, login: 'octocat', email: null, accessToken: 'gho_hidden-email' };
     const { callback } = await signInWith(hh, GH);
     expect(callback.headers.get('location')).toBe('/');
-    const u = hh.handle.sqlite.prepare('SELECT email, email_verified AS v, image FROM "user"').get() as { email: string; v: number; image: string | null };
+    const u = hh.handle.sqlite.prepare(`SELECT email, email_verified AS v, image FROM "user" WHERE role = 'user'`).get() as { email: string; v: number; image: string | null };
     expect(u).toEqual({ email: syntheticLoginEmail(GH, 9), v: 0, image: null });
   });
 
   it('with ODW_PUBLIC_SIGNUP=off refuses a new user (even when sign-up is requested) and lets an existing one sign in', async () => {
     const { h: hh } = harness({ signUp: false });
     state.identity = { id: 11, login: 'octocat', email: null, accessToken: 'gho_new-user' };
-    const refused = await signInWith(hh, GH, { requestSignUp: true });
+    // `requestSignUp` is not an accepted option at all (body allow-list).
+    expect((await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', requestSignUp: true })).status).toBe(400);
+    const refused = await signInWith(hh, GH);
     expect(refused.callback.status).toBe(302);
     const location = new URL(refused.callback.headers.get('location')!, hh.origin);
     expect(location.pathname).toBe('/login');
     expect(location.searchParams.get('error')).toBe('signup_disabled');
-    expect(hh.handle.sqlite.prepare('SELECT count(*) AS n FROM "user"').get()).toEqual({ n: 0 });
+    expect(hh.handle.sqlite.prepare(`SELECT count(*) AS n FROM "user" WHERE role = 'user'`).get()).toEqual({ n: 0 });
 
     // An existing OAuth user (created while sign-up was on) still signs in.
     const now = Date.now();
@@ -225,7 +303,7 @@ describe('OAuth sign-in: security headers (P1.5-e)', () => {
   }
 
   it('the sign-in start, the provider callback redirect, the app HTML and the API all carry CSP and the security headers', async () => {
-    const { h: hh } = harness({ signUp: true });
+    const { h: hh } = harness({ signUp: true, owner: false });
     await hh.signIn();
     state.identity = { id: 7, login: 'octocat', email: null, accessToken: 'csp-token' };
     const { start, callback } = await signInWith(hh, GH);
