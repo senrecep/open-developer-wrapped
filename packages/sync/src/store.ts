@@ -46,6 +46,19 @@ export class Store {
   }
 }
 
+/**
+ * Most rows a sync handler writes in one transaction (S7 launch condition 3): a worker transaction stays near one
+ * provider page, so the web process's short busy timeout is never exceeded while the worker writes.
+ */
+export const WRITE_CHUNK = 100;
+
+/** Splits `items` into consecutive slices of at most `size`. */
+export function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
 export function bool(v: unknown): boolean {
   return v === 1 || v === true || v === 1n;
 }

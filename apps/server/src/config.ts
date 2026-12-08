@@ -93,7 +93,8 @@ export interface Capabilities {
   analyticsSink: AnalyticsSink;
   /**
    * ODW_DB_BUSY_TIMEOUT_MS: how long a database write waits for another process's write before failing, 0-60,000.
-   * Default 5,000 (the v1.2.5 value); 250 for role `web`, which answers 503 + Retry-After instead of hanging.
+   * Default 5,000 (the v1.2.5 value); 250 for role `web`, which answers 503 + Retry-After instead of hanging. Applied
+   * only with role `web` or `worker`; role `all` keeps the v1.2.5 connection setting.
    */
   dbBusyTimeoutMs: number;
   /** ODW_WORKER_HEALTH_PORT: role `worker` only, an internal /health/live and /health/ready port; null (off) when unset. */

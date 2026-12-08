@@ -3,7 +3,7 @@
 // hands the job back without spending an attempt, and a cancellation from another process stops the owner.
 import { afterEach, describe, expect, it } from 'vitest';
 import { createFakeClock, type FakeClock } from '@odw/provider-sdk/testkit';
-import { commit, createHarness, repo, sha, type Harness } from './test-support/index.js';
+import { commit, createHarness, repo, sha, silentLogger, type Harness } from './test-support/index.js';
 import type { TestableSyncEngine } from './types.js';
 
 const START = '2026-06-01T00:00:00.000Z';
@@ -283,6 +283,81 @@ describe('job leases', () => {
       (h.handle.sqlite.prepare('SELECT finished_at FROM sync_run WHERE id = ?').get(runId) as { finished_at: string | null })
         .finished_at,
     ).not.toBeNull();
+  });
+
+  it('a worker survives a database another process keeps locked, and claims the job once the lock is released', async () => {
+    const h = setup();
+    const clockW = createFakeClock(START);
+    const warnings: string[] = [];
+    const logger = {
+      ...silentLogger,
+      warn: (obj: unknown) => {
+        warnings.push((obj as { event?: string }).event ?? '');
+      },
+    } as typeof silentLogger;
+    const web = h.newEngine(undefined, undefined, { db: h.openHandle().db, clock: clockW, lease: { owner: 'web-1', ...LEASE } });
+    const worker = h.newEngine(undefined, undefined, {
+      db: h.handle.db,
+      clock: h.clock,
+      lease: { owner: 'worker-a', ...LEASE },
+      logger,
+    });
+    engines.push(worker);
+    // A short busy timeout keeps each failed poll quick; the blocker holds the write lock like a long web transaction.
+    h.handle.sqlite.pragma('busy_timeout = 5');
+    worker.start();
+    web.requestSync('k1', 'manual');
+    const blocker = h.openHandle().sqlite;
+    blocker.exec('BEGIN IMMEDIATE');
+    for (let i = 0; i < 5; i++) {
+      h.clock.advance(LEASE.pollMs);
+      for (let k = 0; k < 5; k++) await tick();
+    }
+    expect(warnings.filter((w) => w === 'sync.poll_failed').length).toBeGreaterThanOrEqual(3);
+    expect(h.handle.sqlite.prepare('SELECT state FROM sync_job').all()).toEqual([{ state: 'queued' }]);
+    blocker.exec('COMMIT');
+    await drive([h.clock], () => openJobs(h) === 0);
+    expect(h.count('repo_seen_sha')).toBeGreaterThan(0);
+  });
+
+  it('a job whose outcome cannot be written while the database is locked is taken over by the same worker later', async () => {
+    const h = setup();
+    let reached!: () => void;
+    const atPage = new Promise<void>((r) => (reached = r));
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    let first = true;
+    h.script.beforeCommitsPage = (info) => {
+      if (!first || info.ref !== 'main' || info.fields !== 'graph' || info.page !== 1) return undefined;
+      first = false;
+      reached();
+      return gate;
+    };
+    const worker = h.newEngine({ maxParallel: 1 }, undefined, {
+      db: h.handle.db,
+      clock: h.clock,
+      lease: { owner: 'worker-a', ...LEASE },
+    });
+    engines.push(worker);
+    h.handle.sqlite.pragma('busy_timeout = 5');
+    worker.start();
+    worker.requestSync('k1', 'initial');
+    h.clock.advance(LEASE.pollMs);
+    await atPage;
+    const id = runningJobId(h);
+    // The page write, the outcome and the fallback "failed" all meet the lock: nothing is written, nothing crashes.
+    const blocker = h.openHandle().sqlite;
+    blocker.exec('BEGIN IMMEDIATE');
+    open();
+    for (let i = 0; i < 5; i++) {
+      h.clock.advance(LEASE.pollMs);
+      for (let k = 0; k < 5; k++) await tick();
+    }
+    expect(job(h, id)).toMatchObject({ state: 'running', attempt: 1, lease_owner: 'worker-a' });
+    blocker.exec('COMMIT');
+    // Once its lease has expired, the same worker takes the job over (its attempt is not counted again) and ends it.
+    await drive([h.clock], () => openJobs(h) === 0, 5_000);
+    expect(job(h, id)).toEqual({ state: 'succeeded', attempt: 1, lease_owner: null, lease_expires_at: null });
   });
 
   it('no job is claimed while "Delete everything" holds the database lock', async () => {

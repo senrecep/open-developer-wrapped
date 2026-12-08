@@ -4,6 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
 import type { OdwAuth } from './auth.js';
 import { parseCidrList } from './client-ip.js';
+import { isSqliteBusy } from './db-busy.js';
 import type { ServerConfig } from './config.js';
 import { createApi, healthHandler, type KeyInfo, type LifecycleDeps, type P2Deps } from './http/api.js';
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
@@ -73,6 +74,7 @@ export function createApp(deps: AppDeps): Hono {
       publicOrigin: config.publicOrigin,
       publicGuards,
       lifecycle: { ...deps.lifecycle, secureCookies: config.secure },
+      busyIs503: (config.capabilities?.processRole ?? 'all') !== 'all',
     }),
   );
   app.route('/embed', embedRoutes({ db: deps.handle.db, now, guards: publicGuards, trustedProxies, ...shareDeps }));
@@ -109,13 +111,4 @@ export function createApp(deps: AppDeps): Hono {
 /** Seconds a client waits before retrying a write the database was too busy for. */
 export const BUSY_RETRY_AFTER_S = 2;
 
-/** True for SQLite's "database is locked" (SQLITE_BUSY and its extended codes), also when wrapped as a cause. */
-export function isSqliteBusy(err: unknown): boolean {
-  let e: unknown = err;
-  for (let depth = 0; depth < 5 && typeof e === 'object' && e !== null; depth++) {
-    const code = (e as { code?: unknown }).code;
-    if (typeof code === 'string' && code.startsWith('SQLITE_BUSY')) return true;
-    e = (e as { cause?: unknown }).cause;
-  }
-  return false;
-}
+export { isSqliteBusy };

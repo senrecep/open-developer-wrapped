@@ -9,7 +9,7 @@ import {
 } from '../store.js';
 import { addMs, initialRangeStart, MS_PER_DAY } from '../time.js';
 import { Frontier, type RowSource, type TraversalOptions, type WalkRow } from '../walk/traversal.js';
-import { developerTimeZone, primarySource, upsertCoverageItem } from '../store.js';
+import { chunks, developerTimeZone, primarySource, upsertCoverageItem, WRITE_CHUNK } from '../store.js';
 import { recomputeAttributionAll } from './attribution.js';
 import { promoteSeenRow, type PromotableSeenRow } from '../observation.js';
 import { avail, insertObservation, storePage, storedSemantics } from './commit-rows.js';
@@ -377,16 +377,22 @@ async function walkBranch(
         );
       }
     }
+    // The completed walk's rows are closed at most WRITE_CHUNK per transaction (S7), the checkpoint goes idle after
+    // the last chunk. A run stopped in between resumes the walk with the checkpoint still in progress.
+    for (const chunk of chunks(frontier.completion(), WRITE_CHUNK)) {
+      store.tx(() => {
+        for (const c of chunk) {
+          store.run(
+            'UPDATE repo_seen_sha SET closed = 1, old_run = ?, is_boundary = ? WHERE repository_id = ? AND sha = ?',
+            c.oldRun,
+            c.isBoundary ? 1 : 0,
+            repo.id,
+            c.sha,
+          );
+        }
+      });
+    }
     store.tx(() => {
-      for (const c of frontier.completion()) {
-        store.run(
-          'UPDATE repo_seen_sha SET closed = 1, old_run = ?, is_boundary = ? WHERE repository_id = ? AND sha = ?',
-          c.oldRun,
-          c.isBoundary ? 1 : 0,
-          repo.id,
-          c.sha,
-        );
-      }
       upsertCheckpoint(
         store,
         key,
@@ -697,30 +703,35 @@ function recomputeReachability(
 ): void {
   const reach = closure(store, repoId, tips);
   const onDefault = defaultTip === undefined ? new Set<string>() : defaultWindow(store, repoId, defaultTip, opts);
-  store.tx(() => {
-    for (const r of store.all<{ sha: string }>('SELECT sha FROM repo_seen_sha WHERE repository_id = ?', repoId)) {
-      const reachable = reach.has(r.sha);
-      const def = onDefault.has(r.sha);
-      if (complete) {
+  // Only rows whose flags change are written, at most WRITE_CHUNK per transaction (S7: worker transactions stay near
+  // one page). Every write is idempotent and recomputed on the next walk, so a run stopped between chunks loses nothing.
+  const updates: Array<[sha: string, reachable: number, def: number]> = [];
+  for (const r of store.all<{ sha: string; reachable: number; on_default_branch: number }>(
+    'SELECT sha, reachable, on_default_branch FROM repo_seen_sha WHERE repository_id = ?',
+    repoId,
+  )) {
+    let reachable = reach.has(r.sha) ? 1 : 0;
+    let def = onDefault.has(r.sha) ? 1 : 0;
+    // An incomplete run only sets flags on rows it reaches.
+    if (!complete) {
+      reachable = Math.max(reachable, r.reachable);
+      def = Math.max(def, r.on_default_branch);
+    }
+    if (reachable !== r.reachable || def !== r.on_default_branch) updates.push([r.sha, reachable, def]);
+  }
+  for (const chunk of chunks(updates, WRITE_CHUNK)) {
+    store.tx(() => {
+      for (const [sha, reachable, def] of chunk) {
         store.run(
           'UPDATE repo_seen_sha SET reachable = ?, on_default_branch = ? WHERE repository_id = ? AND sha = ?',
-          reachable ? 1 : 0,
-          def ? 1 : 0,
+          reachable,
+          def,
           repoId,
-          r.sha,
-        );
-      } else if (reachable || def) {
-        store.run(
-          `UPDATE repo_seen_sha SET reachable = CASE WHEN ? THEN 1 ELSE reachable END,
-             on_default_branch = CASE WHEN ? THEN 1 ELSE on_default_branch END WHERE repository_id = ? AND sha = ?`,
-          reachable ? 1 : 0,
-          def ? 1 : 0,
-          repoId,
-          r.sha,
+          sha,
         );
       }
-    }
-  });
+    });
+  }
 }
 
 /**

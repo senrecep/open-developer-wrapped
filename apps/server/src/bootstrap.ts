@@ -322,7 +322,8 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
         health.get('/health/live', (c) => c.json({ status: 'ok' }));
         health.get('/health/ready', (c) => (handle.sqlite.open ? c.json({ status: 'ready' }) : c.json({ status: 'closing' }, 503)));
         health.all('*', (c) => c.json({ error: 'not_found' }, 404));
-        healthServer = await listen(health.fetch, healthPort);
+        // Loopback only: the container's own healthcheck is its only client.
+        healthServer = await listen(health.fetch, healthPort, '127.0.0.1');
       }
       const workerHealth = healthServer;
       const port = workerHealth === undefined ? 0 : (workerHealth.address() as AddressInfo).port;
@@ -406,9 +407,13 @@ async function waitForSchema(handle: DatabaseHandle, logger: Logger, wiring: Ser
   }
 }
 
-function listen(fetch: (req: Request, env: unknown) => Response | Promise<Response>, port: number): Promise<ServerType> {
+function listen(
+  fetch: (req: Request, env: unknown) => Response | Promise<Response>,
+  port: number,
+  hostname?: string,
+): Promise<ServerType> {
   return new Promise((resolve, reject) => {
-    const server = serve({ fetch, port }, () => resolve(server));
+    const server = serve({ fetch, port, ...(hostname !== undefined ? { hostname } : {}) }, () => resolve(server));
     server.once('error', reject);
   });
 }

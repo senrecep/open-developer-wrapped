@@ -1,3 +1,4 @@
+import { rethrowAuthBusy } from '../db-busy.js';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { anyPasskeyEnrolled, ping, setupState, users, type DatabaseHandle } from '@odw/db';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
@@ -67,6 +68,8 @@ export interface ApiDeps {
   publicOrigin: string;
   /** Rate limits of the public surfaces, shared with the embed routes. Defaults to a fresh set on `clock`. */
   publicGuards?: PublicGuards;
+  /** Process role `web`: a Better Auth call that met SQLITE_BUSY is rethrown (the app answers 503), not left a 500. */
+  busyIs503?: boolean;
 }
 
 export interface LifecycleDeps {
@@ -210,6 +213,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   const { db } = handle;
   const api = new Hono<Env>();
   const loginThrottle = new LoginThrottle(deps.clock ?? Date.now);
+  const authHandler = deps.busyIs503 === true ? (r: Request) => rethrowAuthBusy(() => auth.handler(r)) : (r: Request) => auth.handler(r);
   const trustedProxies = deps.trustedProxies ?? [];
   const clientIp = (c: Context) => resolveClientIp(peerAddress(c), c.req.header('x-forwarded-for'), trustedProxies);
   const clientKey = (c: Context) => {
@@ -272,7 +276,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       }
       let res: Response;
       try {
-        res = await auth.handler(request);
+        res = await authHandler(request);
         const kind = path === '/sign-in/email' ? 'password' : 'passkey';
         decision.finish(classifySignInResponse(kind, res.status, await errorCode(res)));
       } catch (err) {
@@ -285,7 +289,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       const lockedFor = loginThrottle.lockedFor(client);
       if (lockedFor > 0) return tooMany(lockedFor);
     }
-    return stripSessionTokens(await auth.handler(request));
+    return stripSessionTokens(await authHandler(request));
   });
 
   // --- Setup (no session) ------------------------------------------------------------------------------------

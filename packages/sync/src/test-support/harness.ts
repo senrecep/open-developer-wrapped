@@ -486,6 +486,7 @@ export interface EngineOverrides {
   db?: OdwDatabase;
   clock?: FakeClock;
   lease?: SyncLeaseOptions;
+  logger?: RedactingLogger;
 }
 
 export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, options: EngineOptions = {}): Harness {
@@ -528,7 +529,7 @@ export function createHarness(script: Script = { repos: [repo(1), repo(2)] }, op
         registry,
         providerDeps: () => Promise.resolve({} as ProviderDeps),
         clock: overrides.clock ?? clock,
-        logger: silentLogger,
+        logger: overrides.logger ?? silentLogger,
         ...(limits ? { limits } : {}),
         ...(overrides.lease ? { lease: overrides.lease } : {}),
       });

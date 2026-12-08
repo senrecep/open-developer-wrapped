@@ -4,6 +4,7 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { adminNameSchema, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from './admin.js';
+import { noteAuthError } from './db-busy.js';
 import type { Logger } from './logger.js';
 
 /**
@@ -308,6 +309,8 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       // Without this hook Better Auth prints API errors with its own console logger, unscrubbed (messages can carry
       // request input such as a Content-Type header or an email). Route them through the ODW logger instead.
       onError(error) {
+        // Process role `web`: a SQLITE_BUSY is answered 503 by the API (rethrowAuthBusy), not Better Auth's 500.
+        noteAuthError(error);
         authLog.warn({ err: error }, 'auth api error');
       },
     },

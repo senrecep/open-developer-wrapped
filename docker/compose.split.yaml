@@ -2,7 +2,7 @@
 #   docker compose -f docker/compose.yaml -f docker/compose.split.yaml up -d --build
 # `odw` becomes the web process (ODW_PROCESS_ROLE=web): HTTP only; it migrates the database and queues sync jobs.
 # `odw-worker` (ODW_PROCESS_ROLE=worker) runs the sync jobs, the sync schedule and the daily maintenance. It publishes
-# no port; its health endpoint is reachable only inside the compose network. See docs/docker.md,
+# no port; its health endpoint listens on the container's loopback interface only. See docs/docker.md,
 # "Separate web and worker processes". Not combined with compose.backup.yaml yet (backups run in the worker).
 services:
   odw:
@@ -32,4 +32,5 @@ services:
     deploy:
       update_config:
         # Never two workers of one deployment at once during an update: the old one stops before the new one starts.
+        # Read by Docker Swarm only; plain `docker compose up` ignores it (see docs/docker.md).
         order: stop-first

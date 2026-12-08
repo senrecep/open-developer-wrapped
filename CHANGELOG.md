@@ -31,7 +31,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   app and API and queues sync jobs in the database; `ODW_PROCESS_ROLE=worker` runs the sync jobs, the sync schedule
   and the daily maintenance and serves no public HTTP. A worker holds a renewable lease on each job, so two workers
   never run the same job, and a job of a worker that was killed is resumed from its last stored page once its lease
-  expires (about a minute). New variables `ODW_DB_BUSY_TIMEOUT_MS` and `ODW_WORKER_HEALTH_PORT`; an optional
+  expires (about a minute). A worker that finds the database locked by the web process skips that poll and tries
+  again; a web request (sign-in included) that finds it locked answers `503` with `Retry-After`. New variables
+  `ODW_DB_BUSY_TIMEOUT_MS` and `ODW_WORKER_HEALTH_PORT` (the worker health endpoint listens on loopback only); an optional
   `docker/compose.split.yaml` overlay runs both. The default (`all`, one process) is unchanged. See
   [docs/docker.md](docs/docker.md), "Separate web and worker processes".
 - `odw backup now` refuses with `the database is busy (... in progress); try again in a few minutes` (exit 1) while

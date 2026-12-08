@@ -107,6 +107,24 @@ describe('process roles', () => {
     expect((await send(server.port, 'POST', '/api/setup/admin', body)).status).toBe(201);
   });
 
+  it('web: a Better Auth write that finds the database busy answers 503 too', async () => {
+    const s = setup({ ODW_PROCESS_ROLE: 'web' });
+    const server = await startServer(s.config, s.secrets, s.logger, createTestWiring());
+    servers.push(server);
+    const token = readFileSync(s.config.setupTokenPath, 'utf8').trim();
+    const password = 'correct horse battery staple';
+    const admin = JSON.stringify({ setupToken: token, name: 'Octo Cat', email: 'octocat@example.com', password });
+    expect((await send(server.port, 'POST', '/api/setup/admin', admin)).status).toBe(201);
+    const other = openDatabase(s.config.databasePath);
+    other.sqlite.exec('BEGIN IMMEDIATE');
+    const signIn = JSON.stringify({ email: 'octocat@example.com', password });
+    const busy = await send(server.port, 'POST', '/api/auth/sign-in/email', signIn);
+    other.sqlite.exec('ROLLBACK');
+    other.close();
+    expect(busy).toEqual({ status: 503, body: '{"error":"busy"}', retryAfter: '2' });
+    expect((await send(server.port, 'POST', '/api/auth/sign-in/email', signIn)).status).toBe(200);
+  });
+
   it('worker: waits for the schema without migrating, then gives up with a clear error', async () => {
     const s = setup({ ODW_PROCESS_ROLE: 'worker' });
     const wiring = { ...createTestWiring(), schemaWait: { timeoutMs: 150, pollMs: 20 } };

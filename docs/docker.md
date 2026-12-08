@@ -130,11 +130,13 @@ docker compose -f docker/compose.yaml -f docker/compose.split.yaml up -d --build
 - `odw-worker` runs with `ODW_PROCESS_ROLE=worker`. It runs the sync jobs, the sync schedule and the daily maintenance.
   It never migrates: at startup it waits up to 5 minutes for the web process to bring the schema up to date and stops
   with an error if that does not happen. Its `/health/live` and `/health/ready` endpoints
-  (`ODW_WORKER_HEALTH_PORT=3001`) are reachable only inside the compose network.
+  (`ODW_WORKER_HEALTH_PORT=3001`) listen on the container's loopback interface only, for its own healthcheck.
 - A job is leased to one worker at a time. When the worker is stopped it finishes the provider page in flight, saves
   the job's position and hands the job back, so the overlay gives it `stop_grace_period: 90s` and
-  `update_config.order: stop-first`. If a worker is killed, the job is resumed from its saved position about a minute
-  later, when the lease runs out.
+  `update_config.order: stop-first`. Plain Docker Compose ignores `update_config` (only Docker Swarm reads it);
+  `docker compose up -d` stops the old worker container before it starts the new one, so do not rely on the setting
+  outside Swarm and run one worker replica. If a worker is killed, the job is resumed from its saved position about a
+  minute later, when the lease runs out.
 - Maintenance, wipe and `odw backup now` take a lock in the database, so they never run at the same time in either
   process.
 
