@@ -304,6 +304,7 @@ describe('loadConfig', () => {
         auditRawIp: false,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
+        renderWorkers: 0,
       });
     });
 
@@ -320,6 +321,7 @@ describe('loadConfig', () => {
         auditRawIp: false,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
+        renderWorkers: 0,
       });
     });
 
@@ -345,6 +347,7 @@ describe('loadConfig', () => {
         auditRawIp: true,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
+        renderWorkers: 0,
       });
       expect(loadConfig({ ODW_PROCESS_ROLE: 'web', ODW_PUBLIC_LOOKUP: 'off' }, '/').config.capabilities).toMatchObject({ processRole: 'web', publicLookup: false });
       expect(loadConfig({ ODW_OWNER_PROFILE_SLUG: 'example-org-2' }, '/').config.capabilities.ownerProfileSlug).toBe('example-org-2');
@@ -405,6 +408,9 @@ describe('loadConfig', () => {
       const caps = (env: Record<string, string>) => loadConfig(env, '/').config.capabilities;
       expect(caps({ ODW_PROCESS_ROLE: 'worker' }).workerHealthPort).toBeNull();
       expect(caps({ ODW_PROCESS_ROLE: 'worker', ODW_WORKER_HEALTH_PORT: '3001' }).workerHealthPort).toBe(3001);
+      expect(caps({}).renderWorkers).toBe(0);
+      expect(caps({ ODW_RENDER_WORKERS: '2' }).renderWorkers).toBe(2);
+      expect(() => caps({ ODW_RENDER_WORKERS: '9' })).toThrow(/ODW_RENDER_WORKERS/);
       expect(() => caps({ ODW_WORKER_HEALTH_PORT: '3001' })).toThrow('only valid with ODW_PROCESS_ROLE=worker');
       expect(() => caps({ ODW_PROCESS_ROLE: 'web', ODW_WORKER_HEALTH_PORT: '3001' })).toThrow(ConfigError);
       expect(() => caps({ ODW_PROCESS_ROLE: 'worker', ODW_WORKER_HEALTH_PORT: '0' })).toThrow('between 1 and 65535');

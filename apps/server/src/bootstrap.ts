@@ -26,6 +26,7 @@ import type { SecretEnv, ServerConfig } from './config.js';
 import { systemClock } from './connections/clock.js';
 import { createCredentialSource } from './connections/credential-source.js';
 import { createOAuthTokenUpkeep } from './connections/login-tokens.js';
+import { createRenderPool } from './render/render-pool.js';
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from './connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from './connections/deps-factory.js';
 import type { SyncEnginePort } from './connections/ports.js';
@@ -397,7 +398,14 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       );
     }
 
+    // ODW_RENDER_WORKERS > 0: card PNGs render in a bounded worker pool; default 0 renders inline (v1.2.5).
+    const renderWorkers = config.capabilities.renderWorkers;
+    const renderPool =
+      renderWorkers > 0
+        ? createRenderPool({ workerUrl: new URL('./render/render-worker.js', import.meta.url), size: renderWorkers, maxQueue: renderWorkers * 4, timeoutMs: 10_000 })
+        : undefined;
     const app = createApp({
+      ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),
       config,
       handle,
       auth,
@@ -426,6 +434,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
           await stopJobs();
           service.clearFlows();
           await analytics?.close();
+          await renderPool?.close();
           await new Promise<void>((resolve) => {
             server.close(() => resolve());
             // Keep-alive sockets would hold close() open; idle ones are closed now, busy ones after their response.

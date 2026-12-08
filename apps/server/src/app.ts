@@ -21,6 +21,8 @@ import type { SetupToken } from './setup-token.js';
 export type { KeyInfo, P2Deps } from './http/api.js';
 
 export interface AppDeps {
+  /** Card PNG renderer for the share download and the embeds (ODW_RENDER_WORKERS > 0: the worker pool). Default inline. */
+  renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer | Promise<Buffer>;
   config: Pick<ServerConfig, 'publicOrigin' | 'secure' | 'allowedHosts' | 'webDist'> & Partial<Pick<ServerConfig, 'trustedProxies' | 'capabilities'>>;
   handle: DatabaseHandle;
   auth: OdwAuth;
@@ -72,6 +74,7 @@ export function createApp(deps: AppDeps): Hono {
   const read = deps.p2.read ?? {};
   const now = read.now ?? (() => new Date());
   const shareDeps = {
+    ...(deps.renderPng !== undefined ? { renderPng: deps.renderPng } : {}),
     ...(read.buildWrapped !== undefined ? { build: read.buildWrapped } : {}),
     ...(read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {}),
   };

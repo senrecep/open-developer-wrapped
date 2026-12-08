@@ -132,6 +132,11 @@ export interface Capabilities {
   dbBusyTimeoutMs: number;
   /** ODW_WORKER_HEALTH_PORT: role `worker` only, an internal /health/live and /health/ready port; null (off) when unset. */
   workerHealthPort: number | null;
+  /**
+   * ODW_RENDER_WORKERS: card PNG renders run in this many worker threads (bounded queue, 10 s deadline, a crash fails
+   * only its own render), 0-8. Default 0: rendered inline in the server process, as in v1.2.5.
+   */
+  renderWorkers: number;
 }
 
 /** SQLite busy_timeout of roles `all` and `worker` (the v1.2.5 value) and of role `web`. */
@@ -188,6 +193,7 @@ const envSchema = z.object({
   ODW_AUDIT_RAW_IP: optionalString,
   ODW_DB_BUSY_TIMEOUT_MS: optionalString,
   ODW_WORKER_HEALTH_PORT: optionalString,
+  ODW_RENDER_WORKERS: optionalString,
 });
 
 export class ConfigError extends Error {
@@ -309,6 +315,7 @@ function parseCapabilities(e: z.infer<typeof envSchema>): Capabilities {
       60_000,
     ),
     workerHealthPort,
+    renderWorkers: e.ODW_RENDER_WORKERS === undefined ? 0 : parseIntegerVar('ODW_RENDER_WORKERS', e.ODW_RENDER_WORKERS, 0, 0, 8),
   };
 }
 

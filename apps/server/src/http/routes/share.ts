@@ -10,7 +10,7 @@ export interface ShareRouteDeps extends ShareReadDeps {
   db: OdwDatabase;
   now: () => Date;
   /** PNG raster of the card SVG; the default is the resvg raster with provenance chunks. A test seam. */
-  renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer;
+  renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer | Promise<Buffer>;
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -83,7 +83,7 @@ export function shareRoutes(deps: ShareRouteDeps): Hono<ApiEnv> {
     }
   });
 
-  r.get('/:reportId/card.png', (c) => {
+  r.get('/:reportId/card.png', async (c) => {
     const all = c.req.queries();
     if (Object.values(all).some((values) => values.length !== 1)) return c.json({ error: 'invalid_options' }, 400);
     // size and theme are card presentation, not share options: take them out before the strict option parser.
@@ -114,7 +114,7 @@ export function shareRoutes(deps: ShareRouteDeps): Hono<ApiEnv> {
       providerLabel: (k: ShareProviderKey) => providerDisplayLabel(k),
       generatedAt,
     });
-    const png = renderPng(svg, { width: SHARE_SIZES[cardSize].width, provenance: { generatedAt, period: latin1Period(vm) } });
+    const png = await renderPng(svg, { width: SHARE_SIZES[cardSize].width, provenance: { generatedAt, period: latin1Period(vm) } });
     return c.body(new Uint8Array(png), 200, {
       'Content-Type': 'image/png',
       'Content-Disposition': `attachment; filename="${cardPngFilename(vm, cardSize)}"`,

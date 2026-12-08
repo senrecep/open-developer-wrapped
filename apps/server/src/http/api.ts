@@ -88,6 +88,8 @@ export interface ApiDeps {
   auditEnabled?: boolean;
   /** ODW_AUDIT_RAW_IP for the default audit log. */
   auditRawIp?: boolean;
+  /** Card PNG renderer for the share download (the worker pool with ODW_RENDER_WORKERS > 0). Default inline. */
+  renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer | Promise<Buffer>;
   /** An analytics sink is configured (reported by GET /api/owner/health only). */
   analyticsEnabled?: boolean;
 }
@@ -544,7 +546,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   // The share view of a stored Wrapped (P6, §11.5): allow-list fields only, but it also returns the composer's
   // private details, so it is owner-only like the other report routes.
   const reportDigest = read.wrappedDigest !== undefined ? { digest: read.wrappedDigest } : {};
-  owner.route('/share', shareRoutes({ db, now, ...reportBuild, ...reportDigest }));
+  owner.route('/share', shareRoutes({ db, now, ...reportBuild, ...reportDigest, ...(deps.renderPng !== undefined ? { renderPng: deps.renderPng } : {}) }));
   // Public pages (§11.5): publishing is owner-only; the published share itself is served without a session, rate
   // limited per client address, with the same 404 for every slug that is not live.
   owner.route('/publications', publicationRoutes({ db, now, publicOrigin: deps.publicOrigin, ...reportBuild, ...reportDigest }));
