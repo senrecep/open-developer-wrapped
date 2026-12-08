@@ -35,9 +35,9 @@ export interface ConnectionStore {
   setLabel(id: ConnectionId, label: string | null): boolean;
   /**
    * Deletes the credentials and cancels jobs; keep_data disables the connection, delete_data removes its rows. Then
-   * checkpoints the WAL: `pending` when another reader kept the deleted pages from leaving the -wal file.
+   * checkpoints the WAL without blocking the event loop (retries wait on a timer): `pending` when another reader kept the deleted pages from leaving the -wal file.
    */
-  disconnect(id: ConnectionId, mode: DisconnectMode): { deletedRows: number; walCheckpoint: WalCheckpointStatus; checkpoint?: WalCheckpointResult };
+  disconnect(id: ConnectionId, mode: DisconnectMode): Promise<{ deletedRows: number; walCheckpoint: WalCheckpointStatus; checkpoint?: WalCheckpointResult }>;
   /** The capabilities sync resolved and stored for the connection on discover; null when none (or unreadable). */
   capabilities(id: ConnectionId): ResolvedCapabilities | null;
 }

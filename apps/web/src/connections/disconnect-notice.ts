@@ -30,7 +30,10 @@ function notRevokedText(revoke: DisconnectResponse["revoke"], providerName: stri
  * sent to the hosted service).
  */
 export function disconnectNotice(result: DisconnectResponse, providerId: string, providerName: string, login: string): DisconnectNotice {
-  const data = result.dataDeleted ? "Its synced data was deleted." : "Its synced data was kept.";
+  const pending = result.walCheckpoint === "pending";
+  const data = result.dataDeleted
+    ? `Its synced data was deleted.${pending ? " Erasing it fully from disk finishes shortly." : ""}`
+    : `Its synced data was kept.${pending ? " The deleted credential is erased fully from disk shortly." : ""}`;
   if (result.revoke === "revoked") return { tone: "ok", text: `Disconnected ${login}. The credential was revoked at ${providerName}. ${data}` };
   const help = manualRevokeHelp(providerId, result.instanceBaseUrl);
   const notice: DisconnectNotice = { tone: "info", text: `Disconnected ${login}. ${data} ${notRevokedText(result.revoke, providerName)} ${help.text}` };

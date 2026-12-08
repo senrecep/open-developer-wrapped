@@ -7,7 +7,7 @@ import { toInstantUtc } from '@odw/domain';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { DbExecutor, OdwDatabase } from './database.js';
 import { reportSnapshot } from './schema.js';
-import { checkpointTruncate, walCheckpointStatus, type WalCheckpointResult, type WalCheckpointStatus } from './wal-checkpoint.js';
+import { checkpointTruncate, checkpointTruncateAsync, walCheckpointStatus, type WalCheckpointResult, type WalCheckpointStatus } from './wal-checkpoint.js';
 
 /**
  * Report kinds a snapshot may hold. Validated here rather than by a SQLite CHECK: adding a CHECK to an existing table
@@ -143,16 +143,30 @@ export interface ReportSnapshotDeleted {
 /**
  * Deletes one of the developer's snapshots; false when there is none with this id (unknown or another developer's
  * id). Takes the database itself, not a transaction: after a delete the WAL is checkpointed with TRUNCATE (retried
- * briefly while busy), so the zeroed pages (secure_delete is set by openDatabase) reach the database file and the -wal
+ * briefly while busy; the backoff blocks the thread, so request paths use `deleteReportSnapshotAsync`), so the zeroed pages (secure_delete is set by openDatabase) reach the database file and the -wal
  * file no longer holds the deleted report JSON or digest. When a reader keeps blocking it, `walCheckpoint` is
  * `pending` and the old pages stay until a later checkpoint (next delete, daily maintenance or a restart).
  */
 export function deleteReportSnapshot(db: OdwDatabase, developerId: string, id: string): ReportSnapshotDeleted | false {
+  if (!deleteSnapshotRow(db, developerId, id)) return false;
+  const checkpoint = checkpointTruncate(db.$client);
+  return { walCheckpoint: walCheckpointStatus(checkpoint), checkpoint };
+}
+
+/**
+ * `deleteReportSnapshot` for request paths: the checkpoint retries wait on a timer (`checkpointTruncateAsync`), so the
+ * event loop keeps running and an in-process reader (e.g. a streaming export) can finish in between.
+ */
+export async function deleteReportSnapshotAsync(db: OdwDatabase, developerId: string, id: string): Promise<ReportSnapshotDeleted | false> {
+  if (!deleteSnapshotRow(db, developerId, id)) return false;
+  const checkpoint = await checkpointTruncateAsync(db.$client);
+  return { walCheckpoint: walCheckpointStatus(checkpoint), checkpoint };
+}
+
+function deleteSnapshotRow(db: OdwDatabase, developerId: string, id: string): boolean {
   const res = db
     .delete(reportSnapshot)
     .where(and(eq(reportSnapshot.id, id), eq(reportSnapshot.developerId, developerId)))
     .run();
-  if (res.changes === 0) return false;
-  const checkpoint = checkpointTruncate(db.$client);
-  return { walCheckpoint: walCheckpointStatus(checkpoint), checkpoint };
+  return res.changes > 0;
 }

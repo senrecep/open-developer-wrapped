@@ -292,6 +292,9 @@ export type RevokeResult = DisconnectRevoke;
 /** `walCheckpoint: "pending"`: the rows are deleted, but another reader kept their old pages on disk for now. */
 export interface DisconnectResponse { revoke: DisconnectRevoke; dataDeleted: boolean; instanceBaseUrl: string; walCheckpoint?: "pending" }
 
+/** `{}` for the plain 204; `walCheckpoint: "pending"` when the snapshot is deleted but its old pages are still on disk. */
+export interface DeleteWrappedResponse { walCheckpoint?: "pending" }
+
 export interface SyncRequestResponse { runId: string; deduped: boolean }
 export interface CancelRunResponse { cancelled: boolean }
 
@@ -444,7 +447,7 @@ export const api = {
   createWrapped: (b: CreateWrappedRequest) => request<{ id: string }>("POST", "/api/wrapped", b),
   listWrapped: () => request<WrappedListResponse>("GET", "/api/wrapped"),
   getWrapped: (id: string) => request<WrappedReportResponse>("GET", `/api/wrapped/${enc(id)}`),
-  deleteWrapped: (id: string) => request<unknown>("DELETE", `/api/wrapped/${enc(id)}`),
+  deleteWrapped: (id: string) => request<DeleteWrappedResponse>("DELETE", `/api/wrapped/${enc(id)}`),
   /** Live (not stored) monthly report; `yyyyMm` is "YYYY-MM". */
   getMonthly: (yyyyMm: string) => request<MonthlyReportResponse>("GET", `/api/reports/monthly/${enc(yyyyMm)}`),
   /** Share view model of a stored Wrapped; only options that differ from the §11.5 defaults are sent. */

@@ -1,6 +1,6 @@
 import { statSync, writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { EXPORT_EXCLUDED_TABLES, EXPORT_TABLES, bundledMigrationCount, enqueueJob, openDatabase, type OdwExport } from '@odw/db';
+import { EXPORT_EXCLUDED_TABLES, EXPORT_TABLES, bundledMigrationCount, enqueueJob, insertReportSnapshot, openDatabase, type OdwExport } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { authCookieNames } from '../../auth.js';
 import { ADMIN, createLifecycleHarness, type LifecycleHarness } from '../../test-support/lifecycle.js';
@@ -183,6 +183,39 @@ describe('POST /api/account/delete-everything', () => {
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ status: 'deleted', backupsRemain: false });
     for (const f of readdirSync(h.dataDir)) expect(readFileSync(join(h.dataDir, f)).includes(Buffer.from(MARKER, 'utf8')), f).toBe(false);
+  });
+
+  it('checkpoints the WAL when the export closes, finishing a delete the export snapshot blocked', async () => {
+    const h = setup();
+    const cookie = await h.signIn();
+    const insert = h.handle.sqlite.prepare('INSERT INTO developer (id, display_name, created_at) VALUES (?, ?, ?)');
+    insert.run('dev-0000', 'Primary', '2000-01-01T00:00:00.000Z');
+    for (let i = 1; i < 500; i++) insert.run(`dev-${String(i).padStart(4, '0')}`, `Developer ${i} with a display name long enough to span chunks`, '2026-01-01T00:00:00.000Z');
+    const { id } = insertReportSnapshot(h.handle.db, {
+      developerId: 'dev-0000',
+      kind: 'wrapped',
+      periodStart: '2025-01-01',
+      periodEnd: '2025-12-31',
+      reportJson: JSON.stringify({ note: `${MARKER}-report` }),
+    });
+    h.handle.sqlite.pragma('wal_checkpoint(TRUNCATE)');
+    const walBytes = () => (existsSync(`${h.handle.sqlite.name}-wal`) ? statSync(`${h.handle.sqlite.name}-wal`).size : 0);
+
+    const exp = await h.post('/api/account/export', { password: ADMIN.password }, cookie);
+    const reader = (exp.body as ReadableStream<Uint8Array>).getReader();
+    expect((await reader.read()).done).toBe(false);
+    // The export's read snapshot keeps the delete's checkpoint from finishing.
+    const res = await h.request(`/api/wrapped/${id}`, { method: 'DELETE', headers: { cookie, origin: h.origin } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ walCheckpoint: 'pending' });
+    expect(walBytes()).toBeGreaterThan(0);
+
+    for (;;) if ((await reader.read()).done) break;
+    expect(h.lock.openExports()).toBe(0);
+    // Closing the export ran the checkpoint the delete could not.
+    expect(walBytes()).toBe(0);
+    expect(h.logs.some((l) => l.includes('"reason":"export_closed"'))).toBe(false);
+    expect(h.logs.some((l) => l.includes(id))).toBe(false);
   });
 
   it('releases the export slot when the export is read to the end', async () => {

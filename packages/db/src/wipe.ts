@@ -1,7 +1,7 @@
 // "Delete everything" (report §11.6): empties every table except migration bookkeeping, then rewrites the file so the
 // deleted rows leave no recoverable bytes in the database, WAL or free pages (secure_delete is also on).
 import type { DatabaseHandle } from './database.js';
-import { checkpointTruncateOnce } from './wal-checkpoint.js';
+import { checkpointTruncateNoWait, checkpointTruncateOnce } from './wal-checkpoint.js';
 
 export interface DeleteEverythingResult {
   /** Tables that were emptied (excluding sqlite_sequence). */
@@ -65,13 +65,7 @@ export function deleteEverything(handle: Pick<DatabaseHandle, 'sqlite'>): Delete
     if (sqlite.inTransaction) sqlite.exec('ROLLBACK');
     throw err;
   }
-  const busyTimeout = sqlite.pragma('busy_timeout', { simple: true }) as number;
-  sqlite.pragma('busy_timeout = 0');
-  try {
-    checkpointTruncate(sqlite);
-  } finally {
-    sqlite.pragma(`busy_timeout = ${Math.trunc(busyTimeout)}`);
-  }
+  checkpointTruncateNoWait(sqlite);
   sqlite.exec('VACUUM');
   if (!checkpointTruncate(sqlite)) throw new WipeIncompleteError(tables.length);
   return { tablesCleared: tables.length };

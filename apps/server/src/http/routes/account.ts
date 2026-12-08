@@ -1,5 +1,5 @@
 // `/api/account` (report §11.6): "Export my data" and "Delete everything". Both require the admin's password again.
-import { deleteEverything, domainExportChunks, listBackups, openDatabase, WipeIncompleteError, type DatabaseHandle } from '@odw/db';
+import { checkpointTruncateNoWait, deleteEverything, domainExportChunks, listBackups, openDatabase, WipeIncompleteError, type DatabaseHandle } from '@odw/db';
 import { Hono, type Context } from 'hono';
 import type { MaintenanceLock } from '../../jobs/maintenance-lock.js';
 import type { Logger } from '../../logger.js';
@@ -33,10 +33,14 @@ export interface AccountRouteDeps {
  * The connection the export reads from: a read-only snapshot connection for file databases, else the live one. The
  * export is registered with the maintenance lock for as long as it is open (its read snapshot would keep a wipe's
  * checkpoint from overwriting the deleted pages); `close` releases it. The caller has already checked `beginExport`.
+ * Closing a dedicated snapshot also runs one non-blocking WAL checkpoint on the main connection: a delete made while
+ * the export was open (disconnect, Wrapped delete) could not finish its checkpoint, and this one erases its pages now
+ * instead of at the next maintenance run.
  */
 function exportSource(
   handle: DatabaseHandle,
   release: () => void,
+  logger: Logger,
 ): { source: Pick<DatabaseHandle, 'sqlite'>; close(): void; dedicated: boolean } {
   if (handle.sqlite.memory) return { source: handle, close: release, dedicated: false };
   let ro: DatabaseHandle;
@@ -55,6 +59,7 @@ function exportSource(
       try {
         if (ro.sqlite.open && ro.sqlite.inTransaction) ro.sqlite.exec('COMMIT');
         ro.close();
+        checkpointAfterExport(handle, logger);
       } finally {
         release();
       }
@@ -62,8 +67,23 @@ function exportSource(
   };
 }
 
-function exportResponse(handle: DatabaseHandle, now: Date, release: () => void): Response {
-  const { source, close, dedicated } = exportSource(handle, release);
+/** One `wal_checkpoint(TRUNCATE)` that never waits; a failure or a busy result is logged, never thrown. */
+function checkpointAfterExport(handle: DatabaseHandle, logger: Logger): void {
+  try {
+    const r = checkpointTruncateNoWait(handle.sqlite);
+    if (!r.ok) {
+      logger.warn(
+        { event: 'db.wal_checkpoint_pending', reason: 'export_closed', busy: r.busy, log: r.log, checkpointed: r.checkpointed, attempts: 1 },
+        'another database reader blocked the WAL checkpoint after the export; it is retried by the daily maintenance run or a restart',
+      );
+    }
+  } catch (err) {
+    logger.error({ event: 'db.wal_checkpoint_failed', reason: 'export_closed', err }, 'WAL checkpoint after the export failed');
+  }
+}
+
+function exportResponse(handle: DatabaseHandle, now: Date, release: () => void, logger: Logger): Response {
+  const { source, close, dedicated } = exportSource(handle, release, logger);
   const encoder = new TextEncoder();
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -124,7 +144,7 @@ export function accountRoutes(deps: AccountRouteDeps): Hono<ApiEnv> {
     const release = deps.lock.beginExport();
     if (release === null) return c.json({ error: 'maintenance_running' }, 409);
     logger.info({ event: 'data.exported' }, 'data export started');
-    return exportResponse(handle, deps.now(), release);
+    return exportResponse(handle, deps.now(), release, logger);
   });
 
   r.post('/delete-everything', async (c) => {

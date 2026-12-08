@@ -86,4 +86,14 @@ describe("disconnectNotice", () => {
     expect(n.text).toContain("Revoke the credential in your Prov alpha account settings.");
     expect(n.link).toBeUndefined();
   });
+
+  it("walCheckpoint pending: says the deleted data (or, keeping data, the credential) leaves the disk shortly", () => {
+    const pending = notice(result("revoked", { dataDeleted: true, walCheckpoint: "pending" }));
+    expect(pending.text).toBe(`Disconnected octocat. The credential was revoked at ${P.name}. Its synced data was deleted. Erasing it fully from disk finishes shortly.`);
+    expect(notice(result("revoked", { dataDeleted: true })).text).not.toContain("from disk");
+    expect(notice(result("revoked", { walCheckpoint: "pending" })).text).toBe(
+      `Disconnected octocat. The credential was revoked at ${P.name}. Its synced data was kept. The deleted credential is erased fully from disk shortly.`,
+    );
+    expect(notice(result("revoked")).text).not.toContain("from disk");
+  });
 });

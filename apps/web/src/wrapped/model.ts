@@ -414,3 +414,11 @@ export function createWrappedRequest(year: number, scope: string): { year: numbe
 export function yearMonthLabel(ym: YearMonth): string {
   return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(Date.UTC(ym.year, ym.month - 1, 1));
 }
+
+/**
+ * The notice after deleting a Wrapped: null for a finished delete, a short note when the server answered
+ * `walCheckpoint: "pending"` (the snapshot is gone, but its old pages stay on disk until a later checkpoint).
+ */
+export function deleteWrappedNotice(res: { walCheckpoint?: string } | null | undefined): string | null {
+  return res?.walCheckpoint === "pending" ? "Deleted; erasing it fully from disk finishes shortly." : null;
+}

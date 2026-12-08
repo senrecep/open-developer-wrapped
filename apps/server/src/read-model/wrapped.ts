@@ -9,7 +9,7 @@ import type { AnalyticsInput, AnalyticsParams } from '@odw/analytics';
 import { buildWrapped, wrappedDigest, type WrappedViewModel } from '@odw/reports';
 import {
   analyticsSettings,
-  deleteReportSnapshot,
+  deleteReportSnapshotAsync,
   developersRepo,
   getReportSnapshot,
   insertReportSnapshot,
@@ -257,9 +257,9 @@ export function loadSnapshotInputs(db: DbExecutor, developerId: string, id: stri
 
 /**
  * Deletes one of the developer's stored reports; false when there is none with this id. Needs the database, not a
- * transaction: the delete is followed by a WAL checkpoint so the deleted JSON leaves odw.db-wal (deleteReportSnapshot);
+ * transaction: the delete is followed by a WAL checkpoint so the deleted JSON leaves odw.db-wal (deleteReportSnapshotAsync, retried on a timer so the event loop keeps running);
  * `walCheckpoint: 'pending'` when another reader kept that checkpoint from finishing.
  */
-export function deleteWrapped(db: OdwDatabase, developerId: string, id: string): ReportSnapshotDeleted | false {
-  return deleteReportSnapshot(db, developerId, id);
+export function deleteWrapped(db: OdwDatabase, developerId: string, id: string): Promise<ReportSnapshotDeleted | false> {
+  return deleteReportSnapshotAsync(db, developerId, id);
 }

@@ -11,7 +11,7 @@ import { and, asc, eq, inArray, isNull, notExists, notInArray, sql } from 'drizz
 import { analyticsSettings } from './analytics-settings.js';
 import type { DbExecutor, OdwDatabase } from './database.js';
 import { newId } from './ids.js';
-import { checkpointTruncate, walCheckpointStatus, type WalCheckpointResult, type WalCheckpointStatus } from './wal-checkpoint.js';
+import { checkpointTruncate, checkpointTruncateAsync, walCheckpointStatus, type WalCheckpointResult, type WalCheckpointStatus } from './wal-checkpoint.js';
 import { SETTING_KEYS, settings } from './repositories.js';
 import {
   CONNECTION_STATUSES,
@@ -698,13 +698,30 @@ export interface DisconnectResult {
  * - keep_data: marks the connection 'disabled' and keeps every synced row;
  * - delete_data: deletes every row the connection owns, then garbage-collects canonical rows (commits, pull requests,
  *   repositories) and provider accounts that nothing references any more.
- * After the commit the WAL is checkpointed with TRUNCATE (retried briefly while busy) so deleted pages leave the -wal
+ * After the commit the WAL is checkpointed with TRUNCATE (retried briefly while busy; the backoff blocks the thread, so
+ * request paths use `disconnectConnectionAsync`) so deleted pages leave the -wal
  * file (secure_delete is set by openDatabase). Returns the number of rows deleted (updates are not counted) and the
  * checkpoint outcome: `pending` when another connection's read snapshot kept it from finishing, in which case the
  * deleted pages stay until a later checkpoint (next delete, daily maintenance or a restart).
  */
 export function disconnectConnection(db: OdwDatabase, id: ConnectionId, mode: DisconnectMode): DisconnectResult {
-  const deletedRows = db.transaction((tx) => {
+  const deletedRows = disconnectRows(db, id, mode);
+  const checkpoint = checkpointTruncate(db.$client);
+  return { deletedRows, walCheckpoint: walCheckpointStatus(checkpoint), checkpoint };
+}
+
+/**
+ * `disconnectConnection` for request paths: the checkpoint retries wait on a timer (`checkpointTruncateAsync`), so the
+ * event loop keeps running and an in-process reader (e.g. a streaming export) can finish in between.
+ */
+export async function disconnectConnectionAsync(db: OdwDatabase, id: ConnectionId, mode: DisconnectMode): Promise<DisconnectResult> {
+  const deletedRows = disconnectRows(db, id, mode);
+  const checkpoint = await checkpointTruncateAsync(db.$client);
+  return { deletedRows, walCheckpoint: walCheckpointStatus(checkpoint), checkpoint };
+}
+
+function disconnectRows(db: OdwDatabase, id: ConnectionId, mode: DisconnectMode): number {
+  return db.transaction((tx) => {
     const now = new Date().toISOString();
     let deleted = tx.delete(providerCredential).where(eq(providerCredential.connectionId, id)).run().changes;
     tx.update(syncJob)
@@ -724,8 +741,6 @@ export function disconnectConnection(db: OdwDatabase, id: ConnectionId, mode: Di
     deleted += deleteConnectionData(tx, conn, now);
     return deleted;
   });
-  const checkpoint = checkpointTruncate(db.$client);
-  return { deletedRows, walCheckpoint: walCheckpointStatus(checkpoint), checkpoint };
 }
 
 /**

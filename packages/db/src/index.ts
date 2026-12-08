@@ -54,6 +54,7 @@ export {
   createGovernorStore,
   developersRepo,
   disconnectConnection,
+  disconnectConnectionAsync,
   getConnectionOptIns,
   setConnectionOptIn,
   type AliasRow,
@@ -115,6 +116,7 @@ export {
 export {
   REPORT_KINDS,
   deleteReportSnapshot,
+  deleteReportSnapshotAsync,
   type ReportSnapshotDeleted,
   getReportSnapshot,
   insertReportSnapshot,
@@ -148,6 +150,8 @@ export {
 export { deleteEverything, wipeableTables, WipeIncompleteError, type DeleteEverythingResult } from './wipe.js';
 export {
   checkpointTruncate,
+  checkpointTruncateAsync,
+  checkpointTruncateNoWait,
   checkpointTruncateOnce,
   walCheckpointStatus,
   type CheckpointTruncateOptions,

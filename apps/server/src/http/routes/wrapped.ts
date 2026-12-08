@@ -59,7 +59,7 @@ export function wrappedRoutes(deps: WrappedRouteDeps): Hono<ApiEnv> {
     handle(c, async () => {
       await readJson(c);
       const developerId = primaryDeveloperId(deps.db);
-      const deleted = developerId === undefined ? false : deleteWrapped(deps.db, developerId, c.req.param('id'));
+      const deleted = developerId === undefined ? false : await deleteWrapped(deps.db, developerId, c.req.param('id'));
       if (deleted === false) return c.json(notFound, 404);
       if (deleted.walCheckpoint === 'pending') {
         const { busy, log, checkpointed, attempts } = deleted.checkpoint;

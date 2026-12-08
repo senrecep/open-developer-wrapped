@@ -4,7 +4,7 @@ import {
   aliasesRepo,
   connectionsRepo,
   credentials,
-  disconnectConnection,
+  disconnectConnectionAsync,
   DuplicateAliasError,
   DuplicateConnectionError,
   getConnectionOptIns,
@@ -46,7 +46,7 @@ export function dbConnectionStore(db: OdwDatabase): ConnectionStore {
     setStatus: (id, s) => connectionsRepo.setStatus(db, id, s),
     updateValidation: (id, v) => connectionsRepo.updateValidation(db, id, v),
     setLabel: (id, label) => connectionsRepo.setLabel(db, id, label),
-    disconnect: (id, mode) => disconnectConnection(db, id, mode),
+    disconnect: (id, mode) => disconnectConnectionAsync(db, id, mode),
     capabilities(id) {
       // A handful of connections per instance: scanning the read-model rows avoids a second query shape.
       const r = readModel.connections(db).find((c) => c.id === id);

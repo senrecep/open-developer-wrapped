@@ -85,7 +85,7 @@ function setup(s: Setup = {}) {
     setStatus: notInThisTest('setStatus'),
     updateValidation: notInThisTest('updateValidation'),
     setLabel: notInThisTest('setLabel'),
-    disconnect: (id, mode) => {
+    disconnect: async (id, mode) => {
       calls.disconnect.push({ id, mode });
       return { deletedRows: 0, walCheckpoint: 'done' };
     },

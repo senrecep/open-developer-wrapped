@@ -7,7 +7,7 @@ import { useAsync } from "../components/useAsync";
 import { ErrorText } from "../ui";
 import { PlayIcon, PlusIcon, ShareIcon } from "../ui/icons";
 import { Banner, Button, EmptyState, ErrorState, LoadingState, RuledTable, Select, type RuledColumn } from "../ui/primitives";
-import { compareYearMonth, createWrappedRequest, currentYearMonth, formatYearMonth, parseYearMonth, shiftMonth, yearMonthLabel } from "./model";
+import { compareYearMonth, createWrappedRequest, deleteWrappedNotice, currentYearMonth, formatYearMonth, parseYearMonth, shiftMonth, yearMonthLabel } from "./model";
 import { Player } from "./Player";
 import "./wrapped.css";
 
@@ -42,6 +42,7 @@ export function WrappedListScreen() {
   const [scope, setScope] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
 
   const list: WrappedListResponse | null = state.status === "ok" ? state.value : null;
@@ -68,8 +69,10 @@ export function WrappedListScreen() {
 
   async function remove(id: string) {
     setError(null);
+    setNotice(null);
     try {
-      await api.deleteWrapped(id);
+      const res = await api.deleteWrapped(id);
+      setNotice(deleteWrappedNotice(res));
       setReload((n) => n + 1);
     } catch (e) {
       if (isUnauthorized(e)) setUnauthorized(true);
@@ -143,6 +146,7 @@ export function WrappedListScreen() {
           </section>
           <section className="wr-saved" aria-labelledby="wr-saved-title">
             <h2 id="wr-saved-title" className="wr-section-title">Saved</h2>
+            {notice !== null && <Banner role="status">{notice}</Banner>}
             {rows.length === 0 ? (
               <p className="wr-fig-detail">No Wrapped saved yet.</p>
             ) : (

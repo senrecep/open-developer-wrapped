@@ -16,7 +16,12 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   blocks it; if it stays blocked, the disconnect response carries `"walCheckpoint": "pending"`, deleting a Wrapped
   answers `200 {"walCheckpoint": "pending"}` instead of `204`, the CLI prints a warning and the server logs
   `db.wal_checkpoint_pending`. The daily maintenance run and server startup now checkpoint the WAL too, so a blocked
-  erase finishes later.
+  erase finishes later. On request paths the retries wait on a timer instead of blocking the server, closing a data
+  export checkpoints the WAL once more (finishing a delete the export's snapshot blocked), and the web app notes
+  "Deleted; erasing it fully from disk finishes shortly." when a delete reports the checkpoint pending.
+- **Behavior change:** "Delete everything" now answers `500 wipe_incomplete` whenever its final checkpoint reports
+  `busy = 1`, including when SQLite returns no frame counts (`log = -1`). It previously counted that `log = -1` result
+  as success and reported the wipe as complete.
 
 ## [1.2.4] - 2026-12-08
 

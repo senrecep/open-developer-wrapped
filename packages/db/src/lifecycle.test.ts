@@ -178,6 +178,39 @@ describe('deleteEverything', () => {
     for (const f of readdirSync(join(dir, 'data'))) expect(markerHits(join(dir, 'data', f)), f).toBe(0);
   });
 
+  it('throws WipeIncompleteError when the final checkpoint lost the lock (busy = 1, log = -1), not only when frames remain', () => {
+    seed();
+    const dbPath = join(dir, 'data', 'odw.db');
+    // A reader holding a read transaction, as in the test above; the final checkpoint is then made to report the
+    // shape SQLite returns when it could not take the checkpoint lock at all (no frame counts). An earlier version
+    // counted that shape as success because of a log = -1 check.
+    const reader = openDatabase(dbPath, { readonly: true });
+    reader.sqlite.exec('BEGIN');
+    reader.sqlite.prepare('SELECT count(*) AS n FROM developer').get();
+    const sqlite = handle.sqlite;
+    let checkpoints = 0;
+    const lostLock = new Proxy(sqlite, {
+      get(target, prop, receiver) {
+        if (prop === 'pragma') {
+          return (source: string, options?: { simple?: boolean }) => {
+            if (source === 'wal_checkpoint(TRUNCATE)' && ++checkpoints === 2) return [{ busy: 1, log: -1, checkpointed: -1 }];
+            return target.pragma(source, options);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver) as unknown;
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    try {
+      expect(() => deleteEverything({ sqlite: lostLock })).toThrow(WipeIncompleteError);
+      expect(checkpoints).toBe(2);
+      expect((sqlite.prepare('SELECT count(*) AS n FROM developer').get() as { n: number }).n).toBe(0);
+    } finally {
+      reader.sqlite.exec('COMMIT');
+      reader.close();
+    }
+  });
+
   it('succeeds once the reader is gone', () => {
     seed();
     const dbPath = join(dir, 'data', 'odw.db');

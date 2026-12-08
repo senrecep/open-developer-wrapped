@@ -533,7 +533,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       // No connection without credentials: undo the insert, or put a re-authorized connection back (its synced data
       // is never deleted here). Its old credential rows are gone, so a live one now needs re-authorization.
       if (reconnected === undefined) {
-        if (o.connections.disconnect(created.id, 'delete_data').walCheckpoint === 'pending') {
+        if ((await o.connections.disconnect(created.id, 'delete_data')).walCheckpoint === 'pending') {
           o.logger.warn({ event: 'db.wal_checkpoint_pending', reason: 'connect_rollback' }, 'another database reader blocked the WAL checkpoint; it is retried by the daily maintenance run or a restart');
         }
       } else o.connections.setStatus(created.id, reconnected === 'disabled' ? 'disabled' : 'needs_reauth');
@@ -818,7 +818,7 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
           }
         }
       }
-      const { deletedRows, walCheckpoint, checkpoint } = o.connections.disconnect(conn.id, mode);
+      const { deletedRows, walCheckpoint, checkpoint } = await o.connections.disconnect(conn.id, mode);
       o.logger.info({ event: 'connection.disconnected', connectionId: conn.id, mode, revoke, deletedRows }, 'provider connection disconnected');
       const view: DisconnectView = { revoke, dataDeleted: mode === 'delete_data', instanceBaseUrl: conn.instanceBaseUrl };
       if (walCheckpoint === 'pending') {

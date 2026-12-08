@@ -2,6 +2,7 @@ import type { WrappedFigure, WrappedScreen, WrappedScreenSlot, WrappedViewModel 
 import { describe, expect, it } from "vitest";
 import {
   announcement,
+  deleteWrappedNotice,
   applyAction,
   clampIndex,
   compareYearMonth,
@@ -393,5 +394,13 @@ describe("months", () => {
     expect(compareYearMonth({ year: 2025, month: 12 }, { year: 2026, month: 1 })).toBeLessThan(0);
     expect(currentYearMonth(new Date(2026, 11, 6))).toEqual({ year: 2026, month: 12 });
     expect(yearMonthLabel({ year: 2026, month: 3 })).toBe("March 2026");
+  });
+});
+
+describe("deleteWrappedNotice", () => {
+  it("is null for a finished delete and a short note when the server reports the WAL checkpoint pending", () => {
+    expect(deleteWrappedNotice({})).toBeNull();
+    expect(deleteWrappedNotice(undefined)).toBeNull();
+    expect(deleteWrappedNotice({ walCheckpoint: "pending" })).toBe("Deleted; erasing it fully from disk finishes shortly.");
   });
 });
