@@ -1,7 +1,9 @@
 // CredentialSource backed by provider_credential (report §9.4, §11.3, rule R11): the only place that decrypts or
 // encrypts provider credentials. Refresh is lazy and single-flight per connection; with separate web and worker
 // processes (crossProcess) it is also serialized across processes by a database lock row per connection, and the
-// rotated tokens are written with a compare-and-swap, so a refresh token one process rotated is never lost to another.
+// rotated tokens are written with a compare-and-swap. A refresh that finishes within the lock row's lifetime
+// (REFRESH_LOCK_TTL_MS) is never overwritten by another process's refresh; one that outlives it may race a second
+// refresh that started from the same refresh token, and with a rotating provider the loser ends up needs_reauth.
 import { randomUUID } from 'node:crypto';
 import { releaseDbLock, tryAcquireDbLock, type CredentialField, type DatabaseHandle, type EncryptedCredential } from '@odw/db';
 import type { ConnectionId, InstantUtc } from '@odw/domain';
@@ -24,7 +26,11 @@ import { createSecret } from './secret.js';
 export const REFRESH_SKEW_MS = 5 * 60 * 1000;
 /** Upper bound for one refresh exchange, independent of the callers' signals. */
 const REFRESH_TIMEOUT_MS = 60 * 1000;
-/** Lifetime of a cross-process refresh lock row: one exchange plus margin, so a killed process frees it. */
+/**
+ * Lifetime of a cross-process refresh lock row: one exchange plus margin, so a killed process frees it. It is also the
+ * longest a request waiting for another process's refresh of the same connection is delayed (it polls every
+ * REFRESH_LOCK_POLL_MS): past it, the waiter gives up with a retryable Transient failure instead of refreshing.
+ */
 export const REFRESH_LOCK_TTL_MS = REFRESH_TIMEOUT_MS + 30 * 1000;
 /** How often a process waiting for another process's refresh of the same connection looks again. */
 const REFRESH_LOCK_POLL_MS = 200;
@@ -229,7 +235,9 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
     try {
       const version = versionOf(connectionId);
       if (version !== before) {
-        // Another process refreshed (or replaced) the credentials while this one waited: use what it stored.
+        // The stored credentials changed while this one waited: usually another process's refresh, but also a
+        // reconnect, a disconnect or a refused refresh that deleted them. Use whatever is stored now; nothing stored
+        // means the connection must be re-authorized. No second refresh is attempted here.
         const conn = o.connections.get(connectionId);
         const stored = conn === undefined ? undefined : read(conn);
         if (conn === undefined || stored === undefined) throw authExpired();

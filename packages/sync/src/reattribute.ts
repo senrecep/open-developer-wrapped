@@ -127,6 +127,10 @@ function revisitFilteredRepositories(store: Store, developerId: string, now: str
  * recompute WRITE_CHUNK SHAs per transaction, each filtered repository and each enqueue in its own. Every step is
  * derived from stored state and idempotent (a promoted row leaves PROMOTABLE, the recompute writes only the
  * difference, enqueues are deduplicated), so a run stopped part-way is completed by the next one.
+ *
+ * It is therefore no longer atomic: a call that stops part-way (crash, busy database) leaves a partial state readers can
+ * see, some rows promoted and the attribution recomputed for only part of the SHAs, until the next reattribute or
+ * attribution recompute (an alias change, a sync run) heals it.
  */
 export function reattribute(
   store: Store,

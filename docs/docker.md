@@ -140,6 +140,9 @@ docker compose -f docker/compose.yaml -f docker/compose.split.yaml up -d --build
   minute later, when the lease runs out.
 - Maintenance, wipe and `odw backup now` take a lock in the database, so they never run at the same time in either
   process.
+- An OAuth access token is refreshed by one process at a time. A request or job that needs the same connection's
+  token while the other process refreshes it waits for that refresh, at most 90 seconds (one 60-second token exchange
+  plus a margin); past that it fails as a temporary error and is retried.
 
 Scheduled backups with this overlay need `docker/compose.backup.yaml` and then `docker/compose.split-backup.yaml`, in
 this order:

@@ -24,6 +24,13 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   and `ODW_ANALYTICS_SINK` are reserved for a later hosted mode. They are validated at startup (an invalid value stops
   the server with an error naming the variable) but not used yet; the defaults keep the current behavior.
   `ODW_PROCESS_ROLE` is now used, see "Added".
+- Re-attributing commits after an alias change (adding, confirming or rejecting an alias) no longer runs as one
+  database transaction: it writes in page-sized steps, so web requests never wait long behind it. It is therefore no
+  longer atomic. If it stops part-way (a crash or restart), the dashboard can show some commits attributed under the
+  new aliases and others not yet; the next alias change or sync run finishes it.
+- [docs/privacy.md](docs/privacy.md) now says that with the Litestream overlay the "erasing it fully from disk
+  finishes within a day" note does not hold, because Litestream keeps the WAL checkpoint after a delete pending, and
+  how to finish an erase under that overlay.
 
 ### Added
 
