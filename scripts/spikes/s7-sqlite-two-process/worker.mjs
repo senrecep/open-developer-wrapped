@@ -19,6 +19,12 @@ const leaseStmt = db.prepare("UPDATE sync_job SET lease_until = ?, updated_at = 
 const hex = () => Math.floor(rand() * 0xffffffff).toString(16).padStart(8, "0");
 
 let measuring = false;
+// Graceful stop (docker compose stop -> SIGTERM forwarded by docker/entry.mjs): finish the current transaction,
+// leave the loop, report and close the DB. Without this handler SIGTERM kills the process mid-transaction.
+let stopping = false;
+process.on("SIGTERM", () => {
+  stopping = true;
+});
 const hold = [];
 const wait = [];
 const commit = [];
@@ -90,7 +96,7 @@ process.on("message", async (msg) => {
   await sleep(Math.max(0, startAt - Date.now()));
   const base = performance.now();
   const end = base + warmupMs + durationMs;
-  while (performance.now() < end) {
+  while (performance.now() < end && !stopping) {
     if (!measuring && performance.now() >= base + warmupMs) measuring = true;
     page();
     if (cfg.gapMs > 0) await sleep(cfg.gapMs);
@@ -108,6 +114,7 @@ process.on("message", async (msg) => {
     lockWaitMs: summary(wait),
     commitMs: summary(commit),
     txOver50ms: hold.filter((h) => h > 50).length,
+    stoppedBySignal: stopping,
   });
   db.close();
   process.exit(0);

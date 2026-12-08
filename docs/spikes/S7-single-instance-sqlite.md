@@ -1,10 +1,13 @@
 # Spike S7: `web` + `worker` in one installation, one SQLite file (WAL)
 
-**Status: GO (conditional, local measurement only).** When worker transactions were split per page (100 rows, hold
-p95 ~16 ms), the four task thresholds and the §14.8 loop p99 / worker tx thresholds passed. With ~40 ms transactions
-(H) the task thresholds passed, but the worker tx ≤ 50 ms limit was exceeded through commit/checkpoint spikes. Naive
-long transactions (D) and a time budget that ignores commit (E) broke the thresholds. Linux/Docker volume, Litestream
-and restart/lease behaviour are **not verified**.
+**Status: GO (conditional), re-checked in Linux containers with Litestream.** The first measurement (two macOS
+processes, below) passed with per-page worker transactions. The container rerun (section "Linux containers +
+Litestream") confirmed the topology: two containers on one named volume showed no lock or `-shm` errors, reads never
+got `SQLITE_BUSY`, `integrity_check` stayed ok after graceful stop and SIGKILL, and a Litestream restore matched the
+source. It also showed that **checkpointing is the binding constraint**. Without Litestream, the commit-time
+autocheckpoint pushes worker transactions to p95 ~43 ms. With Litestream, per-page worker transactions stay ≤ 17 ms, but
+Litestream's own checkpoint blocks writers for up to ~150–220 ms, so 3–10 % of web cold-path writes give up at the 50 ms
+`busy_timeout`, and `wal_checkpoint(TRUNCATE)` never succeeds (19/19 busy). Still not measured on a real VPS disk.
 
 Date: 2026-12-08. Code: `scripts/spikes/s7-sqlite-two-process/` (parameters in its README).
 
@@ -148,11 +151,11 @@ plan's settings, while the worker writes far more heavily than is realistic. The
 
 ## Not verified
 
-- **Linux + Docker volume:** two containers, bind mount/named volume, ext4/xfs fsync cost. The same script should be
-  run in two containers (same volume) on the target server.
-- **Litestream:** not run. It changes checkpoint ownership (the application's autocheckpoint and Litestream's read
-  transaction); commit time and TRUNCATE behaviour may differ. Configuration per its docs is **not verified**.
-- Restart, lease release, `stop_grace_period`, migration ordering (the second half of §11 S7): not measured.
+- **Linux + Docker volume:** measured in containers on a Linux VM (see the next section), but not on a VPS disk
+  (ext4/xfs, real fsync cost, noisy neighbours). Rerun `scripts/spikes/s7-sqlite-two-process/docker/` on the target.
+- **Litestream:** measured with defaults only (next section). Tuning its checkpoint settings was not tried.
+- Lease release on restart and migration ordering (the second half of §11 S7): not measured. Graceful stop and
+  SIGKILL integrity were measured (next section).
 - Real provider load, real `report_json` size distribution, the render `worker_threads` pool: not in the model.
 - Two web writers (a second web replica on the same host, §15.1): not measured.
 - Variance: each scenario is a single run. In an independent review B, D, G were run once more for 10 s (2 s warmup):
@@ -160,3 +163,133 @@ plan's settings, while the worker writes far more heavily than is realistic. The
   600.27; G read p95 1.28, `wal_checkpoint(TRUNCATE)` `busy=1` in 2 of 4 erasures. Order of magnitude and verdicts
   are the same; B's loop p99 moved by 2-3x, so single-run values are not definitive.
 - No network call was made, no token was used; all data is synthetic.
+
+## Linux containers + Litestream (rerun, 2026-12-08)
+
+The sections above are the first measurement (two macOS processes). This section is S7 in its intended form.
+Code: `scripts/spikes/s7-sqlite-two-process/docker/` (README there). Raw JSON was not committed.
+
+### Setup
+
+- `web` and `worker` run as **two containers** (`node:26-trixie-slim`, the base of `docker/Dockerfile`; Node
+  26.14.0, better-sqlite3 13.2.0 built for linux-arm64, SQLite 3.54.1) on **one named Docker volume** holding
+  `/data/odw.db` (WAL). `web.mjs` and `worker.mjs` keep the same benchmark logic (`worker.mjs` only gained a SIGTERM handler for the stop test). A file barrier on the shared volume replaces fork
+  IPC, and the containers share one kernel clock, so both start at the same instant. Same pragmas, load, scenarios
+  and synthetic 84 MB DB as above.
+- Litestream ON: a third container (`litestream/litestream:0.5.19`, the same tag as `docker/compose.litestream.yaml`)
+  runs `replicate` with default settings to a `file://` replica on a second named volume. Each run starts from a fresh
+  DB copy and an empty replica. Litestream is started first, and the measurement starts only after its initial
+  snapshot is stable. In every ON run the replica grew during the run (to ~0.3–0.9 GB). Litestream logged no errors
+  except in D (`checkpoint: bump litestream seq: database is locked`, recovered after 3 retries).
+- 30 s measurement + 3 s warmup per run. B ON and H ON were run 3 times each. H OFF was run twice in a second
+  invocation right after the first one. Run order was B ON ×3, H ON ×3, D ON, G ON, G OFF, B OFF, then H OFF ×2, so
+  ON and OFF runs were not interleaved. H kept 2,000 rows/tx and was not re-tuned to ~40 ms: hold p50 was ~18–27 ms
+  ON and ~31 ms OFF here.
+- Host: **OrbStack** Linux VM (kernel 7.2.12, 12 vCPU, 9.4 GB) on an Apple M3 Pro Mac. The named volume is **btrfs**
+  on the VM's virtual disk. This is a real Linux kernel, real Linux file locks and a real `-shm` mmap shared across
+  containers. It is **not** a VPS: fsync goes to a virtual disk backed by the Mac's SSD, and there are no noisy
+  neighbours. Absolute numbers will differ on the target server.
+
+### Results
+
+ms, from the scheduled arrival time, successful operations only. "ok/att" = succeeded / attempted. LS = Litestream.
+
+| Run | LS | Loop p99 / max | Read p50 / p95 / p99 / max | Read BUSY | coldStart ok/att, p95 | coldResult ok/att, p95 | audit ok/att, p95 | Worker hold p50 / p95 / p99 / max | Commit p95 / max | Tx > 50 ms | Worker lock wait p99 / max | WAL at end MB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| B #1 | on | 5.44 / 118.29 | 1.63 / 3.41 / 34.60 / 99.13 | 0 | 91/96, 12.03 | 88/91, 7.00 | - | 2.38 / 5.50 / 6.50 / 13.44 | 2.20 / 9.71 | 0 / 3,754 | 2.45 / 189.91 | 65.7 |
+| B #2 | on | 4.94 / 69.99 | 1.63 / 3.27 / 16.70 / 96.42 | 0 | 73/77, 9.21 | 71/73, 4.89 | - | 2.16 / 5.45 / 6.56 / 17.46 | 2.23 / 15.60 | 0 / 3,779 | 2.78 / 149.09 | 70.6 |
+| B #3 | on | 5.85 / 123.67 | 1.72 / 3.93 / 50.46 / 121.97 | 0 | 83/90, 57.15 | 79/83, 6.91 | - | 2.28 / 5.57 / 6.90 / 14.82 | 2.32 / 12.35 | 0 / 3,652 | 2.88 / 145.30 | 72.0 |
+| B | off | 5.00 / 45.65 | 1.54 / 3.34 / 4.25 / 31.85 | 0 | 83/83, 5.21 | 83/83, 4.73 | - | 1.06 / 43.58 / 53.24 / 101.44 | 42.70 / 98.98 | 58 / 2,882 | 0.51 / 9.09 | 0.0 |
+| H #1 | on | 62.13 / 614.47 | 3.62 / 281.57 / 421.38 / 609.79 | 0 | 86/97, 331.70 | 76/87, 39.49 | 498/606, 144.02 | 26.97 / 47.52 / 65.62 / 213.43 | 16.82 / 75.31 | 19 / 521 | 483.52 / 686.86 | 438.9 |
+| H #2 | on | 28.34 / 347.87 | 2.26 / 154.02 / 252.66 / 345.05 | 0 | 89/96, 133.50 | 86/89, 22.55 | 530/594, 99.91 | 17.86 / 22.52 / 26.92 / 39.52 | 7.37 / 10.00 | 0 / 751 | 356.69 / 491.31 | 471.2 |
+| H #3 | on | 27.97 / 425.46 | 2.22 / 143.67 / 241.75 / 426.83 | 0 | 95/103, 184.93 | 93/96, 23.39 | 566/629, 103.46 | 17.67 / 22.17 / 26.72 / 49.10 | 7.23 / 17.17 | 0 / 735 | 300.30 / 498.69 | 485.9 |
+| H #1 | off | 26.97 / 261.36 | 1.95 / 48.27 / 112.47 / 254.26 | 0 | 75/75, 52.62 | 75/75, 58.33 | 601/601, 63.03 | 31.41 / 85.20 / 93.32 / 117.13 | 72.37 / 105.33 | 222 / 529 | - | 0.0 |
+| H #2 | off | 26.85 / 371.98 | 1.86 / 53.75 / 164.20 / 366.84 | 0 | 94/94, 116.87 | 94/94, 55.54 | 584/584, 63.59 | 31.22 / 85.87 / 91.20 / 104.46 | 73.15 / 91.95 | 220 / 526 | - | 278.2 |
+| D | on | 2,107.64 / 2,625.63 | 614.99 / 1,960.34 / 2,315.26 / 2,602.58 | 0 | 9/82, 551.56 | 4/9, 0.43 | 254/620, 815.06 | 520.51 / 554.32 / 578.08 / 578.08 | 54.23 / 77.92 | 54 / 54 | 1,199.28 / 1,199.28 | 204.9 |
+| G | on | 6.37 / 208.67 | 1.77 / 25.28 / 84.27 / 206.46 | 0 | 76/84, 26.60 | 74/76, 6.97 | - | 2.31 / 5.87 / 7.38 / 13.81 | 2.26 / 9.06 | 0 / 3,389 | 75.65 / 222.41 | 59.3 |
+| G | off | 5.14 / 40.67 | 1.55 / 3.29 / 4.60 / 40.35 | 0 | 96/96, 5.57 | 96/96, 3.28 | - | 1.00 / 43.24 / 53.85 / 62.23 | 42.58 / 61.47 | 68 / 2,954 | 1.66 / 46.63 | 5.1 |
+
+Errors: no web or worker error other than `SQLITE_BUSY` in any run (in particular no `SQLITE_PROTOCOL`, `SQLITE_IOERR`
+or `SQLITE_CORRUPT`), and the worker never got BUSY. All web give-ups are `SQLITE_BUSY` on writes (`BEGIN IMMEDIATE`
+past the 50 ms `busy_timeout`). "WAL at end" is the `-wal` file size when the web finished. With Litestream off the
+WAL is reset by the app's checkpoints, so its size there says little.
+
+### Variance
+
+- B ON over 3 runs: read p95 3.27–3.93 and loop p99 4.94–5.85 are stable. The tails are not: read p99 16.7–50.5,
+  loop max 70–124, coldStart p95 9–57. Give-ups were 5/96, 4/77, 7/90.
+- H ON: run #1 differed from #2/#3 (hold p50 27 vs 18, read p95 282 vs ~150, 19 vs 0 transactions over 50 ms). Run #1
+  was the first H run after three B runs. The cause is unknown. Runs #2/#3 agree within ~10 %.
+- H OFF over 2 runs: hold and commit are nearly identical. Read p95 48–54 straddles the 50 ms threshold.
+- Single runs (B OFF, D, G ON/OFF): no variance data.
+
+### Litestream impact
+
+- **Commit cost moves from the worker to Litestream.** Without Litestream the committing connection runs the
+  autocheckpoint (1000 pages), and on this volume that costs worker commit p95 ~43 ms (B/G OFF). The macOS run measured
+  ~16 ms, so the Linux fsync path is ~3x more expensive here. With Litestream, worker commit p95 is ~2 ms and the WAL
+  grows to 60–70 MB (B) or 440–490 MB (H) between Litestream's own checkpoints. **Inference:** the app's PASSIVE
+  autocheckpoint cannot get past Litestream's read position, so it does almost nothing. Commits get cheaper and the
+  WAL gets longer.
+- **Litestream's checkpoint blocks writers.** With Litestream, the worker's longest lock wait is 145–222 ms in
+  B/G (vs 9–47 ms OFF), and the web's 50 ms `busy_timeout` writes give up in 3–10 % of cold lookups (B ON:
+  coldStart 16/263, coldResult 9/247; G ON: 8/84, 2/76; 0 in every OFF run). This is the source of the read tail (read
+  p99 up to 50, max ~120): reads never get BUSY. They queue behind a web write that is blocking the event loop.
+  **Inference** from the lock-wait maxima and the D log line: Litestream checkpoints under the write lock and does
+  not return quickly on a large WAL.
+- **`wal_checkpoint(TRUNCATE)` gets busy more often with Litestream: always.** G ON: 19/19 erasures returned `busy=1`
+  (erase p95 167 ms, because TRUNCATE also waits on `busy_timeout`). G OFF: 5/17 (similar to macOS, 4/23). With
+  Litestream, an erasure-time TRUNCATE never shrinks the WAL. Deleted JSON stays in the `-wal` until Litestream
+  checkpoints, and in the replica until retention expires (already stated in `docker/compose.litestream.yaml`).
+- **H** (2,000 rows/tx): with Litestream, hold p50 drops to ~18 ms (cheap commits), but web writes wait for each
+  ~20 ms transaction *plus* the Litestream checkpoints. Read p95 is 144–282, cold p95 133–332, and 10–18 % of audit
+  writes give up. Without Litestream, the web is better (read p95 48–54, no give-ups), but worker tx p95 is ~85 ms with
+  42 % of transactions over 50 ms. H fails either way on this volume.
+
+### Graceful stop, SIGKILL, restore
+
+Fresh DB + Litestream. The worker runs alone and writes scenario B pages (767 transactions committed before the stop).
+
+- **Graceful:** `docker compose stop worker` (`stop_grace_period: 10s`) during writes. The container entry forwards
+  SIGTERM to `worker.mjs`, which finishes the current transaction and exits. It stopped in **431 ms**, exit code
+  **0**, `stoppedBySignal=true`. `sync_checkpoint.pages` advanced 796 → 877 between the pre-stop check and the end.
+  `integrity_check` = **ok**. Note: `worker.mjs` needed this SIGTERM handler. Node as PID 1 ignores SIGTERM, and
+  without the handler `compose stop` would become a SIGKILL after the grace period.
+- **SIGKILL** (`docker compose kill -s SIGKILL worker`) mid-write: exit 137, `integrity_check` = **ok** (the open
+  transaction is simply not in the WAL).
+- **Restore:** after 5 s for Litestream to ship the tail, Litestream was stopped and `litestream restore -o
+  /restore/odw.db file:///replica` was run into a fresh, empty volume (1.1 s, 56 replica files, 152 MB).
+  `integrity_check` = **ok**. The restored DB matches the source on every marker: `sync_checkpoint` pages (1,432) and
+  cursor, row counts of `commit_observation`/`audit_log`/`report_snapshot`, and the last `updated_at`.
+
+### Updated verdict
+
+| Threshold | B ON (3 runs) | B OFF | H ON (3 runs) | H OFF (2 runs) | D ON | G ON | G OFF |
+|---|---|---|---|---|---|---|---|
+| Web loop p99 < 100 ms | pass (4.9–5.9) | pass | pass (28–62) | pass | FAIL | pass | pass |
+| Read p95 < 50 ms | pass (3.3–3.9) | pass | FAIL (144–282) | borderline (48–54) | FAIL | pass (25.3) | pass |
+| Read `SQLITE_BUSY` = 0 | pass | pass | pass | pass | pass | pass | pass |
+| Cold write p95 < 200 ms | pass (≤ 57) | pass | 2/3 pass (133, 185; 332 fails) | pass (≤ 117) | FAIL | pass | pass |
+| Worker tx ≤ ~20 ms | pass (max 13–17) | FAIL (p95 44, max 101) | FAIL (p50 18–27, max 40–213) | FAIL (p95 85) | FAIL | pass (max 14) | FAIL (p95 43) |
+| Web write give-up rate (info) | 3–8 % of cold lookups | 0 | 10–18 % of audit | 0 | 62 % (444/711) | 10 % of cold starts | 0 |
+| Loop max ≤ 50 ms (info) | no (70–124) | yes | no | no | no | no (209) | yes |
+
+**GO (conditional) stands for the topology:** two containers on one volume work correctly (no lock/`-shm` errors, no
+read BUSY, integrity ok after graceful stop and SIGKILL, restore ok). The §14.4 single-container fallback is not
+needed for correctness. The per-page profile (B/G) passes all four task thresholds with Litestream on. **But neither
+configuration passes every condition:**
+
+1. **Litestream ON:** worker tx ≤ 20 ms passes, but web writes with a 50 ms `busy_timeout` give up in 3–8 % of cold
+   lookups and loop max reaches ~120–210 ms. Before launch, decide one of: raise the web write `busy_timeout` to
+   ~250 ms (blocks the loop for that long in the worst case; loop p99 would likely still pass, loop max would not),
+   move web writes off the request thread / retry them, or tune Litestream's checkpoint settings (not tested here).
+2. **Litestream OFF:** no give-ups, but the commit-time autocheckpoint costs worker tx p95 ~43 ms on this disk. The
+   worker ≤ 20 ms target then needs a dedicated checkpointer (e.g. `wal_autocheckpoint=0` plus a periodic PASSIVE
+   checkpoint off the hot path). Not measured.
+3. Keep worker transactions at one page (~100 rows). H-size transactions (2,000 rows) fail on this volume with and
+   without Litestream. D-style transactions remain a hard failure (read p95 ~2 s).
+4. **Erasure must not rely on `wal_checkpoint(TRUNCATE)`** when Litestream runs (19/19 busy, up to ~170 ms
+   blocked). Check the result, retry later off the request path, and document that deleted rows live on in the WAL
+   until the next Litestream checkpoint, and in the replica until retention.
+5. Rerun `docker/orchestrate.mjs` on the target VPS before launch. The fsync cost (which drives both the OFF commit
+   time and Litestream's checkpoint time) is the number most likely to change.

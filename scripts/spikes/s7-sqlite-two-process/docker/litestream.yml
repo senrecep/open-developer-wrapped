@@ -1,0 +1,6 @@
+# S7 spike: Litestream 0.5 replicating the shared DB to a local file replica (own named volume). Defaults otherwise,
+# so checkpointing follows Litestream's built-in settings. Same image tag as docker/compose.litestream.yaml.
+dbs:
+  - path: /data/odw.db
+    replica:
+      url: file:///replica

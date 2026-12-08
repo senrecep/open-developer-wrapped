@@ -7,6 +7,7 @@ yapmaz, token okumaz. Veri tamamen sentetiktir.
 
 ## Ne yapar
 
+- Senaryo tanımları ve template seed `scenarios.mjs`'tedir (`run.mjs` ve `docker/` ortak kullanır).
 - `run.mjs` OS temp dizininde (`os.tmpdir()/odw-s7-*`) sentetik bir template DB seed eder: 2.000 `developer`,
   2.000 `report_snapshot` (~20 KB `report_json`), 200k `commit_observation`, toplam ~84 MB. Şema
   `packages/db/src/schema.ts`'teki tabloların kırpılmış hâli + planlanan `audit_log` ve `lookup_quota`.
@@ -62,3 +63,6 @@ worker transaction başına 100 satır (bir provider sayfası), transaction'lar 
 İki OS process'i tek host dosyasında, iki container'ın tek yerel volume'u paylaşmasına yaklaşık bir modeldir (aynı
 kernel, aynı `-shm` mmap'i). Docker overlay/volume, Linux fsync maliyeti, Litestream, restart/lease/`stop_grace_period`
 burada ölçülmez.
+
+Bu kısımlar (iki container, tek named volume, Litestream, `stop_grace_period`, restore) `docker/` altındaki
+compose kurulumu ile ölçülür; bkz. `docker/README.md`.
