@@ -38,7 +38,8 @@ function quoteIdent(name: string): string {
  * Tables a wipe keeps: migration bookkeeping, the cross-process maintenance lock, which the wipe itself holds while it
  * runs (emptying it would let another process start a backup or VACUUM in the middle of the wipe), and the append-only
  * audit log, whose account ids the wipe replaces with tombstones instead (its triggers reject a DELETE). None of them
- * holds user data afterwards.
+ * holds user data afterwards. With the audit log off (`ODW_AUDIT=off`, the self-host default) and never on before,
+ * `audit_events` has no rows, so the wipe leaves every table empty, as before the audit log existed.
  */
 const KEPT_TABLES = ['__drizzle_migrations', 'maintenance_lock', 'audit_events'];
 

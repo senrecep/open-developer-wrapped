@@ -79,6 +79,8 @@ export interface ApiDeps {
    * from the master key (bootstrap.ts).
    */
   audit?: AuditLog;
+  /** ODW_AUDIT for the default audit log (absent: on, for tests). */
+  auditEnabled?: boolean;
   /** ODW_AUDIT_RAW_IP for the default audit log. */
   auditRawIp?: boolean;
 }
@@ -117,7 +119,7 @@ export interface ReadDeps {
 type Env = ApiEnv;
 
 /** Owner-only route prefixes: every path below them, matched or not, is behind the owner guard. */
-const OWNER_PREFIXES = ['/owner', '/dashboard', '/wrapped', '/share', '/publications', '/reports', '/repos', '/account', '/providers', '/connections', '/sync', '/identity'];
+const OWNER_PREFIXES = ['/dashboard', '/wrapped', '/share', '/publications', '/reports', '/repos', '/account', '/providers', '/connections', '/sync', '/identity'];
 
 export const API_BODY_LIMIT_BYTES = 64 * 1024;
 
@@ -239,7 +241,8 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     const ip = clientIp(c);
     return ip === undefined ? 'unknown' : throttleKey(ip);
   };
-  const audit = deps.audit ?? createAuditLog({ sqlite: handle.sqlite, logger, rawIp: deps.auditRawIp === true });
+  const audit =
+    deps.audit ?? createAuditLog({ sqlite: handle.sqlite, logger, enabled: deps.auditEnabled !== false, rawIp: deps.auditRawIp === true });
   const actorOf = (id: string | undefined): AuditActor | null => {
     const role = id === undefined ? undefined : users.roleOf(db, id);
     return id === undefined || role === undefined ? null : { kind: role, id };
@@ -357,9 +360,11 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       return ran ? stripSessionTokens(res) : res;
     }
     if (path === '/sign-out') {
-      // The session is read before it ends, so the row names who signed out.
+      // The session is read before it ends, so the row names who signed out. Without a session there is nothing to end
+      // and nothing to record: an anonymous caller must not be able to write audit rows at will.
       const session = await auth.getSession(c.req.raw.headers).catch(() => null);
-      if (session !== null) setAuditActor(session.user);
+      if (session === null) return stripSessionTokens(await authHandler(request));
+      setAuditActor(session.user);
       return audited(c, audit, { action: 'auth.logout' }, async () => stripSessionTokens(await authHandler(request)));
     }
     if (path === PASSKEY_AUTH_OPTIONS_PATH) {
@@ -390,17 +395,21 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       throw err;
     }
     if (users.countAll(db) > 0) return c.json({ error: 'admin_exists' }, 409);
+    // The setup token is checked before the audit row: without it a caller is anonymous and must not be able to write
+    // audit rows at will (the rejection is still logged).
+    const token = typeof body === 'object' && body !== null ? (body as { setupToken?: unknown }).setupToken : undefined;
+    if (!setupToken.verify(token)) {
+      logger.warn({ event: 'setup.admin.invalid_token' }, 'rejected admin creation: invalid or expired setup token');
+      return c.json({ error: 'invalid_setup_token' }, 401);
+    }
     let createdId: string | undefined;
     return audited(
       c,
       audit,
       { action: 'admin.create', target: { kind: 'user' }, detail: { via: 'setup' } },
       async () => {
-        const token = typeof body === 'object' && body !== null ? (body as { setupToken?: unknown }).setupToken : undefined;
-        if (!setupToken.verify(token)) {
-          logger.warn({ event: 'setup.admin.invalid_token' }, 'rejected admin creation: invalid or expired setup token');
-          return c.json({ error: 'invalid_setup_token' }, 401);
-        }
+        // Checked again inside: another request may have used the token while this one waited for the audit row.
+        if (!setupToken.verify(token)) return c.json({ error: 'invalid_setup_token' }, 401);
         const fields = invalidAdminFields(body);
         if (fields.length > 0) return c.json({ error: 'validation', fields }, 400);
         const result = await createAdmin(handle, body as { name: string; email: string; password: string });
@@ -526,11 +535,15 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   owner.route('/identity', identityRoutes(deps.p2.identity, deps.p2.engine));
 
   // --- Audit log (owner only, read) ---------------------------------------------------------------------------
-  owner.route('/owner/audit', auditRoutes(audit));
+  // Not served with ODW_AUDIT=off: the path then answers like any unknown owner path.
+  if (audit.enabled) owner.route('/owner/audit', auditRoutes(audit));
 
   // An unknown path under an owner prefix answers like before: 401 or 403 unless signed in as the owner, then 404.
   // `/x/*` also matches `/x` itself.
-  for (const prefix of OWNER_PREFIXES) owner.all(`${prefix}/*`, (c) => c.json({ error: 'not_found' }, 404));
+  // `/owner` (the audit log) exists only with ODW_AUDIT=on; off, `/api/owner/*` stays an unknown path (404) as in v1.2.5.
+  for (const prefix of audit.enabled ? ['/owner', ...OWNER_PREFIXES] : OWNER_PREFIXES) {
+    owner.all(`${prefix}/*`, (c) => c.json({ error: 'not_found' }, 404));
+  }
   mountGuarded(api, owner, requireOwner);
 
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));

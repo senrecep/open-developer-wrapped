@@ -5,7 +5,7 @@ import { user } from '@odw/db';
 import { asConnectionId, type ConnectionId } from '@odw/domain';
 import { isProviderFailure } from '@odw/provider-sdk';
 import { setupServer } from 'msw/node';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createKeyring, generateKeyMaterial, MasterKey } from '../secrets/index.js';
 import { auditRows, blockAuditInserts } from '../test-support/audit.js';
 import { createFakeHub, FAKE_PROVIDER_ID, fakeToken, METHOD, type FakeHub } from '../test-support/fixtures/provider.js';
@@ -142,5 +142,32 @@ describe('fail-closed audit on connections', () => {
     expect(rowsOf(h, 'credential.needs_reauth')).toEqual([
       expect.objectContaining({ outcome: 'ok', actor_kind: 'system', target_kind: 'connection', target_id: id, detail_json: '{"reason":"refresh_revoked"}' }),
     ]);
+  });
+
+  it('answers a retryable failure, not an exception, when the audit row finds the database busy', async () => {
+    const { h, hub } = harness();
+    const cookie = await h.signIn();
+    const startRes = await h.post('/api/connections/device/start', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.app }, cookie);
+    const { flowId } = (await startRes.json()) as { flowId: string };
+    hub.devicePolls.push('complete');
+    h.clock.advance(5000);
+    const poll = await h.post('/api/connections/device/poll', { flowId }, cookie);
+    const id: ConnectionId = asConnectionId(((await poll.json()) as { connection: { id: string } }).connection.id);
+    hub.refreshFails = true;
+    h.clock.advance(8 * 3600_000);
+    const signal = new AbortController().signal;
+
+    const busy = vi.spyOn(h.audit, 'begin').mockImplementationOnce(() => {
+      throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    });
+    const handle = await h.credentials.forConnection(id, signal);
+    const err = await handle.get(signal).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    busy.mockRestore();
+    expect(isProviderFailure(err) && err.error).toMatchObject({ kind: 'Transient', retryable: true });
+    expect(h.connections.get(id)?.status).toBe('active');
+    expect(rowsOf(h, 'credential.needs_reauth')).toEqual([]);
   });
 });

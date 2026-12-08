@@ -72,6 +72,12 @@ export interface AuditEntry {
 
 export interface AuditLog {
   /**
+   * False with ODW_AUDIT=off (the self-host default): `begin` writes nothing and never throws, so every audited action
+   * runs as in v1.2.5, and `GET /api/owner/audit` is not served. Erasure (`anonymiseAccount`) still works on rows a
+   * previous run with the log on left behind.
+   */
+  readonly enabled: boolean;
+  /**
    * Writes the `started` row. Throws AuditUnavailableError when it cannot be written, or the SQLITE_BUSY error itself
    * when another process holds the write lock.
    */
@@ -87,19 +93,27 @@ export interface AuditLogDeps {
   sqlite: DatabaseHandle['sqlite'];
   logger: Logger;
   now?: () => Date;
+  /** ODW_AUDIT: false makes `begin` a no-op (see {@link AuditLog.enabled}). Default true. */
+  enabled?: boolean;
   /** ODW_AUDIT_RAW_IP: also keep the raw client address (audit_ip_raw, purged after 30 days). Default false. */
   rawIp?: boolean;
   keys?: AuditKeys;
 }
 
+/** What `begin` returns with the audit log off: nothing was written, so there is nothing to finish. */
+const DISABLED_ENTRY: AuditEntry = { id: '', finish: () => undefined };
+
 export function createAuditLog(deps: AuditLogDeps): AuditLog {
   const now = deps.now ?? (() => new Date());
   const keys = deps.keys ?? ephemeralAuditKeys();
   const rawIp = deps.rawIp === true;
+  const enabled = deps.enabled !== false;
   const { sqlite, logger } = deps;
 
   return {
+    enabled,
     begin(input) {
+      if (!enabled) return DISABLED_ENTRY;
       const ctx = currentAuditContext();
       const id = newId();
       const ip = ctx?.ip;

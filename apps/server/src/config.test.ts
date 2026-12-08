@@ -300,6 +300,7 @@ describe('loadConfig', () => {
         ownerProfileSlug: null,
         analyticsSink: 'off',
         umami: null,
+        audit: false,
         auditRawIp: false,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
@@ -307,7 +308,7 @@ describe('loadConfig', () => {
     });
 
     it('treats empty values as unset (compose passes unset variables as "")', () => {
-      const env = { ODW_PUBLIC_LOOKUP: '', ODW_PUBLIC_SIGNUP: ' ', ODW_PROCESS_ROLE: '', ODW_OWNER_PROFILE_SLUG: '', ODW_ANALYTICS_SINK: '', ODW_UMAMI_URL: '', ODW_UMAMI_WEBSITE_ID: '', ODW_AUDIT_RAW_IP: '' };
+      const env = { ODW_PUBLIC_LOOKUP: '', ODW_PUBLIC_SIGNUP: ' ', ODW_PROCESS_ROLE: '', ODW_OWNER_PROFILE_SLUG: '', ODW_ANALYTICS_SINK: '', ODW_UMAMI_URL: '', ODW_UMAMI_WEBSITE_ID: '', ODW_AUDIT: '', ODW_AUDIT_RAW_IP: '' };
       expect(loadConfig(env, '/').config.capabilities).toEqual({
         publicLookup: false,
         publicSignup: false,
@@ -315,6 +316,7 @@ describe('loadConfig', () => {
         ownerProfileSlug: null,
         analyticsSink: 'off',
         umami: null,
+        audit: false,
         auditRawIp: false,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
@@ -339,6 +341,7 @@ describe('loadConfig', () => {
         ownerProfileSlug: 'octocat',
         analyticsSink: 'umami',
         umami: { url: 'https://umami.example.test/stats', websiteId: '0f0e0d0c-0b0a-4908-8706-050403020100' },
+        audit: true,
         auditRawIp: true,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
@@ -361,6 +364,11 @@ describe('loadConfig', () => {
       [{ ODW_UMAMI_URL: 'https://umami.example.test' }, 'only valid with ODW_ANALYTICS_SINK=umami'],
       [{ ODW_ANALYTICS_SINK: 'off', ODW_UMAMI_WEBSITE_ID: '0f0e0d0c-0b0a-4908-8706-050403020100' }, 'only valid with ODW_ANALYTICS_SINK=umami'],
       [{ ODW_AUDIT_RAW_IP: '1' }, 'ODW_AUDIT_RAW_IP must be one of on, off'],
+      [{ ODW_AUDIT: 'yes' }, 'ODW_AUDIT must be one of on, off'],
+      [{ ODW_AUDIT_RAW_IP: 'on' }, 'ODW_AUDIT_RAW_IP=on is only valid with ODW_AUDIT=on'],
+      [{ ODW_AUDIT: 'off', ODW_AUDIT_RAW_IP: 'on' }, 'ODW_AUDIT_RAW_IP=on is only valid with ODW_AUDIT=on'],
+      [{ ODW_PUBLIC_LOOKUP: 'on', ODW_AUDIT: 'off' }, 'ODW_AUDIT=off is not allowed with ODW_PUBLIC_LOOKUP or ODW_PUBLIC_SIGNUP'],
+      [{ ODW_PUBLIC_SIGNUP: 'on', ODW_AUDIT: 'off' }, 'ODW_AUDIT=off is not allowed with ODW_PUBLIC_LOOKUP or ODW_PUBLIC_SIGNUP'],
       [{ ODW_OWNER_PROFILE_SLUG: 'Octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
       [{ ODW_OWNER_PROFILE_SLUG: '-octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
       [{ ODW_OWNER_PROFILE_SLUG: 'octocat-' }, 'ODW_OWNER_PROFILE_SLUG'],
@@ -369,6 +377,17 @@ describe('loadConfig', () => {
     ])('rejects %j', (env, fragment) => {
       expect(() => loadConfig(env, '/')).toThrow(ConfigError);
       expect(() => loadConfig(env, '/')).toThrow(fragment);
+    });
+
+    it('keeps the audit log off unless ODW_AUDIT=on or a public feature is on', () => {
+      const caps = (env: Record<string, string>) => loadConfig(env, '/').config.capabilities;
+      expect(caps({}).audit).toBe(false);
+      expect(caps({ ODW_AUDIT: 'off' }).audit).toBe(false);
+      expect(caps({ ODW_AUDIT: 'on' })).toMatchObject({ audit: true, auditRawIp: false });
+      expect(caps({ ODW_AUDIT: 'on', ODW_AUDIT_RAW_IP: 'on' })).toMatchObject({ audit: true, auditRawIp: true });
+      expect(caps({ ODW_PUBLIC_LOOKUP: 'on' }).audit).toBe(true);
+      expect(caps({ ODW_PUBLIC_SIGNUP: 'on' }).audit).toBe(true);
+      expect(caps({ ODW_PUBLIC_SIGNUP: 'on', ODW_AUDIT: 'on' }).audit).toBe(true);
     });
 
     it('gives role web a short database busy timeout and lets ODW_DB_BUSY_TIMEOUT_MS override it', () => {

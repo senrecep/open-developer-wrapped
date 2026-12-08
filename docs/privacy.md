@@ -293,8 +293,9 @@ It then:
 
 1. empties every table (activity, repositories, connections and their encrypted credentials, settings, Wrapped
    snapshots, the admin account, passkeys and sessions, raw audit addresses); the schema and its migration history
-   stay. The audit log stays too, but every account id in it is replaced by a tombstone (see "Audit log" below), so
-   no row names the deleted account;
+   stay. With the audit log on (`ODW_AUDIT=on`, see "Audit log" below), its rows stay too, but every account id in
+   them is replaced by a tombstone, so no row names the deleted account. With the audit log off (the default) and
+   never turned on before, it holds no rows, so nothing is left;
 2. runs a write-ahead-log checkpoint, `VACUUM` and another checkpoint, so with `secure_delete` the deleted content is
    overwritten in the database file and does not remain in the `-wal` file. If another process still holds the
    database open with a read in progress, the last checkpoint cannot finish: the app then does **not** report success.
@@ -313,6 +314,10 @@ What it does **not** delete:
 
 ## Audit log
 
+Off by default. With `ODW_AUDIT=off` (the self-host default) the server writes no audit row, refuses no action
+because of the audit log, and does not serve `GET /api/owner/audit`. The log is on with `ODW_AUDIT=on`, and always on
+when `ODW_PUBLIC_LOOKUP` or `ODW_PUBLIC_SIGNUP` is on. The rest of this section describes the log when it is on.
+
 The server keeps an append-only audit log of security-relevant actions in the `audit_events` table: sign-in
 (successful, and refused for wrong credentials; attempts the login lockout turns away are not recorded) and sign-out,
 creating the admin account (setup wizard and `odw admin create`), adding and removing a provider connection, a
@@ -326,16 +331,24 @@ repository settings, opt-ins).
 - **What a row holds.** Time, action, outcome, the acting account id (or `system` for the CLI and background jobs),
   the target (a connection id, report id or account id), a request id, a coarse client class (`browser`, `cli`,
   `bot` or `unknown`, never the user-agent string), and a keyed hash of the client address (HMAC under a key derived
-  from the master key: equal addresses match, the address cannot be read back). A small allow-listed detail object
+  from the master key). The address is not stored in clear and equal addresses give equal hashes, but the hash is
+  not anonymous: anyone holding the master key can hash candidate addresses (the whole IPv4 range is small) and find
+  a match. The key does not change over time; it follows the active master key, so after a master key rotation new
+  rows no longer match older rows of the same address, and new tombstones no longer match older ones. A small allow-listed detail object
   may name the sign-in method, the setting changed, a connection's provider and sign-in method, or whether its data
   was kept on removal; tokens, codes, passwords, emails and cookies are never stored,
   and a test checks that.
 - **Raw addresses** are stored only with `ODW_AUDIT_RAW_IP=on` (default off), in a separate `audit_ip_raw` table that
-  the daily maintenance job empties of rows older than 30 days.
+  the daily maintenance job empties of rows older than 30 days. Backups and replicas are copies of the database, so
+  they keep those rows for as long as they are kept themselves: with `ODW_BACKUP_RETENTION_DAYS` above 30 (or a
+  Litestream retention above 30 days, or copies you keep elsewhere), raw addresses outlive the 30 days. Keep backup
+  retention at 30 days or less if the 30-day limit must hold.
 - **Append-only.** Database triggers reject any change to a finished row and any delete other than the retention
   purge, which removes rows older than 12 months in the daily maintenance run.
 - **Tombstones.** "Delete everything" keeps the audit rows but replaces each account id in them with a keyed,
-  non-reversible tombstone, so the history of actions stays without naming the account. The audit log is not part of
+  non-reversible tombstone, so the history of actions stays without naming the account. The rows keep their time,
+  action, outcome, actor kind (for example `owner`), request id and address hash. The "Delete everything" row itself
+  is one of them: it stays, with actor kind `owner` and a tombstone in place of the account id. The audit log is not part of
   "Export my data".
 - **Who can read it.** Only the owner, through `GET /api/owner/audit` (newest first, filters by action, outcome and
   time range, paginated). There is no screen for it yet.

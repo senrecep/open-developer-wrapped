@@ -46,6 +46,19 @@ describe('audited actions', () => {
     expect(all).not.toContain(ADMIN.email);
   });
 
+  it('writes no row for an anonymous caller: sign-out without a session and setup with a wrong token', async () => {
+    const { h } = harness();
+    const before = auditRows(h.handle).length;
+    for (let i = 0; i < 5; i++) expect((await h.post('/api/auth/sign-out', {})).status).toBeLessThan(500);
+    const wrong = await h.post('/api/setup/admin', { setupToken: 'not-the-setup-token', ...ADMIN });
+    expect(wrong.status).toBe(401);
+    expect(auditRows(h.handle)).toHaveLength(before);
+    // A signed-in sign-out is still recorded.
+    const cookie = await h.signIn();
+    expect((await h.post('/api/auth/sign-out', {}, cookie)).status).toBe(200);
+    expect(rowsOf(h, 'auth.logout')).toEqual([expect.objectContaining({ outcome: 'ok', actor_kind: 'owner' })]);
+  });
+
   it('records settings changes and refused ones as denied', async () => {
     const { h } = harness();
     const cookie = await h.signIn();

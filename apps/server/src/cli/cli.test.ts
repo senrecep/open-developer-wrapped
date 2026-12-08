@@ -73,7 +73,15 @@ describe('odw admin create', () => {
     expect(second.code).toBe(2);
     expect(second.stderr).toContain('already exists');
     withDb((h) => expect(users.countAll(h.db)).toBe(1));
-    // Both attempts are audited as `system` (no request), the second as denied; no row names the email.
+    // The audit log is off by default (ODW_AUDIT): no row.
+    withDb((h) => expect(h.sqlite.prepare('SELECT count(*) AS n FROM audit_events').get()).toEqual({ n: 0 }));
+  });
+
+  it('with ODW_AUDIT=on, audits both attempts as `system`, the second as denied', async () => {
+    env['ODW_AUDIT'] = 'on';
+    expect((await run(['admin', 'create', '--name', 'Admin', '--email', 'admin@example.com'], `${PASSWORD}\n`)).code).toBe(0);
+    expect((await run(['admin', 'create', '--name', 'Other', '--email', 'other@example.com'], `${PASSWORD}\n`)).code).toBe(2);
+    // No row names the email.
     withDb((h) => {
       const audit = h.sqlite.prepare("SELECT actor_kind, outcome, target_id, detail_json FROM audit_events WHERE action = 'admin.create' ORDER BY ts, id").all();
       const id = (h.sqlite.prepare('SELECT id FROM "user"').get() as { id: string }).id;
@@ -85,12 +93,20 @@ describe('odw admin create', () => {
     });
   });
 
-  it('creates no account when the audit row cannot be written', async () => {
+  it('with ODW_AUDIT=on, creates no account when the audit row cannot be written', async () => {
+    env['ODW_AUDIT'] = 'on';
     withDb((h) => h.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END"));
     const r = await run(['admin', 'create', '--name', 'Admin', '--email', 'admin@example.com'], `${PASSWORD}\n`);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain('audit log could not be written');
     withDb((h) => expect(users.countAll(h.db)).toBe(0));
+  });
+
+  it('with the audit log off, ignores a broken audit table and creates the account', async () => {
+    withDb((h) => h.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END"));
+    const r = await run(['admin', 'create', '--name', 'Admin', '--email', 'admin@example.com'], `${PASSWORD}\n`);
+    expect(r.code, r.stderr).toBe(0);
+    withDb((h) => expect(users.countAll(h.db)).toBe(1));
   });
 
   it('rejects invalid input by field name without echoing values and creates nothing', async () => {

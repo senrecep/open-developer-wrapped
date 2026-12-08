@@ -7,6 +7,8 @@ export const AUDIT_ACTIONS = [
   'auth.login',
   'auth.logout',
   'admin.create',
+  // Reserved for the plan §11 vocabulary: no code path changes a role yet (a self-host instance has only the owner),
+  // so nothing writes it. The future role-change route must audit with it.
   'user.role_change',
   'connection.add',
   'connection.remove',

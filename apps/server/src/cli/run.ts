@@ -151,10 +151,10 @@ async function adminCreate(args: string[], io: CliIo): Promise<number> {
 
   const handle = openDb(io);
   try {
-    // Fail-closed audit (plan §11): the row is written first (actor `system`: no request context); without it no
-    // account is created. No client address exists here, so the audit log needs no key from the key file.
+    // Fail-closed audit (plan §11) with ODW_AUDIT=on: the row is written first (actor `system`: no request context);
+    // without it no account is created. No client address exists here, so the audit log needs no key from the key file.
     const logger = createLogger({ level: 'error', destination: { write: (s: string) => write(io.stderr, s) } });
-    const audit = createAuditLog({ sqlite: handle.sqlite, logger });
+    const audit = createAuditLog({ sqlite: handle.sqlite, logger, enabled: loadConfig(io.env, io.cwd).config.capabilities.audit });
     let entry: AuditEntry;
     try {
       entry = audit.begin({ action: 'admin.create', target: { kind: 'user' }, detail: { via: 'cli' } });

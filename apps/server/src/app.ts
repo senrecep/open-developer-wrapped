@@ -86,6 +86,7 @@ export function createApp(deps: AppDeps): Hono {
       publicGuards,
       lifecycle: { ...deps.lifecycle, secureCookies: config.secure },
       busyIs503: (config.capabilities?.processRole ?? 'all') !== 'all',
+      ...(config.capabilities !== undefined ? { auditEnabled: config.capabilities.audit } : {}),
       auditRawIp: config.capabilities?.auditRawIp === true,
     }),
   );

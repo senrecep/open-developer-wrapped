@@ -23,10 +23,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 - New environment variables `ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, `ODW_PROCESS_ROLE`, `ODW_OWNER_PROFILE_SLUG`
   and `ODW_ANALYTICS_SINK` are reserved for a later hosted mode. They are validated at startup (an invalid value stops
   the server with an error naming the variable) but not used yet; the defaults keep the current behavior.
-  `ODW_PROCESS_ROLE` and `ODW_ANALYTICS_SINK` are now used, see "Added".
-- **Behavior change:** "Delete everything" no longer empties the new audit log. Its rows stay, with every account id
-  replaced by a keyed, non-reversible tombstone, so no row names the deleted account. Raw audit addresses are deleted.
-  See [docs/privacy.md](docs/privacy.md), "Audit log".
+  `ODW_PROCESS_ROLE` and `ODW_ANALYTICS_SINK` are now used, and `ODW_PUBLIC_LOOKUP=on` or `ODW_PUBLIC_SIGNUP=on`
+  turns the audit log on (`ODW_AUDIT`), see "Added".
 - Re-attributing commits after an alias change (adding, confirming or rejecting an alias) no longer runs as one
   database transaction: it writes in page-sized steps, so web requests never wait long behind it. It is therefore no
   longer atomic. If it stops part-way (a crash or restart), the dashboard can show some commits attributed under the
@@ -47,15 +45,17 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   `docker/compose.split.yaml` overlay runs both, and `docker/compose.split-backup.yaml` gives its worker the scheduled
   backups of `docker/compose.backup.yaml`. The default (`all`, one process) is unchanged. See
   [docs/docker.md](docs/docker.md), "Separate web and worker processes".
-- Audit log of security-relevant actions: sign-in and sign-out, admin account creation (setup wizard and
-  `odw admin create`), adding and removing a connection, a connection needing re-authorization, data export,
-  "Delete everything", publishing and unpublishing a public page, and settings changes. Each action writes its audit
-  row first; if that row cannot be written the action is not carried out and the API answers
-  `503 {"error": "audit_unavailable"}` (the connection sign-in flow returns with that error, `odw admin create` exits
-  with an error). Rows hold a keyed hash of the client address, never the address itself, and are kept for 12 months.
-  The owner reads them with `GET /api/owner/audit` (filters and paging in
-  [docs/env-reference.md](docs/env-reference.md), "Audit log API"). New variable `ODW_AUDIT_RAW_IP` (default `off`)
-  also keeps raw client addresses for 30 days. See [docs/privacy.md](docs/privacy.md), "Audit log".
+- Optional audit log of security-relevant actions, off by default: new variable `ODW_AUDIT` (`off`; turned on by
+  `ODW_PUBLIC_LOOKUP` or `ODW_PUBLIC_SIGNUP`). With `ODW_AUDIT=on` it records sign-in and sign-out, admin account
+  creation (setup wizard and `odw admin create`), adding and removing a connection, a connection needing
+  re-authorization, data export, "Delete everything", publishing and unpublishing a public page, and settings
+  changes. Each action writes its audit row first; if that row cannot be written the action is not carried out and
+  the API answers `503 {"error": "audit_unavailable"}` (the connection sign-in flow returns with that error,
+  `odw admin create` exits with an error). Rows hold a keyed hash of the client address, never the address itself,
+  and are kept for 12 months; "Delete everything" keeps them with every account id replaced by a keyed tombstone. The
+  owner reads them with `GET /api/owner/audit` (filters and paging in [docs/env-reference.md](docs/env-reference.md),
+  "Audit log API"). New variable `ODW_AUDIT_RAW_IP` (default `off`, only with `ODW_AUDIT=on`) also keeps raw client
+  addresses for 30 days. With the default `off` nothing changes. See [docs/privacy.md](docs/privacy.md), "Audit log".
 - Optional first-party analytics: `ODW_ANALYTICS_SINK=umami` with `ODW_UMAMI_URL` and `ODW_UMAMI_WEBSITE_ID` sends a
   few fixed funnel events (report view, share click, sign-in start and finish) from the browser to `POST /_e` on the
   server, which forwards them to your Umami instance without the visitor's address or browser string. Browsers with

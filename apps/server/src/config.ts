@@ -68,7 +68,7 @@ export interface ServerConfig {
   commitWalkMaxPages: number | null;
   /**
    * Hosted-mode capability flags (ODW_PUBLIC_LOOKUP, ODW_PUBLIC_SIGNUP, ODW_PROCESS_ROLE, ODW_OWNER_PROFILE_SLUG,
-   * ODW_ANALYTICS_SINK with ODW_UMAMI_URL / ODW_UMAMI_WEBSITE_ID, ODW_AUDIT_RAW_IP), plus the process-role tuning (ODW_DB_BUSY_TIMEOUT_MS, ODW_WORKER_HEALTH_PORT). All default to
+   * ODW_ANALYTICS_SINK with ODW_UMAMI_URL / ODW_UMAMI_WEBSITE_ID, ODW_AUDIT, ODW_AUDIT_RAW_IP), plus the process-role tuning (ODW_DB_BUSY_TIMEOUT_MS, ODW_WORKER_HEALTH_PORT). All default to
    * the self-host behaviour.
    */
   capabilities: Capabilities;
@@ -106,7 +106,15 @@ export interface Capabilities {
    * when the sink is off.
    */
   umami: UmamiTarget | null;
-  /** ODW_AUDIT_RAW_IP=on|off (default off): also store each audited request's raw client address for 30 days. */
+  /**
+   * ODW_AUDIT=on|off: write the audit log (plan §16a). Default off, so a self-hosted instance behaves like v1.2.5; on by
+   * default, and required, when ODW_PUBLIC_LOOKUP or ODW_PUBLIC_SIGNUP is on (audit is mandatory before sign-up).
+   */
+  audit: boolean;
+  /**
+   * ODW_AUDIT_RAW_IP=on|off (default off): also store each audited request's raw client address for 30 days. Only
+   * valid with the audit log on.
+   */
   auditRawIp: boolean;
   /**
    * ODW_DB_BUSY_TIMEOUT_MS: how long a database write waits for another process's write before failing, 0-60,000.
@@ -166,6 +174,7 @@ const envSchema = z.object({
   ODW_ANALYTICS_SINK: optionalString,
   ODW_UMAMI_URL: optionalString,
   ODW_UMAMI_WEBSITE_ID: optionalString,
+  ODW_AUDIT: optionalString,
   ODW_AUDIT_RAW_IP: optionalString,
   ODW_DB_BUSY_TIMEOUT_MS: optionalString,
   ODW_WORKER_HEALTH_PORT: optionalString,
@@ -265,14 +274,23 @@ function parseCapabilities(e: z.infer<typeof envSchema>): Capabilities {
   } else if (e.ODW_UMAMI_URL !== undefined || e.ODW_UMAMI_WEBSITE_ID !== undefined) {
     throw new ConfigError('ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID are only valid with ODW_ANALYTICS_SINK=umami');
   }
+  const publicLookup = parseChoice('ODW_PUBLIC_LOOKUP', e.ODW_PUBLIC_LOOKUP, ['on', 'off'], 'off') === 'on';
+  const publicSignup = parseChoice('ODW_PUBLIC_SIGNUP', e.ODW_PUBLIC_SIGNUP, ['on', 'off'], 'off') === 'on';
+  const audit = parseChoice('ODW_AUDIT', e.ODW_AUDIT, ['on', 'off'], publicLookup || publicSignup ? 'on' : 'off') === 'on';
+  if (!audit && (publicLookup || publicSignup)) {
+    throw new ConfigError('ODW_AUDIT=off is not allowed with ODW_PUBLIC_LOOKUP or ODW_PUBLIC_SIGNUP: public features need the audit log');
+  }
+  const auditRawIp = parseChoice('ODW_AUDIT_RAW_IP', e.ODW_AUDIT_RAW_IP, ['on', 'off'], 'off') === 'on';
+  if (auditRawIp && !audit) throw new ConfigError('ODW_AUDIT_RAW_IP=on is only valid with ODW_AUDIT=on');
   return {
-    publicLookup: parseChoice('ODW_PUBLIC_LOOKUP', e.ODW_PUBLIC_LOOKUP, ['on', 'off'], 'off') === 'on',
-    publicSignup: parseChoice('ODW_PUBLIC_SIGNUP', e.ODW_PUBLIC_SIGNUP, ['on', 'off'], 'off') === 'on',
+    publicLookup,
+    publicSignup,
     processRole,
     ownerProfileSlug: slug ?? null,
     analyticsSink,
     umami,
-    auditRawIp: parseChoice('ODW_AUDIT_RAW_IP', e.ODW_AUDIT_RAW_IP, ['on', 'off'], 'off') === 'on',
+    audit,
+    auditRawIp,
     dbBusyTimeoutMs: parseIntegerVar(
       'ODW_DB_BUSY_TIMEOUT_MS',
       e.ODW_DB_BUSY_TIMEOUT_MS,

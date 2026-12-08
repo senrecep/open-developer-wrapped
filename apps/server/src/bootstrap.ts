@@ -201,9 +201,11 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     const auth = servesHttp ? createAuth({ db: handle.db, publicOrigin: config.publicOrigin, secret: sessionSecret, logger }) : null;
 
     // Audit log (plan §11): client addresses and erased account ids are hashed with keys derived from the master key.
+    // ODW_AUDIT=off (the self-host default) writes no row and refuses nothing, as in v1.2.5.
     const audit = createAuditLog({
       sqlite: handle.sqlite,
       logger,
+      enabled: config.capabilities.audit,
       now: () => new Date(wiring.clock.now()),
       rawIp: config.capabilities.auditRawIp,
       keys: hmacAuditKeys(keys.active.subKey('auditIp'), keys.active.subKey('auditTombstone')),
@@ -372,6 +374,13 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
             logger: logger.child({ component: 'analytics' }),
           })
         : undefined;
+    if (analytics !== undefined) {
+      // Every event reaches Umami from this server with a non-browser User-Agent, which Umami's bot check rejects.
+      logger.info(
+        { event: 'analytics.umami_enabled' },
+        'analytics events are forwarded to Umami; the Umami instance needs DISABLE_BOT_CHECK=1 or it drops every event',
+      );
+    }
 
     const app = createApp({
       config,

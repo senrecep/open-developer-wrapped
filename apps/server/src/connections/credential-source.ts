@@ -19,6 +19,7 @@ import {
   type TokenSet,
 } from '@odw/provider-sdk';
 import { AuditUnavailableError, type AuditEntry, type AuditLog } from '../audit/audit-log.js';
+import { isSqliteBusy } from '../db-busy.js';
 import { openCredential, sealCredential, type Keyring } from '../secrets/index.js';
 import { credentialVersion, type ConnectionRecord, type ConnectionStore, type CredentialRowStore } from './ports.js';
 import { createSecret } from './secret.js';
@@ -194,7 +195,9 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
         detail: { reason: refreshRevoked ? 'refresh_revoked' : 'refresh_failed' },
       });
     } catch (err) {
-      if (err instanceof AuditUnavailableError) return new ProviderFailure({ kind: 'Transient', retryable: true });
+      // No audit row (unavailable, or another process holds the write lock): the status is not changed and the
+      // caller retries later, like any transient failure.
+      if (err instanceof AuditUnavailableError || isSqliteBusy(err)) return new ProviderFailure({ kind: 'Transient', retryable: true });
       throw err;
     }
     let changed: boolean;
