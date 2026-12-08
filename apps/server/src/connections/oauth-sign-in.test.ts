@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createLoginTokenReader } from './login-tokens.js';
+import { CONTENT_SECURITY_POLICY, HSTS, PERMISSIONS_POLICY } from '../http/security.js';
 import { LOGIN_PROVIDER_IDS, socialProvidersConfig, syntheticLoginEmail, type LoginProviderClient } from '../providers.js';
 import { createKeyring, MasterKey, oauthTokenCipher, parseOAuthTokenEnvelope, type Keyring } from '../secrets/index.js';
 import { GITHUB_ID, GITLAB_ID, oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
@@ -211,4 +212,32 @@ describe('OAuth sign-in: identities, roles and sign-up', () => {
 
 it('fixture ids match the registered sign-in providers', () => {
   expect([GH, GL]).toEqual([GITHUB_ID, GITLAB_ID]);
+});
+
+describe('OAuth sign-in: security headers (P1.5-e)', () => {
+  function expectHeaders(res: Response, label: string) {
+    expect(res.headers.get('content-security-policy'), label).toBe(CONTENT_SECURITY_POLICY);
+    expect(res.headers.get('x-content-type-options'), label).toBe('nosniff');
+    expect(res.headers.get('referrer-policy'), label).toBe('no-referrer');
+    expect(res.headers.get('x-frame-options'), label).toBe('DENY');
+    expect(res.headers.get('permissions-policy'), label).toBe(PERMISSIONS_POLICY);
+    expect(res.headers.get('strict-transport-security'), label).toBe(HSTS);
+  }
+
+  it('the sign-in start, the provider callback redirect, the app HTML and the API all carry CSP and the security headers', async () => {
+    const { h: hh } = harness({ signUp: true });
+    await hh.signIn();
+    state.identity = { id: 7, login: 'octocat', email: null, accessToken: 'csp-token' };
+    const { start, callback } = await signInWith(hh, GH);
+    expectHeaders(start, 'POST /api/auth/sign-in/social');
+    // The redirect still works under the policy: a 302 back into the app with a session cookie.
+    expect(callback.status).toBe(302);
+    expect(new URL(callback.headers.get('location')!, hh.origin).origin).toBe(hh.origin);
+    expect(callback.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(true);
+    expectHeaders(callback, 'GET /api/auth/callback');
+    const html = await hh.get('/login');
+    expect(html.headers.get('content-type') ?? '').toContain('text/html');
+    expectHeaders(html, 'GET /login');
+    expectHeaders(await hh.get('/api/me'), 'GET /api/me');
+  });
 });

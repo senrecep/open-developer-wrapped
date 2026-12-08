@@ -18,6 +18,7 @@ import { ANALYTICS_USER_AGENT, createUmamiForwarder, umamiPayload } from './umam
 
 const UMAMI = { url: 'https://umami.example.com', websiteId: '00000000-0000-4000-8000-000000000001' };
 
+import { CONTENT_SECURITY_POLICY, PERMISSIONS_POLICY } from '../http/security.js';
 const server = setupServer();
 const outbound: string[] = [];
 server.events.on('request:start', ({ request }) => void outbound.push(request.url));
@@ -244,5 +245,24 @@ describe('Umami forwarding', () => {
       payload: { website: UMAMI.websiteId, hostname: 'wrapped.example.com', url: '/', name: 'login_done' },
     });
     expect(parseAnalyticsEvent({ e: 'share_click', t: 'docs' })).toEqual({ name: 'share_click' });
+  });
+});
+
+describe('security headers on the beacon (P1.5-e)', () => {
+  it('still accepts an allow-listed event and answers with the full security header set', async () => {
+    const rec = recorder();
+    const h = harness(rec);
+    const res = await h.request('/_e', {
+      method: 'POST',
+      headers: { origin: h.origin, 'content-type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({ e: 'landing_view' }),
+    });
+    expect(res.status).toBe(204);
+    expect(rec.events).toHaveLength(1);
+    expect(res.headers.get('content-security-policy')).toBe(CONTENT_SECURITY_POLICY);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('permissions-policy')).toBe(PERMISSIONS_POLICY);
   });
 });
