@@ -189,8 +189,14 @@ export const account = sqliteTable(
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
       .$onUpdate(() => new Date())
       .notNull(),
+    /**
+     * ODW column (not Better Auth's): when ODW last used this row's stored OAuth token. Null until first use; the
+     * unused-token sweep then falls back to `updated_at` (the last sign-in that wrote the token).
+     */
+    tokenLastUsedAt: integer('token_last_used_at', { mode: 'timestamp_ms' }),
   },
-  (t) => [index('account_userId_idx').on(t.userId)],
+  // One row per external account: two concurrent OAuth callbacks for the same provider account cannot create two.
+  (t) => [index('account_userId_idx').on(t.userId), uniqueIndex('account_provider_account_unique').on(t.providerId, t.accountId)],
 );
 
 export const verification = sqliteTable(
