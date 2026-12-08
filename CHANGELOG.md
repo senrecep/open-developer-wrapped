@@ -9,6 +9,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-08
+
 ### Fixed
 
 - Deleting data (disconnect with **Delete data**, deleting a Wrapped, `odw credentials purge`) no longer assumes the
