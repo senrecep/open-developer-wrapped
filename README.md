@@ -10,7 +10,7 @@ provider cannot supply a number, the app says so instead of estimating it.
 
 ## Status
 
-**v1.2.3 covers P1-P8 and the Climate Record redesign with opt-in public pages: GitHub (github.com and GitHub Enterprise Server 3.9+), Bitbucket Cloud and GitLab (GitLab.com and self-managed 16.0+), the dashboard, Wrapped, share/export, self-hosting, co-authored commits, the commit walk cost cap, large-repository filtered mode, and password-confirmed account security (passkeys, password change, sign out other sessions), and several GitHub fine-grained tokens per account, one per resource owner.**
+**v1.2.4 covers P1-P8 and the Climate Record redesign with opt-in public pages: GitHub (github.com and GitHub Enterprise Server 3.9+), Bitbucket Cloud and GitLab (GitLab.com and self-managed 16.0+), the dashboard, Wrapped, share/export, self-hosting, co-authored commits, the commit walk cost cap, large-repository filtered mode, and password-confirmed account security (passkeys, password change, sign out other sessions), and several GitHub fine-grained tokens per account, one per resource owner.**
 
 Changes per release are in [CHANGELOG.md](CHANGELOG.md). The approved design and every phase's amendments are in
 [docs/RESEARCH_AND_ARCHITECTURE_REPORT.md](docs/RESEARCH_AND_ARCHITECTURE_REPORT.md).
