@@ -227,4 +227,19 @@ describe('a user session cannot trigger owner actions', () => {
       { email: PLAIN_USER.email, role: 'user' },
     ]);
   });
+
+  // The route walk only sees Hono routes; Better Auth's own endpoints sit behind the `/api/auth/*` allow-list entry,
+  // where AUTH_ALLOWED_ROUTES answers everything but sign-in, session and sign-out with 404.
+  it('cannot promote itself to owner through Better Auth update-user', async () => {
+    const h = createP2Harness();
+    harnesses.push(h);
+    const { plain } = await signInBoth(h);
+    const res = await h.post('/api/auth/update-user', { name: 'Octo Renamed', role: 'owner' }, plain);
+    expect(res.status).toBe(404);
+    const rows = h.handle.db.select({ email: user.email, role: user.role }).from(user).all();
+    expect(rows.find((r) => r.email === PLAIN_USER.email)?.role).toBe('user');
+    const session = (await (await probe(h, 'GET', '/api/auth/get-session', plain)).json()) as { user: { role: string } };
+    expect(session.user.role).toBe('user');
+    expect((await probe(h, 'GET', '/api/me', plain)).status).toBe(403);
+  });
 });
