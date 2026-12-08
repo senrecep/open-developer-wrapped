@@ -299,6 +299,8 @@ describe('loadConfig', () => {
         processRole: 'all',
         ownerProfileSlug: null,
         analyticsSink: 'off',
+        dbBusyTimeoutMs: 5_000,
+        workerHealthPort: null,
       });
     });
 
@@ -310,6 +312,8 @@ describe('loadConfig', () => {
         processRole: 'all',
         ownerProfileSlug: null,
         analyticsSink: 'off',
+        dbBusyTimeoutMs: 5_000,
+        workerHealthPort: null,
       });
     });
 
@@ -321,6 +325,8 @@ describe('loadConfig', () => {
         processRole: 'worker',
         ownerProfileSlug: 'octocat',
         analyticsSink: 'umami',
+        dbBusyTimeoutMs: 5_000,
+        workerHealthPort: null,
       });
       expect(loadConfig({ ODW_PROCESS_ROLE: 'web', ODW_PUBLIC_LOOKUP: 'off' }, '/').config.capabilities).toMatchObject({ processRole: 'web', publicLookup: false });
       expect(loadConfig({ ODW_OWNER_PROFILE_SLUG: 'example-org-2' }, '/').config.capabilities.ownerProfileSlug).toBe('example-org-2');
@@ -340,6 +346,26 @@ describe('loadConfig', () => {
     ])('rejects %j', (env, fragment) => {
       expect(() => loadConfig(env, '/')).toThrow(ConfigError);
       expect(() => loadConfig(env, '/')).toThrow(fragment);
+    });
+
+    it('gives role web a short database busy timeout and lets ODW_DB_BUSY_TIMEOUT_MS override it', () => {
+      const caps = (env: Record<string, string>) => loadConfig(env, '/').config.capabilities;
+      expect(caps({}).dbBusyTimeoutMs).toBe(5_000);
+      expect(caps({ ODW_PROCESS_ROLE: 'worker' }).dbBusyTimeoutMs).toBe(5_000);
+      expect(caps({ ODW_PROCESS_ROLE: 'web' }).dbBusyTimeoutMs).toBe(250);
+      expect(caps({ ODW_PROCESS_ROLE: 'web', ODW_DB_BUSY_TIMEOUT_MS: '1000' }).dbBusyTimeoutMs).toBe(1_000);
+      expect(caps({ ODW_DB_BUSY_TIMEOUT_MS: '0' }).dbBusyTimeoutMs).toBe(0);
+      expect(() => caps({ ODW_DB_BUSY_TIMEOUT_MS: '60001' })).toThrow('ODW_DB_BUSY_TIMEOUT_MS must be between 0 and 60000');
+      expect(() => caps({ ODW_DB_BUSY_TIMEOUT_MS: 'soon' })).toThrow('ODW_DB_BUSY_TIMEOUT_MS must be an integer');
+    });
+
+    it('accepts ODW_WORKER_HEALTH_PORT only for role worker (off by default)', () => {
+      const caps = (env: Record<string, string>) => loadConfig(env, '/').config.capabilities;
+      expect(caps({ ODW_PROCESS_ROLE: 'worker' }).workerHealthPort).toBeNull();
+      expect(caps({ ODW_PROCESS_ROLE: 'worker', ODW_WORKER_HEALTH_PORT: '3001' }).workerHealthPort).toBe(3001);
+      expect(() => caps({ ODW_WORKER_HEALTH_PORT: '3001' })).toThrow('only valid with ODW_PROCESS_ROLE=worker');
+      expect(() => caps({ ODW_PROCESS_ROLE: 'web', ODW_WORKER_HEALTH_PORT: '3001' })).toThrow(ConfigError);
+      expect(() => caps({ ODW_PROCESS_ROLE: 'worker', ODW_WORKER_HEALTH_PORT: '0' })).toThrow('between 1 and 65535');
     });
 
     it('accepts a 64-character slug and never echoes a rejected value', () => {

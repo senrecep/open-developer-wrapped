@@ -23,6 +23,20 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 - New environment variables `ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, `ODW_PROCESS_ROLE`, `ODW_OWNER_PROFILE_SLUG`
   and `ODW_ANALYTICS_SINK` are reserved for a later hosted mode. They are validated at startup (an invalid value stops
   the server with an error naming the variable) but not used yet; the defaults keep the current behavior.
+  `ODW_PROCESS_ROLE` is now used, see "Added".
+
+### Added
+
+- **Experimental:** the server can run as two processes over one data volume. `ODW_PROCESS_ROLE=web` serves the web
+  app and API and queues sync jobs in the database; `ODW_PROCESS_ROLE=worker` runs the sync jobs, the sync schedule
+  and the daily maintenance and serves no public HTTP. A worker holds a renewable lease on each job, so two workers
+  never run the same job, and a job of a worker that was killed is resumed from its last stored page once its lease
+  expires (about a minute). New variables `ODW_DB_BUSY_TIMEOUT_MS` and `ODW_WORKER_HEALTH_PORT`; an optional
+  `docker/compose.split.yaml` overlay runs both. The default (`all`, one process) is unchanged. See
+  [docs/docker.md](docs/docker.md), "Separate web and worker processes".
+- `odw backup now` refuses with `the database is busy (... in progress); try again in a few minutes` (exit 1) while
+  a server running as separate web and worker processes is running its own backup or maintenance, or "Delete
+  everything". Backup files no longer carry that lock.
 
 ## [1.2.5] - 2026-12-08
 

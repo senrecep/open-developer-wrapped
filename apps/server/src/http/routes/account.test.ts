@@ -156,6 +156,24 @@ describe('POST /api/account/delete-everything', () => {
     expect(h.lock.isHeld()).toBe(false);
   });
 
+  it('looks for sync jobs again once the lock is held: a worker process may claim one in between (P1.5)', async () => {
+    const h = setup();
+    const cookie = await h.signIn();
+    const acquire = h.lock.tryAcquire.bind(h.lock);
+    // Another process claims a job between the route's first check and its lock.
+    h.lock.tryAcquire = (holder) => {
+      const release = acquire(holder);
+      enqueueJob(h.handle.db, { type: 't', dedupeKey: 'race', connectionId: null, runId: null, runAfter: '2026-07-04T00:00:00.000Z' });
+      h.handle.sqlite.prepare("UPDATE sync_job SET state = 'running'").run();
+      return release;
+    };
+    const res = await del(h, cookie, { password: ADMIN.password, confirm: DELETE_CONFIRMATION });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'sync_running' });
+    expect(h.lock.isHeld()).toBe(false);
+    expect((h.handle.sqlite.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n).toBe(1);
+  });
+
   it('refuses with 409 export_running while an export is still streaming, and deletes nothing', async () => {
     const h = setup();
     const cookie = await h.signIn();

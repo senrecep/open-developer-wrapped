@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { startServer, type RunningServer } from './bootstrap.js';
-import { ConfigError, loadConfig } from './config.js';
+import { SchemaWaitTimeoutError, startServer, type RunningServer } from './bootstrap.js';
+import { ConfigError, loadConfig, type ProcessRole } from './config.js';
 import { createLogger } from './logger.js';
 import { ProviderConfigError } from './providers.js';
 import { KeyBootstrapError } from './secrets/index.js';
@@ -11,6 +11,16 @@ export { startServer, type RunningServer } from './bootstrap.js';
 export { loadConfig, type SecretEnv, type ServerConfig } from './config.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+/**
+ * Role `worker` (P1.5): running jobs stop at their next page boundary and hand their lease back, which can take a
+ * provider request's full timeout. docker/compose.split.yaml gives the container a longer stop_grace_period.
+ */
+export const WORKER_SHUTDOWN_TIMEOUT_MS = 60_000;
+
+/** How long a graceful stop may take before the process exits anyway. */
+export function shutdownTimeoutMs(role: ProcessRole): number {
+  return role === 'worker' ? WORKER_SHUTDOWN_TIMEOUT_MS : SHUTDOWN_TIMEOUT_MS;
+}
 
 /** Process entry point: parse env, start the server, stop gracefully on SIGINT/SIGTERM. */
 export async function main(): Promise<void> {
@@ -34,6 +44,9 @@ export async function main(): Promise<void> {
       // Same shape as a ConfigError: the message names the variable and the provider's reason, never the value.
       logger.fatal({ event: 'provider.config_invalid', provider: err.providerId }, err.message);
       process.stderr.write(`odw: ${err.message}\n`);
+    } else if (err instanceof SchemaWaitTimeoutError) {
+      logger.fatal({ event: 'worker.schema_wait_timeout' }, err.message);
+      process.stderr.write(`odw: ${err.message}\n`);
     } else if (err instanceof KeyBootstrapError) {
       // Operator-facing message: keyIds and paths only.
       logger.fatal({ event: 'key.bootstrap_failed', code: err.code }, err.message);
@@ -53,7 +66,7 @@ export async function main(): Promise<void> {
     const timer = setTimeout(() => {
       logger.warn({ event: 'server.stop_timeout' }, 'graceful shutdown timed out; exiting');
       process.exit(1);
-    }, SHUTDOWN_TIMEOUT_MS);
+    }, shutdownTimeoutMs(config.capabilities.processRole));
     timer.unref();
     void server.close().then(() => {
       logger.info({ event: 'server.stopped' }, 'stopped');

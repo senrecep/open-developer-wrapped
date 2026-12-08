@@ -68,7 +68,8 @@ export interface ServerConfig {
   commitWalkMaxPages: number | null;
   /**
    * Hosted-mode capability flags (ODW_PUBLIC_LOOKUP, ODW_PUBLIC_SIGNUP, ODW_PROCESS_ROLE, ODW_OWNER_PROFILE_SLUG,
-   * ODW_ANALYTICS_SINK). All default to the self-host behaviour; nothing reads them yet.
+   * ODW_ANALYTICS_SINK), plus the process-role tuning (ODW_DB_BUSY_TIMEOUT_MS, ODW_WORKER_HEALTH_PORT). All default to
+   * the self-host behaviour.
    */
   capabilities: Capabilities;
 }
@@ -90,7 +91,18 @@ export interface Capabilities {
   ownerProfileSlug: string | null;
   /** ODW_ANALYTICS_SINK=off|umami (default off). */
   analyticsSink: AnalyticsSink;
+  /**
+   * ODW_DB_BUSY_TIMEOUT_MS: how long a database write waits for another process's write before failing, 0-60,000.
+   * Default 5,000 (the v1.2.5 value); 250 for role `web`, which answers 503 + Retry-After instead of hanging.
+   */
+  dbBusyTimeoutMs: number;
+  /** ODW_WORKER_HEALTH_PORT: role `worker` only, an internal /health/live and /health/ready port; null (off) when unset. */
+  workerHealthPort: number | null;
 }
+
+/** SQLite busy_timeout of roles `all` and `worker` (the v1.2.5 value) and of role `web`. */
+export const DEFAULT_DB_BUSY_TIMEOUT_MS = 5_000;
+export const WEB_DB_BUSY_TIMEOUT_MS = 250;
 
 /** Lowercase letters, digits and inner hyphens, 1-64 characters. */
 const OWNER_PROFILE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -134,6 +146,8 @@ const envSchema = z.object({
   ODW_PROCESS_ROLE: optionalString,
   ODW_OWNER_PROFILE_SLUG: optionalString,
   ODW_ANALYTICS_SINK: optionalString,
+  ODW_DB_BUSY_TIMEOUT_MS: optionalString,
+  ODW_WORKER_HEALTH_PORT: optionalString,
 });
 
 export class ConfigError extends Error {
@@ -212,12 +226,26 @@ function parseCapabilities(e: z.infer<typeof envSchema>): Capabilities {
   if (slug !== undefined && !OWNER_PROFILE_SLUG_RE.test(slug)) {
     throw new ConfigError('ODW_OWNER_PROFILE_SLUG must be 1-64 lowercase letters, digits or inner hyphens');
   }
+  const processRole = parseChoice('ODW_PROCESS_ROLE', e.ODW_PROCESS_ROLE, PROCESS_ROLES, 'all');
+  const workerHealthPort =
+    e.ODW_WORKER_HEALTH_PORT === undefined ? null : parseIntegerVar('ODW_WORKER_HEALTH_PORT', e.ODW_WORKER_HEALTH_PORT, 0, 1, 65_535);
+  if (workerHealthPort !== null && processRole !== 'worker') {
+    throw new ConfigError('ODW_WORKER_HEALTH_PORT is only valid with ODW_PROCESS_ROLE=worker');
+  }
   return {
     publicLookup: parseChoice('ODW_PUBLIC_LOOKUP', e.ODW_PUBLIC_LOOKUP, ['on', 'off'], 'off') === 'on',
     publicSignup: parseChoice('ODW_PUBLIC_SIGNUP', e.ODW_PUBLIC_SIGNUP, ['on', 'off'], 'off') === 'on',
-    processRole: parseChoice('ODW_PROCESS_ROLE', e.ODW_PROCESS_ROLE, PROCESS_ROLES, 'all'),
+    processRole,
     ownerProfileSlug: slug ?? null,
     analyticsSink: parseChoice('ODW_ANALYTICS_SINK', e.ODW_ANALYTICS_SINK, ANALYTICS_SINKS, 'off'),
+    dbBusyTimeoutMs: parseIntegerVar(
+      'ODW_DB_BUSY_TIMEOUT_MS',
+      e.ODW_DB_BUSY_TIMEOUT_MS,
+      processRole === 'web' ? WEB_DB_BUSY_TIMEOUT_MS : DEFAULT_DB_BUSY_TIMEOUT_MS,
+      0,
+      60_000,
+    ),
+    workerHealthPort,
   };
 }
 

@@ -23,6 +23,9 @@ type Service = {
   environment?: Record<string, string | null>;
   volumes?: Volume[];
   logging?: { driver?: string; options?: Record<string, string> };
+  stop_grace_period?: string;
+  deploy?: { update_config?: { order?: string } };
+  healthcheck?: { test?: string[] };
 };
 type Config = { services: Record<string, Service>; volumes?: Record<string, unknown> };
 
@@ -32,6 +35,7 @@ const OVERLAYS = {
   backup: ['docker/compose.backup.yaml'],
   litestream: ['docker/compose.litestream.yaml'],
   all: ['docker/compose.caddy.yaml', 'docker/compose.backup.yaml', 'docker/compose.litestream.yaml'],
+  split: ['docker/compose.split.yaml'],
 } as const;
 
 /** Only the variables the overlays need, plus what docker itself needs; host ODW_* values never leak in. */
@@ -116,6 +120,33 @@ describe.runIf(hasDocker)('docker compose config', () => {
     const extra = Object.fromEntries(PROVIDER_VARS.map((k) => [k, `synthetic-${k.toLowerCase()}`]));
     const env = config(OVERLAYS.base, controlledEnv(extra)).services.odw?.environment ?? {};
     for (const key of PROVIDER_VARS) expect(env[key], key).toBe(`synthetic-${key.toLowerCase()}`);
+  });
+
+  it('split: only the web service publishes a port; the worker shares the volumes and stops gracefully', () => {
+    const { services } = resolved.split;
+    expect(Object.keys(services).sort()).toEqual(['odw', 'odw-worker']);
+    const web = services.odw;
+    const worker = services['odw-worker'];
+    expect(JSON.stringify(web?.ports)).toContain('"host_ip":"127.0.0.1"');
+    expect(web?.environment?.['ODW_PROCESS_ROLE']).toBe('web');
+    expect(worker?.ports ?? []).toEqual([]);
+    expect(worker?.environment?.['ODW_PROCESS_ROLE']).toBe('worker');
+    expectHardened(worker, 'odw-worker');
+    expect(worker?.cap_add ?? []).toEqual([]);
+    expect(targets(worker)).toEqual(expect.arrayContaining(['/data', '/secrets']));
+    expect(worker?.volumes?.find((v) => v.target === '/data')?.source).toBe(web?.volumes?.find((v) => v.target === '/data')?.source);
+    expect(worker?.volumes?.find((v) => v.target === '/secrets')?.source).toBe(web?.volumes?.find((v) => v.target === '/secrets')?.source);
+    const grace = worker?.stop_grace_period ?? '';
+    const seconds = /^(?:(\d+)m)?(?:(\d+)s)?$/.exec(grace);
+    expect(seconds, grace).not.toBeNull();
+    expect(Number(seconds?.[1] ?? 0) * 60 + Number(seconds?.[2] ?? 0)).toBeGreaterThanOrEqual(30);
+    expect(worker?.deploy?.update_config?.order).toBe('stop-first');
+    expect(JSON.stringify(worker?.healthcheck?.test)).toContain('/health/live');
+  });
+
+  it('base: the default compose has no worker service and no process role', () => {
+    expect(resolved.base.services['odw-worker']).toBeUndefined();
+    expect(resolved.base.services.odw?.environment?.['ODW_PROCESS_ROLE']).toBeUndefined();
   });
 
   it('caddy: odw has no host port and the public URL uses ODW_DOMAIN over https', () => {

@@ -17,7 +17,7 @@ import type { SetupToken } from './setup-token.js';
 export type { KeyInfo, P2Deps } from './http/api.js';
 
 export interface AppDeps {
-  config: Pick<ServerConfig, 'publicOrigin' | 'secure' | 'allowedHosts' | 'webDist'> & Partial<Pick<ServerConfig, 'trustedProxies'>>;
+  config: Pick<ServerConfig, 'publicOrigin' | 'secure' | 'allowedHosts' | 'webDist'> & Partial<Pick<ServerConfig, 'trustedProxies' | 'capabilities'>>;
   handle: DatabaseHandle;
   auth: OdwAuth;
   /** keyId, source and path of the active master key. The key itself never reaches the HTTP layer. */
@@ -88,11 +88,34 @@ export function createApp(deps: AppDeps): Hono {
   });
   app.all('*', (c) => c.json({ error: 'not_found' }, 404));
 
+  // Process role `web` (P1.5) shares the database with a worker process and waits only briefly for its write lock;
+  // a write that still finds the database busy answers 503 with Retry-After instead of failing as an internal error.
+  // Role `all` keeps the v1.2.5 behaviour.
+  const busyIs503 = (deps.config.capabilities?.processRole ?? 'all') !== 'all';
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse();
+    if (busyIs503 && isSqliteBusy(err)) {
+      logger.warn({ event: 'db.busy', req: { method: c.req.method, route: routePath(c) } }, 'database busy; the client was asked to retry');
+      c.header('Retry-After', String(BUSY_RETRY_AFTER_S));
+      return c.json({ error: 'busy' }, 503);
+    }
     logger.error({ err, req: { method: c.req.method, route: routePath(c) } }, 'unhandled error');
     return c.json({ error: 'internal' }, 500);
   });
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
   return app;
+}
+
+/** Seconds a client waits before retrying a write the database was too busy for. */
+export const BUSY_RETRY_AFTER_S = 2;
+
+/** True for SQLite's "database is locked" (SQLITE_BUSY and its extended codes), also when wrapped as a cause. */
+export function isSqliteBusy(err: unknown): boolean {
+  let e: unknown = err;
+  for (let depth = 0; depth < 5 && typeof e === 'object' && e !== null; depth++) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === 'string' && code.startsWith('SQLITE_BUSY')) return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
 }

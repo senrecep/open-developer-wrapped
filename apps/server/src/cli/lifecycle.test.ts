@@ -102,6 +102,27 @@ describe('odw backup now', () => {
     expect(existsSync(join(dir, 'backups', 'odw-2026-07-05.db'))).toBe(true);
   });
 
+  it('waits its turn while another process holds the database maintenance lock, and leaves no lock in the copy', async () => {
+    seed(dbPath);
+    withDb(dbPath, (h) =>
+      h.sqlite
+        .prepare("INSERT INTO maintenance_lock (name, holder, owner, acquired_at, expires_at) VALUES ('db', 'wipe', 'web-1', ?, ?)")
+        .run(NOW.toISOString(), new Date(NOW.getTime() + 60_000).toISOString()),
+    );
+    const busy = await run(['backup', 'now', '--dir', 'out']);
+    expect(busy.code).toBe(1);
+    expect(busy.stderr).toBe('odw: the database is busy (wipe in progress); try again in a few minutes\n');
+    expect(existsSync(join(dir, 'out', 'odw-2026-07-05.db'))).toBe(false);
+
+    withDb(dbPath, (h) => h.sqlite.prepare('DELETE FROM maintenance_lock').run());
+    const r = await run(['backup', 'now', '--dir', 'out']);
+    expect(r.code).toBe(0);
+    // The CLI let go of its own lock, and the backup carries none.
+    const locks = (path: string) => withDb(path, (h) => (h.sqlite.prepare('SELECT COUNT(*) AS n FROM maintenance_lock').get() as { n: number }).n);
+    expect(locks(dbPath)).toBe(0);
+    expect(locks(join(dir, 'out', 'odw-2026-07-05.db'))).toBe(0);
+  });
+
   it('refuses when there is no database yet (does not create one)', async () => {
     const r = await run(['backup', 'now', '--dir', 'out']);
     expect(r.code).toBe(1);

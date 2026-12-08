@@ -78,6 +78,11 @@ export function backupTo(handle: Pick<DatabaseHandle, 'sqlite'>, dir: string, no
     const copy = new Database(partial, { fileMustExist: true });
     try {
       copy.pragma('journal_mode = DELETE');
+      // A lock row is about the live database's processes (often the one writing this backup): a restored copy must
+      // not start out locked.
+      if (copy.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'maintenance_lock'").get() !== undefined) {
+        copy.prepare('DELETE FROM maintenance_lock').run();
+      }
     } finally {
       copy.close();
     }

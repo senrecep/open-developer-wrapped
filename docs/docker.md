@@ -69,7 +69,7 @@ docker compose -f docker/compose.yaml up -d --build
 ## Overlays
 
 Overlays are extra compose files that change or extend the base. Pass every file on every command, in the same order;
-they combine freely.
+they combine freely, except the experimental split overlay (see "Separate web and worker processes").
 
 ### TLS with Caddy: `docker/compose.caddy.yaml`
 
@@ -112,6 +112,34 @@ ODW_DOMAIN=odw.example.com docker compose \
   -f docker/compose.yaml -f docker/compose.caddy.yaml -f docker/compose.backup.yaml \
   up -d
 ```
+
+### Separate web and worker processes: `docker/compose.split.yaml`
+
+**Experimental and optional.** The default `docker/compose.yaml` is unchanged and still runs everything in one process
+(`ODW_PROCESS_ROLE=all`). This overlay splits the work into two containers that use the same image and share the same
+`odw-data` and `odw-secrets` volumes:
+
+```sh
+docker compose -f docker/compose.yaml -f docker/compose.split.yaml up -d --build
+```
+
+- `odw` runs with `ODW_PROCESS_ROLE=web`. It serves HTTP, is the only service that publishes a port, and migrates the
+  database at startup. "Sync now" queues a job in the database for the worker instead of running it. A write
+  that cannot get the database within `ODW_DB_BUSY_TIMEOUT_MS` (250 ms by default for `web`) gets
+  `503 Service Unavailable` with `Retry-After: 2`.
+- `odw-worker` runs with `ODW_PROCESS_ROLE=worker`. It runs the sync jobs, the sync schedule and the daily maintenance.
+  It never migrates: at startup it waits up to 5 minutes for the web process to bring the schema up to date and stops
+  with an error if that does not happen. Its `/health/live` and `/health/ready` endpoints
+  (`ODW_WORKER_HEALTH_PORT=3001`) are reachable only inside the compose network.
+- A job is leased to one worker at a time. When the worker is stopped it finishes the provider page in flight, saves
+  the job's position and hands the job back, so the overlay gives it `stop_grace_period: 90s` and
+  `update_config.order: stop-first`. If a worker is killed, the job is resumed from its saved position about a minute
+  later, when the lease runs out.
+- Maintenance, wipe and `odw backup now` take a lock in the database, so they never run at the same time in either
+  process.
+
+This overlay is not combined with `docker/compose.backup.yaml` yet. Keep the defaults unless you have a reason to
+split the processes.
 
 ## Everyday commands
 

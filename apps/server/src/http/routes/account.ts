@@ -164,6 +164,12 @@ export function accountRoutes(deps: AccountRouteDeps): Hono<ApiEnv> {
     if (deps.lock.openExports() > 0) return c.json({ error: 'export_running' }, 409);
     const release = deps.lock.tryAcquire('wipe');
     if (release === null) return c.json({ error: 'maintenance_running' }, 409);
+    // A worker process (process role `worker`) may have claimed a job between the check above and the lock; once the
+    // lock is held it claims nothing more, so this second look is final. In one process it never finds anything new.
+    if (handle.sqlite.prepare(`SELECT 1 FROM sync_job WHERE state IN (${placeholders}) LIMIT 1`).get(...WIPE_BLOCKING_JOB_STATES) !== undefined) {
+      release();
+      return c.json({ error: 'sync_running' }, 409);
+    }
     let tablesCleared: number;
     let complete = true;
     try {

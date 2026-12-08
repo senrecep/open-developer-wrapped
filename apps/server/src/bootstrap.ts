@@ -1,6 +1,19 @@
 import type { AddressInfo } from 'node:net';
 import { serve, type ServerType } from '@hono/node-server';
-import { checkpointTruncate, createGovernorStore, credentials, openDatabase, runMigrations, users, type DatabaseHandle, type OdwDatabase } from '@odw/db';
+import {
+  checkpointTruncate,
+  createGovernorStore,
+  credentials,
+  newLockOwnerId,
+  openDatabase,
+  runMigrations,
+  schemaIsCurrent,
+  setBusyTimeout,
+  users,
+  type DatabaseHandle,
+  type OdwDatabase,
+} from '@odw/db';
+import { Hono } from 'hono';
 import type { ConnectionId } from '@odw/domain';
 import { type Clock, type ProviderDeps, type ProviderRegistry, type RedactingLogger } from '@odw/provider-sdk';
 import { createApp } from './app.js';
@@ -36,6 +49,11 @@ export interface EngineDeps {
    * (commits per year) above which a repository switches to filtered mode. Absent fields keep the engine defaults.
    */
   commitWalk?: { boundaryK?: number; maxPagesOverride?: number; filteredThresholdPerYear?: number };
+  /**
+   * Job leases (the @odw/sync SyncEngineDeps `lease`), set for process roles `web` and `worker` only: several
+   * processes then share the job queue. Role `all` runs without leases, exactly as v1.2.5.
+   */
+  lease?: { owner: string };
 }
 
 /** Items a disabled opt-in capability would collect for one connection. */
@@ -49,6 +67,20 @@ export interface ServerWiring {
   loadOptInPending(): Promise<OptInPendingCount>;
   depsSdk: DepsFactorySdk;
   clock: Clock;
+  /** Role `worker`: how long and how often it waits for the web process to migrate the database (tests shorten it). */
+  schemaWait?: { timeoutMs: number; pollMs: number };
+}
+
+/** Role `worker` waits this long for the schema to be current before giving up (the web process migrates it). */
+export const WORKER_SCHEMA_WAIT_MS = 5 * 60_000;
+const WORKER_SCHEMA_POLL_MS = 1_000;
+
+/** Thrown when a worker gives up waiting for the database schema. */
+export class SchemaWaitTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`the database schema is not current after ${Math.round(timeoutMs / 1000)} s; start the web process (it migrates the database) or check that both run the same image`);
+    this.name = 'SchemaWaitTimeoutError';
+  }
 }
 
 export const defaultWiring: ServerWiring = {
@@ -68,7 +100,7 @@ export const defaultWiring: ServerWiring = {
 };
 
 export interface RunningServer {
-  /** Actual listening port (useful with PORT=0). */
+  /** Actual listening port (useful with PORT=0); role `worker`: the health port, or 0 when it is off. */
   port: number;
   handle: DatabaseHandle;
   /** Stops accepting connections, waits for in-flight requests, closes the DB. Idempotent. */
@@ -102,15 +134,31 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
   }
   const registry = await wiring.loadRegistry({ ids: config.providers, clients });
 
+  // P1.5 process roles: `all` (default) is the v1.2.5 single process. `web` serves HTTP and only enqueues sync jobs;
+  // `worker` runs the job queue, the sync schedule and the daily maintenance, and serves no public HTTP.
+  const role = config.capabilities.processRole;
+  const runsJobs = role !== 'web';
+  const servesHttp = role !== 'worker';
+  const split = role !== 'all';
+  // Leases and the database maintenance lock identify this process by an opaque random id.
+  const processId = split ? newLockOwnerId(role) : null;
+
   const handle = openDatabase(config.databasePath);
   let engine: SyncEnginePort | undefined;
   let stopScheduler: (() => void) | undefined;
   let maintenance: Maintenance | undefined;
+  let healthServer: ServerType | undefined;
   try {
-    runMigrations(handle.db);
+    if (role === 'worker') {
+      // Only one process migrates: the worker waits until the web process has brought the schema up to date.
+      await waitForSchema(handle, logger, wiring);
+    } else {
+      runMigrations(handle.db);
+    }
+    if (split) setBusyTimeout(handle.sqlite, config.capabilities.dbBusyTimeoutMs);
     // Finishes an erase whose WAL checkpoint another reader blocked before the last shutdown (deleted pages could
     // otherwise stay in the -wal file until SQLite's next automatic checkpoint).
-    const checkpoint = checkpointTruncate(handle.sqlite);
+    const checkpoint = servesHttp ? checkpointTruncate(handle.sqlite) : { ok: true as const };
     if (!checkpoint.ok) {
       const { busy, log, checkpointed, attempts } = checkpoint;
       logger.warn(
@@ -135,7 +183,9 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     sessionSecret ??= deriveSessionSecret(keys.active);
 
     const setupToken = new SetupToken(config.setupTokenPath);
-    if (users.countAll(handle.db) === 0) {
+    if (!servesHttp) {
+      // The worker serves no setup page: the web process owns the setup token.
+    } else if (users.countAll(handle.db) === 0) {
       const expiresAt = setupToken.issue();
       logger.warn(
         { event: 'setup.token_issued', path: config.setupTokenPath, expiresAt: expiresAt.toISOString() },
@@ -145,7 +195,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       logger.info({ event: 'setup.token_removed' }, 'removed a stale setup token file');
     }
 
-    const auth = createAuth({ db: handle.db, publicOrigin: config.publicOrigin, secret: sessionSecret, logger });
+    const auth = servesHttp ? createAuth({ db: handle.db, publicOrigin: config.publicOrigin, secret: sessionSecret, logger }) : null;
 
     // --- Provider connections and sync ------------------------------------------------------------------------
     const sdkLogger = createRedactingLogger(logger);
@@ -192,16 +242,20 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
         filteredThresholdPerYear: config.filteredModeThreshold,
         ...(config.commitWalkMaxPages !== null ? { maxPagesOverride: config.commitWalkMaxPages } : {}),
       },
+      ...(processId !== null ? { lease: { owner: processId } } : {}),
     });
-    engine.start();
+    // Role `web` never starts the engine: it enqueues jobs, cancels them and reads their progress; a worker runs them.
+    if (runsJobs) engine.start();
     const syncEngine = engine;
-    const scheduler = createScheduler({
-      cron: config.syncCron,
-      listConnections: () => connections.list(),
-      requestSync: (id, trigger) => syncEngine.requestSync(id, trigger),
-      logger: sdkLogger.child({ component: 'scheduler' }),
-    });
-    stopScheduler = () => scheduler.stop();
+    const scheduler = runsJobs
+      ? createScheduler({
+          cron: config.syncCron,
+          listConnections: () => connections.list(),
+          requestSync: (id, trigger) => syncEngine.requestSync(id, trigger),
+          logger: sdkLogger.child({ component: 'scheduler' }),
+        })
+      : null;
+    stopScheduler = () => scheduler?.stop();
     const optInPending = await wiring.loadOptInPending();
     const service = createConnectionsService({
       registry,
@@ -218,19 +272,77 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       instanceChanged: (conn) => connectionInstanceChanged(registry, conn),
     });
 
-    // Backups, retention and housekeeping (report §11.1); the lock keeps "Delete everything" and a run apart.
-    const lock = new MaintenanceLock();
-    maintenance = createMaintenance({
-      cron: config.maintenanceCron,
-      handle,
-      backupDir: config.backupDir,
-      retentionDays: config.backupRetentionDays,
-      sizeWarnMb: config.dbSizeWarnMb,
-      lock,
-      logger: sdkLogger.child({ component: 'maintenance' }),
-      now: () => new Date(wiring.clock.now()),
-    });
+    // Backups, retention and housekeeping (report §11.1); the lock keeps "Delete everything" and a run apart. With
+    // split roles it is also the database row lock, so the worker's run and the web process's wipe exclude each other.
+    const lock = processId !== null ? new MaintenanceLock({ sqlite: handle.sqlite, owner: processId }) : new MaintenanceLock();
+    maintenance = runsJobs
+      ? createMaintenance({
+          cron: config.maintenanceCron,
+          handle,
+          backupDir: config.backupDir,
+          retentionDays: config.backupRetentionDays,
+          sizeWarnMb: config.dbSizeWarnMb,
+          lock,
+          logger: sdkLogger.child({ component: 'maintenance' }),
+          now: () => new Date(wiring.clock.now()),
+        })
+      : undefined;
     const housekeeping = maintenance;
+
+    const stopJobs = async () => {
+      scheduler?.stop();
+      housekeeping?.stop();
+      try {
+        await syncEngine.stop();
+      } catch (err) {
+        logger.error({ event: 'sync.stop_failed', err }, 'sync engine did not stop cleanly');
+      }
+    };
+    const logJobsArmed = () => {
+      if (scheduler === null || housekeeping === undefined) return;
+      const next = scheduler.nextRun();
+      logger.info({ event: 'scheduler.started', cron: config.syncCron, nextRun: next?.toISOString() ?? null }, 'scheduled sync armed');
+      logger.info(
+        {
+          event: 'maintenance.started',
+          cron: config.maintenanceCron,
+          nextRun: housekeeping.nextRun()?.toISOString() ?? null,
+          backups: config.backupDir !== null,
+          retentionDays: config.backupRetentionDays,
+        },
+        config.backupDir !== null ? 'maintenance armed with daily backups' : 'maintenance armed; ODW_BACKUP_DIR is not set, so no automatic backups',
+      );
+    };
+
+    if (auth === null) {
+      // Role `worker`: no public HTTP. An internal liveness/readiness port only when ODW_WORKER_HEALTH_PORT is set.
+      const healthPort = config.capabilities.workerHealthPort;
+      if (healthPort !== null) {
+        const health = new Hono();
+        health.get('/health/live', (c) => c.json({ status: 'ok' }));
+        health.get('/health/ready', (c) => (handle.sqlite.open ? c.json({ status: 'ready' }) : c.json({ status: 'closing' }, 503)));
+        health.all('*', (c) => c.json({ error: 'not_found' }, 404));
+        healthServer = await listen(health.fetch, healthPort);
+      }
+      const workerHealth = healthServer;
+      const port = workerHealth === undefined ? 0 : (workerHealth.address() as AddressInfo).port;
+      logger.info({ event: 'worker.started', healthPort: workerHealth === undefined ? null : port }, 'ODW worker running (no public HTTP)');
+      logJobsArmed();
+      let closing: Promise<void> | undefined;
+      return {
+        port,
+        handle,
+        close() {
+          closing ??= (async () => {
+            // Running jobs stop at their next page boundary, keep their cursor and hand their lease back.
+            await stopJobs();
+            if (workerHealth !== undefined) await new Promise<void>((resolve) => workerHealth.close(() => resolve()));
+            handle.close();
+          })();
+          return closing;
+        },
+      };
+    }
 
     const app = createApp({
       config,
@@ -246,18 +358,8 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     const server = await listen(app.fetch, config.port);
     const port = (server.address() as AddressInfo).port;
     logger.info({ event: 'server.listening', port, publicOrigin: config.publicOrigin }, 'ODW server listening');
-    const next = scheduler.nextRun();
-    logger.info({ event: 'scheduler.started', cron: config.syncCron, nextRun: next?.toISOString() ?? null }, 'scheduled sync armed');
-    logger.info(
-      {
-        event: 'maintenance.started',
-        cron: config.maintenanceCron,
-        nextRun: housekeeping.nextRun()?.toISOString() ?? null,
-        backups: config.backupDir !== null,
-        retentionDays: config.backupRetentionDays,
-      },
-      config.backupDir !== null ? 'maintenance armed with daily backups' : 'maintenance armed; ODW_BACKUP_DIR is not set, so no automatic backups',
-    );
+    if (role === 'web') logger.info({ event: 'server.role', role }, 'process role web: sync jobs and maintenance run in the worker process');
+    logJobsArmed();
 
     let closing: Promise<void> | undefined;
     return {
@@ -266,13 +368,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       close() {
         closing ??= (async () => {
           // No new scheduled runs, running jobs aborted and awaited, pending OAuth flows dropped; then the socket.
-          scheduler.stop();
-          housekeeping.stop();
-          try {
-            await syncEngine.stop();
-          } catch (err) {
-            logger.error({ event: 'sync.stop_failed', err }, 'sync engine did not stop cleanly');
-          }
+          await stopJobs();
           service.clearFlows();
           await new Promise<void>((resolve) => {
             server.close(() => resolve());
@@ -288,8 +384,25 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     stopScheduler?.();
     maintenance?.stop();
     if (engine !== undefined) await engine.stop().catch(() => undefined);
+    if (healthServer !== undefined) healthServer.close();
     handle.close();
     throw err;
+  }
+}
+
+/** Role `worker`: polls until the bundled migrations are applied (by the web process), or times out. */
+async function waitForSchema(handle: DatabaseHandle, logger: Logger, wiring: ServerWiring): Promise<void> {
+  const { timeoutMs, pollMs } = wiring.schemaWait ?? { timeoutMs: WORKER_SCHEMA_WAIT_MS, pollMs: WORKER_SCHEMA_POLL_MS };
+  if (schemaIsCurrent(handle.sqlite)) return;
+  logger.info({ event: 'worker.schema_wait', timeoutMs }, 'waiting for the web process to migrate the database');
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, pollMs));
+    if (schemaIsCurrent(handle.sqlite)) {
+      logger.info({ event: 'worker.schema_ready' }, 'database schema is current');
+      return;
+    }
+    if (Date.now() >= deadline) throw new SchemaWaitTimeoutError(timeoutMs);
   }
 }
 
