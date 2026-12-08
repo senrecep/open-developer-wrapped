@@ -309,10 +309,11 @@ export interface IssueView {
   code: string;
   connectionId: string;
   repoFullName: string | null;
-  stream: string;
+  stream: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
-  detail: string | null;
+  /** The server sends an object of scalars (`{}` when there is none); a string or null is tolerated. */
+  detail: Readonly<Record<string, string | number | boolean>> | string | null;
 }
 
 export interface RateLimitView { connectionId: string; bucket: string; remaining: number; resetAt: string | null }

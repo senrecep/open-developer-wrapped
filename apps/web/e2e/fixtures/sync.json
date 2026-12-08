@@ -39,8 +39,8 @@
     { "id": "job-5", "runId": "run-done", "type": "languages", "state": "succeeded", "attempt": 1, "runAfter": "@now-90000s", "repoFullName": "octocat/hello-world", "lastErrorCode": null }
   ],
   "issues": [
-    { "code": "pat_pending_approval", "connectionId": "conn-active", "repoFullName": null, "stream": "discover", "firstSeenAt": "@now-90000s", "lastSeenAt": "@now-3600s", "detail": null },
-    { "code": "never_seen_issue_code", "connectionId": "conn-active", "repoFullName": "example-org/service", "stream": "commits", "firstSeenAt": "@now-7200s", "lastSeenAt": "@now-600s", "detail": "synthetic detail text" }
+    { "code": "pat_pending_approval", "connectionId": "conn-active", "repoFullName": null, "stream": "discover", "firstSeenAt": "@now-90000s", "lastSeenAt": "@now-3600s", "detail": {} },
+    { "code": "never_seen_issue_code", "connectionId": "conn-active", "repoFullName": "example-org/service", "stream": "commits", "firstSeenAt": "@now-7200s", "lastSeenAt": "@now-600s", "detail": { "reason": "page_cap", "count": 3 } }
   ],
   "rateLimits": [
     { "connectionId": "conn-active", "bucket": "core", "remaining": 0, "resetAt": "@now+615s" },

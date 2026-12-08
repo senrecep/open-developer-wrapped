@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { jobStateLabel } from "./labels";
+import { issueDetailText, jobStateLabel } from "./labels";
 import { isPast } from "./time";
 
 describe("jobStateLabel", () => {
@@ -22,5 +22,20 @@ describe("isPast", () => {
     expect(isPast("2026-01-01T12:10:00Z", now)).toBe(false);
     expect(isPast(null, now)).toBe(false);
     expect(isPast("nope", now)).toBe(false);
+  });
+});
+
+describe("issueDetailText", () => {
+  it("reads the server's detail object as one line", () => {
+    expect(issueDetailText({ reason: "page_cap", count: 3, partial: true })).toBe("reason: page_cap, count: 3, partial: true");
+  });
+  it("renders nothing for an empty object, null or undefined", () => {
+    expect(issueDetailText({})).toBe("");
+    expect(issueDetailText(null)).toBe("");
+    expect(issueDetailText(undefined)).toBe("");
+  });
+  it("keeps a string and drops nested values", () => {
+    expect(issueDetailText("plain")).toBe("plain");
+    expect(issueDetailText({ owner: "example-org", nested: { a: 1 } as unknown as string })).toBe("owner: example-org");
   });
 });

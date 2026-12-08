@@ -59,7 +59,7 @@ test("issues are labelled for people, unknown codes included", async ({ page }) 
   await expect(issues.locator("tbody tr")).toHaveCount(2);
   await expect(issues).toContainText("Token awaits organization approval; only public repositories are visible");
   await expect(issues).toContainText("Never seen issue code");
-  await expect(issues).toContainText("synthetic detail text");
+  await expect(issues).toContainText("reason: page_cap, count: 3");
   await expect(issues).toContainText("1 hour ago");
   await expect(issues).not.toContainText("pat_pending_approval");
 });

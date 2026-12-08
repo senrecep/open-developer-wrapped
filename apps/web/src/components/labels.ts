@@ -81,3 +81,14 @@ export function runStatusLabel(run: RunView): string {
 export function isRunActive(run: RunView): boolean {
   return run.finishedAt === null;
 }
+
+/** A sync issue's detail as one line of text: `{ reason: "page_cap", count: 3 }` reads "reason: page_cap, count: 3". */
+export function issueDetailText(detail: Readonly<Record<string, unknown>> | string | null | undefined): string {
+  if (detail === null || detail === undefined) return "";
+  if (typeof detail === "string") return detail;
+  if (typeof detail !== "object") return String(detail);
+  return Object.entries(detail)
+    .filter(([, v]) => v !== null && v !== undefined && typeof v !== "object")
+    .map(([k, v]) => `${k}: ${String(v)}`)
+    .join(", ");
+}

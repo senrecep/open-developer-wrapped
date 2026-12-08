@@ -5,7 +5,7 @@ import { issueHint, issueLabel, jobTypeLabel, providerLabel, rateLimitBucketLabe
 import { isUnauthorized, SessionGate } from "../components/AppShell";
 import { PageHeader } from "../components/shell";
 import { connectionLabels } from "../connections/connection-labels";
-import { isRunActive, jobStateLabel, runProgress, runStatusLabel, triggerLabel } from "../components/labels";
+import { isRunActive, issueDetailText, jobStateLabel, runProgress, runStatusLabel, triggerLabel } from "../components/labels";
 import { NoticeList, useNotices } from "../components/Notices";
 import { formatDateTime, formatTime, isFuture, isPast, relativeTime } from "../components/time";
 import { useAsync } from "../components/useAsync";
@@ -191,16 +191,16 @@ function Sync({ me }: { me: Me }) {
                   </thead>
                   <tbody>
                     {data.issues.map((i) => (
-                      <tr key={`${i.connectionId}:${i.repoFullName ?? ""}:${i.stream}:${i.code}`}>
+                      <tr key={`${i.connectionId}:${i.repoFullName ?? ""}:${i.stream ?? ""}:${i.code}`}>
                         <td>
                           {issueLabel(i.code)}
                           <IssueHint text={issueHint(connList.find((c) => c.id === i.connectionId)?.provider, i.code)} />
                         </td>
                         <td>{connLabel(i.connectionId)}</td>
                         <td>{i.repoFullName ? <code>{i.repoFullName}</code> : ""}</td>
-                        <td>{jobTypeLabel(i.stream)}</td>
+                        <td>{i.stream ? jobTypeLabel(i.stream) : ""}</td>
                         <td title={`First seen ${formatDateTime(i.firstSeenAt)}`}>{relativeTime(i.lastSeenAt, now)}</td>
-                        <td>{i.detail ?? ""}</td>
+                        <td>{issueDetailText(i.detail)}</td>
                       </tr>
                     ))}
                   </tbody>

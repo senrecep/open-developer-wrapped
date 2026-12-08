@@ -9,6 +9,10 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+### Fixed
+
+- The Sync page no longer crashes when a sync issue is open: an issue's detail is now shown as text.
+
 ## [1.2.0] - 2026-12-08
 
 Migration `0010` adds a nullable column for the resource owner of a GitHub fine-grained token. Existing rows keep
