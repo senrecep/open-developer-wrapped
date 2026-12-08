@@ -7,6 +7,7 @@ import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import * as schema from './schema.js';
+import { registerAuditGuard } from './audit.js';
 
 export type Schema = typeof schema;
 export type OdwDatabase = BetterSQLite3Database<Schema> & { $client: Database.Database };
@@ -55,6 +56,7 @@ export function openDatabase(path: string, options: OpenDatabaseOptions = {}): D
     }
     sqlite.pragma('foreign_keys = ON');
     sqlite.pragma('secure_delete = ON');
+    registerAuditGuard(sqlite);
   } catch (err) {
     sqlite.close();
     throw err;

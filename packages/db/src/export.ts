@@ -56,7 +56,8 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
 /**
  * Tables never exported: Better Auth state (users, sessions, credential accounts with password hashes and OAuth
  * tokens, verification values, passkeys, rate-limit counters), ODW step-up tokens, encrypted provider tokens, the
- * cross-process maintenance lock, and migration bookkeeping.
+ * cross-process maintenance lock, migration bookkeeping, and the instance audit log (keyed IP hashes and raw addresses
+ * of every client, not part of the account holder's own data).
  */
 export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   '__drizzle_migrations',
@@ -69,6 +70,8 @@ export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   'step_up_token',
   'provider_credential',
   'maintenance_lock',
+  'audit_events',
+  'audit_ip_raw',
 ];
 
 /** Approximate size of one emitted chunk; rows are batched so the writer is not called once per row. */

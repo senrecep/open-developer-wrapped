@@ -1385,3 +1385,71 @@ export const maintenanceLock = sqliteTable('maintenance_lock', {
   acquiredAt: text('acquired_at').notNull(),
   expiresAt: text('expires_at').notNull(),
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Audit log (P1.5-d)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Who performed an audited action: the instance owner, another account, an unauthenticated client, or the server. */
+export const AUDIT_ACTOR_KINDS = ['owner', 'user', 'anonymous', 'system'] as const;
+export type AuditActorKind = (typeof AUDIT_ACTOR_KINDS)[number];
+/** `started` is written before a security-relevant action runs and is finalised to one of the others afterwards. */
+export const AUDIT_OUTCOMES = ['started', 'ok', 'denied', 'error'] as const;
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
+/** Coarse client class derived from the User-Agent header; the header itself is never stored. */
+export const AUDIT_USER_AGENT_CLASSES = ['browser', 'bot', 'cli', 'unknown'] as const;
+export type AuditUserAgentClass = (typeof AUDIT_USER_AGENT_CLASSES)[number];
+
+/**
+ * Append-only audit log of security-relevant actions. Migration 0013 adds triggers that reject every DELETE outside the
+ * retention job, an INSERT that reuses an id, and every UPDATE except finalising a `started` row (outcome, finished_at,
+ * and filling actor_id / target_id that were still NULL) or anonymising a deleted account (audit-guard.ts). No foreign
+ * keys: a cascade would run into the triggers. `ip_hash` is a keyed hash, never the address; `detail_json` holds only
+ * allow-listed fields per action (apps/server/src/audit). Kept by "Delete everything", with every account id replaced
+ * by a tombstone.
+ */
+export const auditEvents = sqliteTable(
+  'audit_events',
+  {
+    id: text('id').primaryKey(),
+    ts: text('ts').notNull(),
+    actorKind: text('actor_kind', { enum: AUDIT_ACTOR_KINDS }).notNull(),
+    actorId: text('actor_id'),
+    /** Keyed hash of a deleted account's id that replaced actor_id (non-reversible; links rows of one account). */
+    actorTombstone: text('actor_tombstone'),
+    action: text('action').notNull(),
+    targetKind: text('target_kind'),
+    targetId: text('target_id'),
+    targetTombstone: text('target_tombstone'),
+    outcome: text('outcome', { enum: AUDIT_OUTCOMES }).notNull(),
+    finishedAt: text('finished_at'),
+    requestId: text('request_id'),
+    ipHash: text('ip_hash'),
+    userAgentClass: text('user_agent_class', { enum: AUDIT_USER_AGENT_CLASSES }).notNull(),
+    detailJson: text('detail_json'),
+  },
+  (t) => [
+    index('audit_events_ts_idx').on(t.ts, t.id),
+    index('audit_events_action_ts_idx').on(t.action, t.ts),
+    index('audit_events_actor_idx').on(t.actorId),
+    check('audit_events_actor_kind_check', inList(t.actorKind, AUDIT_ACTOR_KINDS)),
+    check('audit_events_outcome_check', inList(t.outcome, AUDIT_OUTCOMES)),
+    check('audit_events_user_agent_class_check', inList(t.userAgentClass, AUDIT_USER_AGENT_CLASSES)),
+    check('audit_events_detail_check', sql`${t.detailJson} IS NULL OR json_valid(${t.detailJson})`),
+    instantCheck('audit_events_instants_check', [t.ts, t.finishedAt]),
+  ],
+);
+
+/**
+ * Raw client addresses of audit events, only written with `ODW_AUDIT_RAW_IP=on` and purged by the daily maintenance
+ * run after 30 days. Emptied by "Delete everything". Not exported.
+ */
+export const auditIpRaw = sqliteTable(
+  'audit_ip_raw',
+  {
+    eventId: text('event_id').primaryKey(),
+    ts: text('ts').notNull(),
+    ip: text('ip').notNull(),
+  },
+  (t) => [index('audit_ip_raw_ts_idx').on(t.ts), instantCheck('audit_ip_raw_instants_check', [t.ts])],
+);

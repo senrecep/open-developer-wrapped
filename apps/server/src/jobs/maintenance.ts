@@ -1,10 +1,13 @@
 // Daily maintenance (report §11.6): VACUUM INTO backup with retention, pruning of finished sync jobs, expired
-// sign-in/registration challenges and expired step-up tokens, a WAL checkpoint (finishes an erase a reader blocked), and a database size warning. Scheduled with croner like the sync scheduler; each run holds the MaintenanceLock so it never overlaps
+// sign-in/registration challenges, expired step-up tokens, audit rows older than 12 months and raw audit client
+// addresses older than 30 days, a WAL checkpoint (finishes an erase a reader blocked), and a database size warning. Scheduled with croner like the sync scheduler; each run holds the MaintenanceLock so it never overlaps
 // "Delete everything".
 import { basename } from 'node:path';
 import {
   backupTo,
   checkpointTruncate,
+  pruneAuditEvents,
+  pruneAuditIpRaw,
   pruneBackups,
   pruneExpiredStepUpTokens,
   pruneExpiredVerifications,
@@ -23,7 +26,19 @@ export const DEFAULT_DB_SIZE_WARN_MB = 2048;
 /** Finished (terminal) sync jobs older than this are deleted by the maintenance run. */
 export const FINISHED_SYNC_JOB_RETENTION_DAYS = 14;
 
+/** Audit rows (`audit_events`) older than this many months are deleted by the maintenance run. */
+export const AUDIT_RETENTION_MONTHS = 12;
+/** Raw client addresses (`audit_ip_raw`, only written with ODW_AUDIT_RAW_IP=on) older than this are deleted. */
+export const AUDIT_RAW_IP_RETENTION_DAYS = 30;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** `now` minus whole calendar months (UTC), for the audit retention cutoff. */
+export function monthsBefore(now: Date, months: number): Date {
+  const d = new Date(now.getTime());
+  d.setUTCMonth(d.getUTCMonth() - months);
+  return d;
+}
 
 export interface MaintenanceOptions {
   cron: string;
@@ -48,6 +63,10 @@ export interface MaintenanceRunResult {
   prunedVerifications: number;
   /** Expired step-up tokens (`step_up_token`) deleted; logged as `prunedStepUps` (the log redacts keys naming a token). */
   prunedStepUpTokens: number;
+  /** Audit rows older than {@link AUDIT_RETENTION_MONTHS} deleted. */
+  prunedAuditEvents: number;
+  /** Raw audit client addresses older than {@link AUDIT_RAW_IP_RETENTION_DAYS} deleted. */
+  prunedAuditIps: number;
   /** `wal_checkpoint(TRUNCATE)` after the prunes; it also finishes an earlier delete whose checkpoint a reader blocked. */
   walCheckpoint: WalCheckpointStatus;
   dbBytes: number;
@@ -71,7 +90,7 @@ export function databaseBytes(handle: Pick<DatabaseHandle, 'sqlite'>): number {
 
 export function createMaintenance(o: MaintenanceOptions): Maintenance {
   function run(): MaintenanceRunResult {
-    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, prunedVerifications: 0, prunedStepUpTokens: 0, walCheckpoint: 'done', dbBytes: 0, sizeWarning: false };
+    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, prunedVerifications: 0, prunedStepUpTokens: 0, prunedAuditEvents: 0, prunedAuditIps: 0, walCheckpoint: 'done', dbBytes: 0, sizeWarning: false };
     const release = o.lock.tryAcquire('maintenance');
     if (release === null) {
       o.logger.info({ event: 'maintenance.skipped', reason: o.lock.holder() ?? 'locked' }, 'maintenance skipped: another maintenance task is running');
@@ -117,6 +136,22 @@ export function createMaintenance(o: MaintenanceOptions): Maintenance {
         o.logger.error({ event: 'maintenance.step_up_prune_failed', err }, 'pruning expired step-up tokens failed');
       }
       try {
+        result.prunedAuditEvents = pruneAuditEvents(o.handle.sqlite, monthsBefore(now, AUDIT_RETENTION_MONTHS).toISOString());
+        if (result.prunedAuditEvents > 0) {
+          o.logger.info({ event: 'maintenance.audit_events_pruned', count: result.prunedAuditEvents }, 'audit rows older than 12 months pruned');
+        }
+      } catch (err) {
+        o.logger.error({ event: 'maintenance.audit_prune_failed', err }, 'pruning old audit rows failed');
+      }
+      try {
+        result.prunedAuditIps = pruneAuditIpRaw(o.handle.sqlite, new Date(now.getTime() - AUDIT_RAW_IP_RETENTION_DAYS * DAY_MS).toISOString());
+        if (result.prunedAuditIps > 0) {
+          o.logger.info({ event: 'maintenance.audit_ips_pruned', count: result.prunedAuditIps }, 'raw audit client addresses older than 30 days pruned');
+        }
+      } catch (err) {
+        o.logger.error({ event: 'maintenance.audit_ip_prune_failed', err }, 'pruning raw audit client addresses failed');
+      }
+      try {
         const checkpoint = checkpointTruncate(o.handle.sqlite);
         result.walCheckpoint = walCheckpointStatus(checkpoint);
         if (!checkpoint.ok) {
@@ -135,7 +170,7 @@ export function createMaintenance(o: MaintenanceOptions): Maintenance {
         result.sizeWarning = true;
         o.logger.warn({ event: 'db.size_warning', bytes: result.dbBytes, thresholdMb: o.sizeWarnMb }, 'the database is larger than ODW_DB_SIZE_WARN_MB');
       }
-      o.logger.info({ event: 'maintenance.completed', backup: result.backup !== null, prunedSyncJobs: result.prunedSyncJobs, prunedVerifications: result.prunedVerifications, prunedStepUps: result.prunedStepUpTokens }, 'maintenance run finished');
+      o.logger.info({ event: 'maintenance.completed', backup: result.backup !== null, prunedSyncJobs: result.prunedSyncJobs, prunedVerifications: result.prunedVerifications, prunedStepUps: result.prunedStepUpTokens, prunedAuditEvents: result.prunedAuditEvents, prunedAuditIps: result.prunedAuditIps }, 'maintenance run finished');
       return result;
     } finally {
       release();

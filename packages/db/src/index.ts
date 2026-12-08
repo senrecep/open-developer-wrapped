@@ -160,7 +160,26 @@ export {
   type DbLockOptions,
   type DbLockState,
 } from './db-lock.js';
-export { deleteEverything, wipeableTables, WipeIncompleteError, type DeleteEverythingResult } from './wipe.js';
+export {
+  deleteEverything,
+  wipeableTables,
+  WipeIncompleteError,
+  type DeleteEverythingOptions,
+  type DeleteEverythingResult,
+} from './wipe.js';
+export {
+  anonymiseAuditAccounts,
+  finishAuditEvent,
+  insertAuditEvent,
+  listAuditEvents,
+  pruneAuditEvents,
+  pruneAuditIpRaw,
+  registerAuditGuard,
+  type AuditEventInsert,
+  type AuditEventRow,
+  type AuditFinish,
+  type ListAuditEventsQuery,
+} from './audit.js';
 export {
   checkpointTruncate,
   checkpointTruncateAsync,
