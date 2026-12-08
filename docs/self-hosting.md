@@ -103,7 +103,7 @@ Add connections under **Connections**. Which credential to use, and the permissi
    `ODW_IMAGE`:
 
    ```sh
-   git fetch --tags && git checkout v1.2.1
+   git fetch --tags && git checkout v1.2.2
    docker compose -f docker/compose.yaml up -d --build
    ```
 

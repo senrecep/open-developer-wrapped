@@ -9,6 +9,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-08
+
 Wrapped reports made before this release are read as made by an older version of the app: regenerate them, and
 republish any public page or share made from them, to get the fixes below.
 
