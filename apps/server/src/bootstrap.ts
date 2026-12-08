@@ -214,6 +214,8 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       },
       clock: wiring.clock,
       logger: sdkLogger.child({ component: 'credentials' }),
+      // Separate web and worker processes may both refresh one connection's tokens: serialize across processes.
+      ...(processId !== null ? { crossProcess: { sqlite: handle.sqlite, owner: processId } } : {}),
     });
     depsFactory = createProviderDepsFactory(
       {

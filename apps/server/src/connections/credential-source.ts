@@ -1,6 +1,9 @@
 // CredentialSource backed by provider_credential (report §9.4, §11.3, rule R11): the only place that decrypts or
-// encrypts provider credentials. Refresh is lazy and single-flight per connection.
-import type { CredentialField, EncryptedCredential } from '@odw/db';
+// encrypts provider credentials. Refresh is lazy and single-flight per connection; with separate web and worker
+// processes (crossProcess) it is also serialized across processes by a database lock row per connection, and the
+// rotated tokens are written with a compare-and-swap, so a refresh token one process rotated is never lost to another.
+import { randomUUID } from 'node:crypto';
+import { releaseDbLock, tryAcquireDbLock, type CredentialField, type DatabaseHandle, type EncryptedCredential } from '@odw/db';
 import type { ConnectionId, InstantUtc } from '@odw/domain';
 import {
   isProviderFailure,
@@ -14,13 +17,26 @@ import {
   type TokenSet,
 } from '@odw/provider-sdk';
 import { openCredential, sealCredential, type Keyring } from '../secrets/index.js';
-import type { ConnectionRecord, ConnectionStore, CredentialRowStore } from './ports.js';
+import { credentialVersion, type ConnectionRecord, type ConnectionStore, type CredentialRowStore } from './ports.js';
 import { createSecret } from './secret.js';
 
 /** Access tokens expiring within this window are refreshed before use. */
 export const REFRESH_SKEW_MS = 5 * 60 * 1000;
 /** Upper bound for one refresh exchange, independent of the callers' signals. */
 const REFRESH_TIMEOUT_MS = 60 * 1000;
+/** Lifetime of a cross-process refresh lock row: one exchange plus margin, so a killed process frees it. */
+export const REFRESH_LOCK_TTL_MS = REFRESH_TIMEOUT_MS + 30 * 1000;
+/** How often a process waiting for another process's refresh of the same connection looks again. */
+const REFRESH_LOCK_POLL_MS = 200;
+
+/** Cross-process refresh serialization (process roles web and worker over one database file). */
+export interface CrossProcessRefresh {
+  sqlite: DatabaseHandle['sqlite'];
+  /** Opaque id of this process (newLockOwnerId); each refresh adds its own suffix. */
+  owner: string;
+  lockTtlMs?: number;
+  pollMs?: number;
+}
 
 export interface CredentialSourceOptions {
   keyring: Keyring;
@@ -31,6 +47,11 @@ export interface CredentialSourceOptions {
   clock: Clock;
   logger: RedactingLogger;
   refreshSkewMs?: number;
+  /**
+   * Set when another process may refresh the same credentials (roles web and worker). Requires the row store's
+   * `upsertAllIfVersion` and `deleteForConnectionIfVersion`. Unset (role all): in-process single-flight only.
+   */
+  crossProcess?: CrossProcessRefresh;
 }
 
 /** CredentialSource plus the write and read paths the connections service needs. */
@@ -94,11 +115,14 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
 
   const target = (conn: Pick<ConnectionRecord, 'id' | 'provider'>, field: CredentialField) => ({ connectionId: conn.id, provider: conn.provider, field });
 
-  function store(conn: Pick<ConnectionRecord, 'id' | 'provider'>, creds: Credentials): void {
-    const rows: EncryptedCredential[] = toRows(creds).map((r) =>
+  function sealRows(conn: Pick<ConnectionRecord, 'id' | 'provider'>, creds: Credentials): EncryptedCredential[] {
+    return toRows(creds).map((r) =>
       sealCredential(o.keyring, target(conn, r.field), r.value, { expiresAt: r.expiresAt, refreshExpiresAt: r.refreshExpiresAt }),
     );
-    o.rows.upsertAll(rows);
+  }
+
+  function store(conn: Pick<ConnectionRecord, 'id' | 'provider'>, creds: Credentials): void {
+    o.rows.upsertAll(sealRows(conn, creds));
   }
 
   function read(conn: Pick<ConnectionRecord, 'id' | 'provider' | 'authMethodId' | 'scopes'>): Credentials | undefined {
@@ -147,10 +171,14 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
    * tokens are dead and their rows are deleted (§12.7 "Refresh revoked: needs_reauth; credential rows cleared"). Other
    * causes (no refresh token, a token credential, a 401, a refused client) keep the rows (§12.7 "401: needs_reauth").
    */
-  function needsReauth(conn: ConnectionRecord, refreshRevoked = false): ProviderFailure {
+  function needsReauth(conn: ConnectionRecord, refreshRevoked = false, expectedVersion?: string): ProviderFailure {
     const current = o.connections.get(conn.id);
     if (current === undefined || current.status === 'disabled') return authExpired();
-    if (refreshRevoked) o.rows.deleteForConnection(conn.id);
+    if (refreshRevoked) {
+      if (expectedVersion === undefined) o.rows.deleteForConnection(conn.id);
+      // Cross-process: only the rows this refresh used are dead; rows another process rotated in meanwhile stay.
+      else if (o.rows.deleteForConnectionIfVersion?.(conn.id, expectedVersion) === false) return authExpired();
+    }
     o.connections.setStatus(conn.id, 'needs_reauth');
     o.logger.warn({ event: 'credential.needs_reauth', connectionId: conn.id }, 'credentials can no longer be refreshed; reconnect required');
     return authExpired();
@@ -162,13 +190,68 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
     return conn !== undefined && conn.status !== 'disabled' && o.rows.listForConnection(connectionId).length > 0;
   }
 
+  const versionOf = (connectionId: ConnectionId) => credentialVersion(o.rows.listForConnection(connectionId));
+
+  /** Takes the connection's refresh lock row, waiting while another process holds it; returns its release. */
+  async function acquireRefreshLock(cp: CrossProcessRefresh, connectionId: ConnectionId, cancel: AbortSignal): Promise<() => void> {
+    const name = `credential_refresh:${connectionId}`;
+    // A distinct owner per refresh: the lock is never re-entered by an unrelated refresh of this process.
+    const owner = `${cp.owner}:${randomUUID()}`;
+    const ttlMs = cp.lockTtlMs ?? REFRESH_LOCK_TTL_MS;
+    const deadline = o.clock.now().getTime() + ttlMs;
+    for (;;) {
+      cancel.throwIfAborted();
+      let acquired = false;
+      try {
+        acquired = tryAcquireDbLock(cp.sqlite, { name, holder: 'credential_refresh', owner, ttlMs, now: o.clock.now() });
+      } catch {
+        // The database is busy: look again after the poll interval.
+      }
+      if (acquired)
+        return () => {
+          try {
+            releaseDbLock(cp.sqlite, owner, name);
+          } catch {
+            // Busy: the row expires after ttlMs.
+          }
+        };
+      if (o.clock.now().getTime() >= deadline) throw new ProviderFailure({ kind: 'Transient', retryable: true });
+      await o.clock.sleep(cp.pollMs ?? REFRESH_LOCK_POLL_MS, cancel);
+    }
+  }
+
   async function doRefresh(connectionId: ConnectionId, cancel: AbortSignal): Promise<Credentials> {
+    const cp = o.crossProcess;
+    if (cp === undefined) return refreshOnce(connectionId, cancel, undefined);
+    // The version the caller's decision to refresh was based on (an expiring or refused access token).
+    const before = versionOf(connectionId);
+    const release = await acquireRefreshLock(cp, connectionId, cancel);
+    try {
+      const version = versionOf(connectionId);
+      if (version !== before) {
+        // Another process refreshed (or replaced) the credentials while this one waited: use what it stored.
+        const conn = o.connections.get(connectionId);
+        const stored = conn === undefined ? undefined : read(conn);
+        if (conn === undefined || stored === undefined) throw authExpired();
+        return stored;
+      }
+      return await refreshOnce(connectionId, cancel, version);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * One refresh exchange. `version` (cross-process only) is the stored version read under the refresh lock: the new
+   * tokens are written, and dead tokens deleted, only while the rows still have it.
+   */
+  async function refreshOnce(connectionId: ConnectionId, cancel: AbortSignal, version: string | undefined): Promise<Credentials> {
     const conn = o.connections.get(connectionId);
     if (conn === undefined) throw authExpired();
     const current = read(conn);
     if (current === undefined || current.kind !== 'oauth' || current.tokens.refreshToken === undefined) throw needsReauth(conn);
     if (current.tokens.refreshTokenExpiresAt !== undefined && Date.parse(current.tokens.refreshTokenExpiresAt) <= o.clock.now().getTime()) {
-      throw needsReauth(conn, true);
+      throw needsReauth(conn, true, version);
     }
     const signal = AbortSignal.any([cancel, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
     const auth = await o.authFor(conn, signal);
@@ -180,7 +263,7 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
       // Only a refused grant (invalid_grant / bad_refresh_token) kills the stored tokens. invalid_client,
       // unauthorized_client or a bare 401/403 may be this server's own client configuration (a rotated client
       // secret, a proxy), which the operator can fix: the rows stay so a later sync recovers without reconnecting.
-      if (!cancel.aborted && isProviderFailure(err) && err.error.kind === 'AuthExpired') throw needsReauth(conn, err.error.grantRevoked === true);
+      if (!cancel.aborted && isProviderFailure(err) && err.error.kind === 'AuthExpired') throw needsReauth(conn, err.error.grantRevoked === true, version);
       throw err;
     }
     const tokens: TokenSet = {
@@ -193,7 +276,14 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
     // Checked and written synchronously (no await in between): a disconnect that ran while the provider answered
     // has deleted the rows and disabled the connection, and the fresh tokens must not be stored again.
     if (cancel.aborted || !stillConnected(conn.id)) throw authExpired();
-    store(conn, creds);
+    if (version === undefined || o.rows.upsertAllIfVersion === undefined) store(conn, creds);
+    else if (!o.rows.upsertAllIfVersion(conn.id, version, sealRows(conn, creds))) {
+      // Only reachable when this refresh outlived its lock row: the rows another process wrote win.
+      o.logger.warn({ event: 'credential.refresh_superseded', connectionId: conn.id }, 'credentials were replaced during the refresh; the stored ones are kept');
+      const stored = read(conn);
+      if (stored === undefined) throw authExpired();
+      return stored;
+    }
     o.logger.info({ event: 'credential.refreshed', connectionId: conn.id }, 'access token refreshed');
     return creds;
   }
