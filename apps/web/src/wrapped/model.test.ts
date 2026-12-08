@@ -401,6 +401,6 @@ describe("deleteWrappedNotice", () => {
   it("is null for a finished delete and a short note when the server reports the WAL checkpoint pending", () => {
     expect(deleteWrappedNotice({})).toBeNull();
     expect(deleteWrappedNotice(undefined)).toBeNull();
-    expect(deleteWrappedNotice({ walCheckpoint: "pending" })).toBe("Deleted; erasing it fully from disk finishes shortly.");
+    expect(deleteWrappedNotice({ walCheckpoint: "pending" })).toBe("Deleted; erasing it fully from disk finishes within a day.");
   });
 });

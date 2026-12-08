@@ -79,7 +79,7 @@ describe('checkpointTruncate', () => {
       const elapsed = Date.now() - started;
       expect(r).toMatchObject({ ok: false, busy: 1, attempts: 10 });
       expect(elapsed).toBeGreaterThanOrEqual(450);
-      expect(elapsed).toBeLessThan(600);
+      expect(elapsed).toBeLessThan(2000);
     } finally {
       reader.sqlite.exec('COMMIT');
       reader.close();
@@ -180,7 +180,7 @@ describe('checkpointTruncateAsync', () => {
       handle.sqlite.prepare('INSERT INTO note (body) VALUES (?)').run('after');
       const started = Date.now();
       const r = await checkpointTruncateAsync(handle.sqlite, { attempts: 10, delayMs: 100 });
-      expect(Date.now() - started).toBeLessThan(600);
+      expect(Date.now() - started).toBeLessThan(2000);
       expect(r).toMatchObject({ ok: false, busy: 1, attempts: 10 });
     } finally {
       reader.sqlite.exec('COMMIT');

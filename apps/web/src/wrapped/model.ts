@@ -420,5 +420,5 @@ export function yearMonthLabel(ym: YearMonth): string {
  * `walCheckpoint: "pending"` (the snapshot is gone, but its old pages stay on disk until a later checkpoint).
  */
 export function deleteWrappedNotice(res: { walCheckpoint?: string } | null | undefined): string | null {
-  return res?.walCheckpoint === "pending" ? "Deleted; erasing it fully from disk finishes shortly." : null;
+  return res?.walCheckpoint === "pending" ? "Deleted; erasing it fully from disk finishes within a day." : null;
 }

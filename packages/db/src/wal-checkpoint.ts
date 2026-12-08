@@ -98,7 +98,7 @@ function retryPlan(options: CheckpointTruncateOptions): { attempts: number; paus
  * Runs `wal_checkpoint(TRUNCATE)` and retries with a short doubling backoff while it reports busy; each attempt runs
  * with busy_timeout 0. The backoff BLOCKS THE THREAD (summed pauses capped at 500 ms) and nothing else in this process
  * runs meanwhile, so a reader in this process (e.g. a streaming export) cannot finish during it: use it only where
- * nothing else is served (CLI, startup, the maintenance job). Request paths use `checkpointTruncateAsync`.
+ * nothing else is served (CLI, startup) or where a short stall is acceptable (the daily maintenance job, which holds the maintenance lock so no export can be the blocker). Request paths use `checkpointTruncateAsync`.
  */
 export function checkpointTruncate(sqlite: Sqlite, options: CheckpointTruncateOptions = {}): WalCheckpointResult {
   const { attempts, pauses } = retryPlan(options);

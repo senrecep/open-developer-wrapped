@@ -87,12 +87,12 @@ describe("disconnectNotice", () => {
     expect(n.link).toBeUndefined();
   });
 
-  it("walCheckpoint pending: says the deleted data (or, keeping data, the credential) leaves the disk shortly", () => {
+  it("walCheckpoint pending: says the deleted data (or, keeping data, the credential) leaves the disk within a day", () => {
     const pending = notice(result("revoked", { dataDeleted: true, walCheckpoint: "pending" }));
-    expect(pending.text).toBe(`Disconnected octocat. The credential was revoked at ${P.name}. Its synced data was deleted. Erasing it fully from disk finishes shortly.`);
+    expect(pending.text).toBe(`Disconnected octocat. The credential was revoked at ${P.name}. Its synced data was deleted. Erasing it fully from disk finishes within a day.`);
     expect(notice(result("revoked", { dataDeleted: true })).text).not.toContain("from disk");
     expect(notice(result("revoked", { walCheckpoint: "pending" })).text).toBe(
-      `Disconnected octocat. The credential was revoked at ${P.name}. Its synced data was kept. The deleted credential is erased fully from disk shortly.`,
+      `Disconnected octocat. The credential was revoked at ${P.name}. Its synced data was kept. The deleted credential is erased fully from disk within a day.`,
     );
     expect(notice(result("revoked")).text).not.toContain("from disk");
   });

@@ -166,7 +166,7 @@ times within a fraction of a second. If a reader still blocks it, the delete its
 from every query), but the old pages can stay in the database file and the `-wal` file for now. The app does not
 report that as a finished erase: the disconnect response carries `"walCheckpoint": "pending"`, deleting a Wrapped
 answers `200 {"walCheckpoint": "pending"}` instead of `204`, `odw credentials purge` prints a warning, and the server
-logs `db.wal_checkpoint_pending`; the web app notes that erasing it fully from disk finishes shortly. The next
+logs `db.wal_checkpoint_pending`; the web app notes that erasing it fully from disk finishes within a day. The next
 checkpoint finishes the erase: the end of the data export that held the snapshot, the next delete, the daily
 maintenance run, or a server restart (the server checkpoints at startup).
 
