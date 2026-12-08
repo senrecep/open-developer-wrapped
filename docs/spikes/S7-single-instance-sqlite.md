@@ -203,8 +203,8 @@ ms, from the scheduled arrival time, successful operations only. "ok/att" = succ
 | H #1 | on | 62.13 / 614.47 | 3.62 / 281.57 / 421.38 / 609.79 | 0 | 86/97, 331.70 | 76/87, 39.49 | 498/606, 144.02 | 26.97 / 47.52 / 65.62 / 213.43 | 16.82 / 75.31 | 19 / 521 | 483.52 / 686.86 | 438.9 |
 | H #2 | on | 28.34 / 347.87 | 2.26 / 154.02 / 252.66 / 345.05 | 0 | 89/96, 133.50 | 86/89, 22.55 | 530/594, 99.91 | 17.86 / 22.52 / 26.92 / 39.52 | 7.37 / 10.00 | 0 / 751 | 356.69 / 491.31 | 471.2 |
 | H #3 | on | 27.97 / 425.46 | 2.22 / 143.67 / 241.75 / 426.83 | 0 | 95/103, 184.93 | 93/96, 23.39 | 566/629, 103.46 | 17.67 / 22.17 / 26.72 / 49.10 | 7.23 / 17.17 | 0 / 735 | 300.30 / 498.69 | 485.9 |
-| H #1 | off | 26.97 / 261.36 | 1.95 / 48.27 / 112.47 / 254.26 | 0 | 75/75, 52.62 | 75/75, 58.33 | 601/601, 63.03 | 31.41 / 85.20 / 93.32 / 117.13 | 72.37 / 105.33 | 222 / 529 | - | 0.0 |
-| H #2 | off | 26.85 / 371.98 | 1.86 / 53.75 / 164.20 / 366.84 | 0 | 94/94, 116.87 | 94/94, 55.54 | 584/584, 63.59 | 31.22 / 85.87 / 91.20 / 104.46 | 73.15 / 91.95 | 220 / 526 | - | 278.2 |
+| H #1 | off | 26.97 / 261.36 | 1.95 / 48.27 / 112.47 / 254.26 | 0 | 75/75, 52.62 | 75/75, 58.33 | 601/601, 63.03 | 31.41 / 85.20 / 93.32 / 117.13 | 72.37 / 105.33 | 222 / 529 | 2.71 / 6.84 | 0.0 |
+| H #2 | off | 26.85 / 371.98 | 1.86 / 53.75 / 164.20 / 366.84 | 0 | 94/94, 116.87 | 94/94, 55.54 | 584/584, 63.59 | 31.22 / 85.87 / 91.20 / 104.46 | 73.15 / 91.95 | 220 / 526 | 1.80 / 7.14 | 278.2 |
 | D | on | 2,107.64 / 2,625.63 | 614.99 / 1,960.34 / 2,315.26 / 2,602.58 | 0 | 9/82, 551.56 | 4/9, 0.43 | 254/620, 815.06 | 520.51 / 554.32 / 578.08 / 578.08 | 54.23 / 77.92 | 54 / 54 | 1,199.28 / 1,199.28 | 204.9 |
 | G | on | 6.37 / 208.67 | 1.77 / 25.28 / 84.27 / 206.46 | 0 | 76/84, 26.60 | 74/76, 6.97 | - | 2.31 / 5.87 / 7.38 / 13.81 | 2.26 / 9.06 | 0 / 3,389 | 75.65 / 222.41 | 59.3 |
 | G | off | 5.14 / 40.67 | 1.55 / 3.29 / 4.60 / 40.35 | 0 | 96/96, 5.57 | 96/96, 3.28 | - | 1.00 / 43.24 / 53.85 / 62.23 | 42.58 / 61.47 | 68 / 2,954 | 1.66 / 46.63 | 5.1 |
@@ -228,7 +228,7 @@ WAL is reset by the app's checkpoints, so its size there says little.
 - **Commit cost moves from the worker to Litestream.** Without Litestream the committing connection runs the
   autocheckpoint (1000 pages), and on this volume that costs worker commit p95 ~43 ms (B/G OFF). The macOS run measured
   ~16 ms, so the Linux fsync path is ~3x more expensive here. With Litestream, worker commit p95 is ~2 ms and the WAL
-  grows to 60–70 MB (B) or 440–490 MB (H) between Litestream's own checkpoints. **Inference:** the app's PASSIVE
+  grows to 66–72 MB (B) or 440–490 MB (H) between Litestream's own checkpoints. **Inference:** the app's PASSIVE
   autocheckpoint cannot get past Litestream's read position, so it does almost nothing. Commits get cheaper and the
   WAL gets longer.
 - **Litestream's checkpoint blocks writers.** With Litestream, the worker's longest lock wait is 145–222 ms in
