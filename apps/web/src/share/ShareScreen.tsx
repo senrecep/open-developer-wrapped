@@ -15,6 +15,7 @@ import {
   type ShareSize,
   type ShareViewModel,
 } from "@odw/reports/share";
+import { track } from "../analytics";
 import { api, ApiError, errorMessage } from "../api-client";
 import { attachmentFilename } from "../api-client/download";
 import { cardPngUrl, normalizeReveal, shareQueryString } from "../api-client/share-query";
@@ -141,6 +142,7 @@ function ShareComposer({ reportId }: { reportId: string }) {
 
   async function run(kind: Exclude<Busy, null>, task: (view: ShareViewModel) => Promise<void>) {
     if (!vm || busy) return;
+    track("share_click");
     setBusy(kind);
     setExportError(null);
     try {
@@ -167,6 +169,7 @@ function ShareComposer({ reportId }: { reportId: string }) {
 
   function downloadSvg() {
     if (!vm || !svg) return;
+    track("share_click");
     setExportError(null);
     downloadBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), svgFilename(vm, size));
   }

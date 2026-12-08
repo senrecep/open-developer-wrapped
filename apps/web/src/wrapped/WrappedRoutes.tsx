@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
+import { track } from "../analytics";
 import { api, ApiError, errorMessage, type MonthlyReportResponse, type WrappedListResponse, type WrappedReportResponse } from "../api-client";
 import { isUnauthorized } from "../components/AppShell";
 import { PageHeader } from "../components/shell";
@@ -178,6 +179,11 @@ function WrappedReport({ reportId }: { reportId: string }) {
   const state = useAsync<WrappedReportResponse>(() => api.getWrapped(reportId), [reportId]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // One report_view per opened report (the component is keyed by its id); nothing is sent unless analytics is on.
+  const loaded = state.status === "ok";
+  useEffect(() => {
+    if (loaded) track("report_view");
+  }, [loaded]);
 
   if (state.status === "error" && isUnauthorized(state.error)) return <Navigate to="/login" replace />;
 
