@@ -25,8 +25,10 @@ export const PUBLIC_API_ROUTES: readonly string[] = [
 ];
 
 /**
- * Non-API routes, all public: app middleware and catch-all, the health check, embeddable cards, public page HTML and
- * the SPA (static assets and index.html). None of them reads owner data except a published page's allow-listed share.
+ * Non-API routes, all public: app middleware and catch-all, the health check, embeddable cards, public page HTML, the
+ * analytics beacon (`POST /_e`: 404 with ODW_ANALYTICS_SINK=off, otherwise an allow-listed event name in, nothing out)
+ * and the SPA (static assets and index.html). None of them reads owner data except a published page's allow-listed
+ * share.
  */
 export const PUBLIC_APP_ROUTES: readonly string[] = [
   'ALL /*',
@@ -38,6 +40,7 @@ export const PUBLIC_APP_ROUTES: readonly string[] = [
   'ALL /embed/*',
   'GET /p/:slug',
   'HEAD /p/:slug',
+  'POST /_e',
   'GET /*',
   'HEAD /*',
 ];

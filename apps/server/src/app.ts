@@ -2,6 +2,7 @@ import type { DatabaseHandle } from '@odw/db';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
+import type { AnalyticsForwarder } from './analytics/events.js';
 import { AuditUnavailableError, auditUnavailableResponse, type AuditLog } from './audit/audit-log.js';
 import type { OdwAuth } from './auth.js';
 import { parseCidrList } from './client-ip.js';
@@ -10,6 +11,7 @@ import type { ServerConfig } from './config.js';
 import { createApi, healthHandler, type KeyInfo, type LifecycleDeps, type P2Deps } from './http/api.js';
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
 import { createPublicGuards, rateLimited } from './http/public-rate-limit.js';
+import { beaconHandler } from './http/routes/beacon.js';
 import { embedRoutes } from './http/routes/embed.js';
 import { mountSpa } from './http/spa.js';
 import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
@@ -34,12 +36,18 @@ export interface AppDeps {
   lifecycle?: Omit<LifecycleDeps, 'secureCookies'>;
   /** Audit log (plan §11). Defaults to one with random hash keys (tests); bootstrap passes the keyed one. */
   audit?: AuditLog;
+  /**
+   * Analytics forwarder (plan §14), present only with ODW_ANALYTICS_SINK other than off. Absent: `/_e` answers 404 and
+   * the served HTML carries no analytics marker.
+   */
+  analytics?: AnalyticsForwarder;
 }
 
 /**
  * Builds the ODW Hono application (pure: no listening socket, no process state). Order: security headers wrap
  * everything, then request logging, the Host allow-list, the CSRF Origin check, `/healthz`, `/api/*`, the public
- * card embeds (`/embed/*`) and the SPA (with link-preview meta on `/p/:slug`).
+ * card embeds (`/embed/*`), the analytics beacon (`/_e`, 404 unless a sink is configured) and the SPA (with
+ * link-preview meta on `/p/:slug`).
  */
 export function createApp(deps: AppDeps): Hono {
   const { config, logger } = deps;
@@ -84,7 +92,9 @@ export function createApp(deps: AppDeps): Hono {
   app.route('/embed', embedRoutes({ db: deps.handle.db, now, guards: publicGuards, trustedProxies, ...shareDeps }));
   // The page HTML reads the share for its link-preview meta: it counts against the public API budget.
   app.on(['GET', 'HEAD'], '/p/:slug', async (c, next) => rateLimited(c, publicGuards.api, trustedProxies) ?? next());
+  app.post('/_e', beaconHandler({ forwarder: deps.analytics, trustedProxies, ...(deps.clock !== undefined ? { clock: deps.clock } : {}) }));
   mountSpa(app, config.webDist, {
+    analytics: deps.analytics !== undefined,
     publicPageMeta: (slug) => {
       const pub = readPublicShare(deps.handle.db, slug, now(), shareDeps, publicGuards.shareCache);
       if (pub.status !== 'ok') return undefined;

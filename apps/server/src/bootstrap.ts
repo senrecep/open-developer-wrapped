@@ -15,7 +15,9 @@ import {
 } from '@odw/db';
 import { Hono } from 'hono';
 import type { ConnectionId } from '@odw/domain';
-import { type Clock, type ProviderDeps, type ProviderRegistry, type RedactingLogger } from '@odw/provider-sdk';
+import { createFetchHttpClient, type Clock, type ProviderDeps, type ProviderRegistry, type RedactingLogger } from '@odw/provider-sdk';
+import type { AnalyticsForwarder } from './analytics/events.js';
+import { ANALYTICS_USER_AGENT, createUmamiForwarder, UMAMI_TIMEOUT_MS } from './analytics/umami.js';
 import { createApp } from './app.js';
 import { createAuditLog, hmacAuditKeys } from './audit/audit-log.js';
 import { createAuth } from './auth.js';
@@ -359,6 +361,18 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       };
     }
 
+    // Analytics (plan §14): only with ODW_ANALYTICS_SINK=umami; off builds nothing and sends nothing.
+    const umami = config.capabilities.umami;
+    const analytics: AnalyticsForwarder | undefined =
+      config.capabilities.analyticsSink === 'umami' && umami !== null
+        ? createUmamiForwarder({
+            target: umami,
+            http: createFetchHttpClient({ clock: wiring.clock, userAgent: ANALYTICS_USER_AGENT, maxRetries: 0, timeoutMs: UMAMI_TIMEOUT_MS, maxResponseBytes: 64 * 1024 }),
+            hostname: new URL(config.publicOrigin).hostname,
+            logger: logger.child({ component: 'analytics' }),
+          })
+        : undefined;
+
     const app = createApp({
       config,
       handle,
@@ -368,6 +382,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       logger,
       p2: { connections: service, engine: syncEngine, identity: dbIdentityStore(handle.db) },
       audit,
+      ...(analytics !== undefined ? { analytics } : {}),
       lifecycle: { backupDir: config.backupDir, lock, onWiped: () => service.clearFlows() },
     });
 
@@ -386,6 +401,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
           // No new scheduled runs, running jobs aborted and awaited, pending OAuth flows dropped; then the socket.
           await stopJobs();
           service.clearFlows();
+          await analytics?.close();
           await new Promise<void>((resolve) => {
             server.close(() => resolve());
             // Keep-alive sockets would hold close() open; idle ones are closed now, busy ones after their response.

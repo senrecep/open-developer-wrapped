@@ -29,6 +29,21 @@ export interface PublicPageMeta {
 export interface SpaOptions {
   /** Meta of the live public page `/p/:slug`, or undefined when the slug is not live (404 with generic meta). */
   publicPageMeta?: (slug: string) => PublicPageMeta | undefined;
+  /**
+   * ODW_ANALYTICS_SINK is not off: every served `index.html` carries {@link ANALYTICS_META}, the only signal the web
+   * client reads before it sends a beacon. Off (the default) leaves the HTML byte-for-byte as built.
+   */
+  analytics?: boolean;
+}
+
+/** Marker telling the web client that the first-party analytics beacon `/_e` is on. */
+export const ANALYTICS_META = '<meta name="odw-analytics" content="on" />';
+
+/** `html` with {@link ANALYTICS_META} in its head (a document without a head gets one). */
+export function withAnalyticsMeta(html: string): string {
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, () => `  ${ANALYTICS_META}\n  </head>`);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${ANALYTICS_META}</head>`);
+  return `<head>${ANALYTICS_META}</head>${html}`;
 }
 
 const GENERIC_TITLE = 'Open Developer Wrapped';
@@ -91,9 +106,18 @@ const MISSING_UI = 'Web UI not found: build apps/web or set ODW_WEB_DIST';
  */
 export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): void {
   const indexPath = join(webDist, 'index.html');
+  const page = (html: string): string => (options.analytics === true ? withAnalyticsMeta(html) : html);
 
   app.on(['GET', 'HEAD'], '*', async (c, next) => {
     if (isHiddenPath(c.req.path)) return c.text('Not Found', 404);
+    // With analytics on, the static handler must not serve index.html unmarked: the root and the file itself are
+    // answered here, like every other client route below.
+    if (options.analytics === true && (c.req.path === '/' || c.req.path === '/index.html')) {
+      const html = await readIndex(indexPath);
+      if (html === undefined) return c.text(MISSING_UI, 503);
+      c.header('Cache-Control', 'no-cache');
+      return c.html(page(html));
+    }
     await next();
     if (c.res.status === 200 && !c.res.headers.has('Cache-Control')) {
       c.res.headers.set('Cache-Control', c.req.path.startsWith('/assets/') ? IMMUTABLE : 'no-cache');
@@ -107,7 +131,7 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
       if (html === undefined) return c.text(MISSING_UI, 503);
       const meta = lookup(c.req.param('slug') ?? '');
       c.header('Cache-Control', 'no-store');
-      return c.html(injectMeta(html, meta), meta === undefined ? 404 : 200);
+      return c.html(page(injectMeta(html, meta)), meta === undefined ? 404 : 200);
     });
   }
 
@@ -118,6 +142,6 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
     const html = await readIndex(indexPath);
     if (html === undefined) return c.text(MISSING_UI, 503);
     c.header('Cache-Control', 'no-cache');
-    return c.html(html);
+    return c.html(page(html));
   });
 }

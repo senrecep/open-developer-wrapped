@@ -105,6 +105,7 @@ describe('route access allow-list', () => {
         'ALL /embed/*',
         'GET /p/:slug',
         'HEAD /p/:slug',
+        'POST /_e',
         'GET /*',
         'HEAD /*',
       ].sort(),

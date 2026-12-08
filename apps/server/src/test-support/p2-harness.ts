@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createGovernorStore, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
 import { createProviderRegistry, validateBaseUrl, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import type { Hono } from 'hono';
+import type { AnalyticsForwarder } from '../analytics/events.js';
 import { createAuditLog, type AuditLog } from '../audit/audit-log.js';
 import { createApp } from '../app.js';
 import { createAuth } from '../auth.js';
@@ -67,6 +68,8 @@ export interface P2HarnessOptions {
    * a fake factory whose API and sign-in hosts are that root, built without the OAuth app values (token methods only).
    */
   extraInstances?: readonly string[];
+  /** Analytics forwarder (ODW_ANALYTICS_SINK=umami); absent keeps the sink off. */
+  analytics?: AnalyticsForwarder;
 }
 
 export interface P2Harness {
@@ -210,6 +213,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     setupToken,
     logger,
     audit,
+    ...(o.analytics !== undefined ? { analytics: o.analytics } : {}),
     p2: {
       connections: service,
       engine: routedEngine,
