@@ -132,6 +132,7 @@ describe('route access allow-list', () => {
       'GET /api/me',
       'GET /api/setup/key',
       'POST /api/setup/complete',
+      'GET /api/owner/audit',
     ]) {
       expect(registered, r).toContain(r);
     }
@@ -160,6 +161,7 @@ describe('route access allow-list', () => {
     // Control: the same probes are not refused for the owner, so the walk tests the guard and not the probe.
     expect((await probe(h, 'GET', '/api/me', owner)).status).toBe(200);
     expect((await probe(h, 'GET', '/api/setup/key', owner)).status).toBe(200);
+    expect((await probe(h, 'GET', '/api/owner/audit', owner)).status).toBe(200);
   });
 
   it('keeps an unknown API path a 404 for everyone, and the public routes reachable without a session', async () => {

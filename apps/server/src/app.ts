@@ -2,6 +2,7 @@ import type { DatabaseHandle } from '@odw/db';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
+import { AuditUnavailableError, auditUnavailableResponse, type AuditLog } from './audit/audit-log.js';
 import type { OdwAuth } from './auth.js';
 import { parseCidrList } from './client-ip.js';
 import { isSqliteBusy } from './db-busy.js';
@@ -31,6 +32,8 @@ export interface AppDeps {
   p2: P2Deps;
   /** Export, delete everything and backups (report §11.6); cookie security follows `config.secure`. */
   lifecycle?: Omit<LifecycleDeps, 'secureCookies'>;
+  /** Audit log (plan §11). Defaults to one with random hash keys (tests); bootstrap passes the keyed one. */
+  audit?: AuditLog;
 }
 
 /**
@@ -75,6 +78,7 @@ export function createApp(deps: AppDeps): Hono {
       publicGuards,
       lifecycle: { ...deps.lifecycle, secureCookies: config.secure },
       busyIs503: (config.capabilities?.processRole ?? 'all') !== 'all',
+      auditRawIp: config.capabilities?.auditRawIp === true,
     }),
   );
   app.route('/embed', embedRoutes({ db: deps.handle.db, now, guards: publicGuards, trustedProxies, ...shareDeps }));
@@ -96,6 +100,8 @@ export function createApp(deps: AppDeps): Hono {
   const busyIs503 = (deps.config.capabilities?.processRole ?? 'all') !== 'all';
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse();
+    // Fail-closed audit (plan §11): a service that could not write its audit row did nothing; the client may retry.
+    if (err instanceof AuditUnavailableError) return auditUnavailableResponse(c);
     if (busyIs503 && isSqliteBusy(err)) {
       logger.warn({ event: 'db.busy', req: { method: c.req.method, route: routePath(c) } }, 'database busy; the client was asked to retry');
       c.header('Retry-After', String(BUSY_RETRY_AFTER_S));

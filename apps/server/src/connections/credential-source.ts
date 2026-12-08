@@ -18,6 +18,7 @@ import {
   type RedactingLogger,
   type TokenSet,
 } from '@odw/provider-sdk';
+import { AuditUnavailableError, type AuditEntry, type AuditLog } from '../audit/audit-log.js';
 import { openCredential, sealCredential, type Keyring } from '../secrets/index.js';
 import { credentialVersion, type ConnectionRecord, type ConnectionStore, type CredentialRowStore } from './ports.js';
 import { createSecret } from './secret.js';
@@ -58,6 +59,11 @@ export interface CredentialSourceOptions {
    * `upsertAllIfVersion` and `deleteForConnectionIfVersion`. Unset (role all): in-process single-flight only.
    */
   crossProcess?: CrossProcessRefresh;
+  /**
+   * Audit log (plan §11): the move to needs_reauth is recorded first; when the row cannot be written the status is
+   * left alone and the caller gets a retryable Transient failure. Absent: not recorded (unit tests).
+   */
+  audit?: AuditLog;
 }
 
 /** CredentialSource plus the write and read paths the connections service needs. */
@@ -180,14 +186,39 @@ export function createCredentialSource(o: CredentialSourceOptions): ConnectionCr
   function needsReauth(conn: ConnectionRecord, refreshRevoked = false, expectedVersion?: string): ProviderFailure {
     const current = o.connections.get(conn.id);
     if (current === undefined || current.status === 'disabled') return authExpired();
+    let entry: AuditEntry | undefined;
+    try {
+      entry = o.audit?.begin({
+        action: 'credential.needs_reauth',
+        target: { kind: 'connection', id: conn.id },
+        detail: { reason: refreshRevoked ? 'refresh_revoked' : 'refresh_failed' },
+      });
+    } catch (err) {
+      if (err instanceof AuditUnavailableError) return new ProviderFailure({ kind: 'Transient', retryable: true });
+      throw err;
+    }
+    let changed: boolean;
+    try {
+      changed = markNeedsReauth(conn, refreshRevoked, expectedVersion);
+    } catch (err) {
+      entry?.finish('error');
+      throw err;
+    }
+    // `denied`: another process stored fresh credentials first, so the connection was left as it is.
+    entry?.finish(changed ? 'ok' : 'denied');
+    return authExpired();
+  }
+
+  /** The status change itself; false when another process rotated the rows in meanwhile (nothing changed). */
+  function markNeedsReauth(conn: ConnectionRecord, refreshRevoked: boolean, expectedVersion: string | undefined): boolean {
     if (refreshRevoked) {
       if (expectedVersion === undefined) o.rows.deleteForConnection(conn.id);
       // Cross-process: only the rows this refresh used are dead; rows another process rotated in meanwhile stay.
-      else if (o.rows.deleteForConnectionIfVersion?.(conn.id, expectedVersion) === false) return authExpired();
+      else if (o.rows.deleteForConnectionIfVersion?.(conn.id, expectedVersion) === false) return false;
     }
     o.connections.setStatus(conn.id, 'needs_reauth');
     o.logger.warn({ event: 'credential.needs_reauth', connectionId: conn.id }, 'credentials can no longer be refreshed; reconnect required');
-    return authExpired();
+    return true;
   }
 
   /** True while the connection is live and still holds credentials (disconnect deletes them and disables it). */

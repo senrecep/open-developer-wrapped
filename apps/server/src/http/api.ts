@@ -5,6 +5,9 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
+import type { AuditSetting } from '../audit/actions.js';
+import { audited, auditRoute, createAuditLog, type AuditLog } from '../audit/audit-log.js';
+import { classifyUserAgent, runWithAuditContext, setAuditActor, type AuditActor } from '../audit/context.js';
 import { mountGuarded, ownerGuard, requireOwnerRole } from './access.js';
 import {
   AUTH_ALLOWED_ROUTES,
@@ -27,6 +30,7 @@ import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createPublicGuards, type PublicGuards } from './public-rate-limit.js';
 import { createReauthVerifier } from './reauth.js';
 import { accountRoutes } from './routes/account.js';
+import { auditRoutes } from './routes/audit.js';
 import { accountSecurityRoutes } from './routes/account-security.js';
 import { StepUpStore } from './step-up.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
@@ -70,6 +74,13 @@ export interface ApiDeps {
   publicGuards?: PublicGuards;
   /** Process role `web`: a Better Auth call that met SQLITE_BUSY is rethrown (the app answers 503), not left a 500. */
   busyIs503?: boolean;
+  /**
+   * Audit log (plan §11). Defaults to one on `handle` with random hash keys (tests); production passes the one keyed
+   * from the master key (bootstrap.ts).
+   */
+  audit?: AuditLog;
+  /** ODW_AUDIT_RAW_IP for the default audit log. */
+  auditRawIp?: boolean;
 }
 
 export interface LifecycleDeps {
@@ -106,7 +117,7 @@ export interface ReadDeps {
 type Env = ApiEnv;
 
 /** Owner-only route prefixes: every path below them, matched or not, is behind the owner guard. */
-const OWNER_PREFIXES = ['/dashboard', '/wrapped', '/share', '/publications', '/reports', '/repos', '/account', '/providers', '/connections', '/sync', '/identity'];
+const OWNER_PREFIXES = ['/owner', '/dashboard', '/wrapped', '/share', '/publications', '/reports', '/repos', '/account', '/providers', '/connections', '/sync', '/identity'];
 
 export const API_BODY_LIMIT_BYTES = 64 * 1024;
 
@@ -207,6 +218,14 @@ async function errorCode(res: Response): Promise<string | undefined> {
   }
 }
 
+/** The signed-in account named in a sign-in response body (`user.id` or `session.userId`), read from a clone. */
+async function signedInUserId(res: Response): Promise<string | undefined> {
+  if (!/^application\/json\b/i.test(res.headers.get('content-type') ?? '')) return undefined;
+  const body = (await res.clone().json()) as { user?: { id?: unknown }; session?: { userId?: unknown } } | null;
+  const id = body?.user?.id ?? body?.session?.userId;
+  return typeof id === 'string' ? id : undefined;
+}
+
 /** The `/api` sub-application: setup, session-protected routes and Better Auth. */
 export function createApi(deps: ApiDeps): Hono<Env> {
   const { handle, auth, keyInfo, setupToken, logger } = deps;
@@ -220,6 +239,17 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     const ip = clientIp(c);
     return ip === undefined ? 'unknown' : throttleKey(ip);
   };
+  const audit = deps.audit ?? createAuditLog({ sqlite: handle.sqlite, logger, rawIp: deps.auditRawIp === true });
+  const actorOf = (id: string | undefined): AuditActor | null => {
+    const role = id === undefined ? undefined : users.roleOf(db, id);
+    return id === undefined || role === undefined ? null : { kind: role, id };
+  };
+
+  // Audit context (plan §11): request id, client address (trusted proxies honoured), user-agent class; the actor is
+  // added by the owner guard below.
+  api.use('*', (c, next) =>
+    runWithAuditContext({ ip: clientIp(c), userAgentClass: classifyUserAgent(c.req.header('user-agent')) }, () => next()),
+  );
 
   api.use('*', async (c, next) => {
     await next();
@@ -235,7 +265,32 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   // (401 without a session, 403 for a non-owner). Only the routes in access.ts PUBLIC_API_ROUTES are registered on
   // `api` directly.
   const owner = new Hono<Env>();
-  const requireOwner = ownerGuard((headers) => auth.getSession(headers));
+  const ownerOnly = ownerGuard((headers) => auth.getSession(headers));
+  const requireOwner: MiddlewareHandler<Env> = (c, next) =>
+    ownerOnly(c, async () => {
+      setAuditActor(c.get('session').user);
+      await next();
+    });
+
+  // Audited owner actions (plan §11): each row is begun before the handler runs; a row that cannot be written answers
+  // 503 and the handler never runs. Registered before the routes they cover, so they run first.
+  const auditSetting = (method: string, path: string, setting: AuditSetting) =>
+    owner.on(method, path, auditRoute(audit, { action: 'settings.change', detail: { setting } }));
+  auditSetting('POST', '/setup/key/confirm-backup', 'key_backup');
+  auditSetting('POST', '/setup/complete', 'timezone');
+  auditSetting('POST', '/account/password', 'password');
+  auditSetting('POST', '/account/sessions/revoke-others', 'sessions');
+  auditSetting('POST', '/account/passkeys', 'passkey_add');
+  auditSetting('POST', '/account/passkeys/delete', 'passkey_delete');
+  auditSetting('PUT', '/repos/settings', 'repo_settings');
+  auditSetting('POST', '/repos/groups', 'repo_settings');
+  auditSetting('DELETE', '/repos/groups/:id', 'repo_settings');
+  auditSetting('PATCH', '/repos/:id', 'repo_settings');
+  auditSetting('PUT', '/connections/:id/opt-ins/:capability', 'opt_in');
+  owner.post('/account/export', auditRoute(audit, { action: 'account.export' }));
+  owner.post('/account/delete-everything', auditRoute(audit, { action: 'account.delete_everything' }));
+  owner.put('/publications/:reportId', auditRoute(audit, (c) => ({ action: 'share.publish', target: { kind: 'report', id: c.req.param('reportId') } })));
+  owner.delete('/publications/:reportId', auditRoute(audit, (c) => ({ action: 'share.unpublish', target: { kind: 'report', id: c.req.param('reportId') } })));
 
   const backupConfirmed = () => {
     const s = setupState.get(db);
@@ -274,16 +329,38 @@ export function createApi(deps: ApiDeps): Hono<Env> {
         logger.warn({ event: 'auth.login_throttled', path }, 'sign-in refused: too many failed attempts');
         return tooMany(decision.retryAfterSeconds);
       }
+      const kind = path === '/sign-in/email' ? 'password' : 'passkey';
+      let ran = false;
       let res: Response;
       try {
-        res = await authHandler(request);
-        const kind = path === '/sign-in/email' ? 'password' : 'passkey';
-        decision.finish(classifySignInResponse(kind, res.status, await errorCode(res)));
-      } catch (err) {
-        decision.finish('neutral');
-        throw err;
+        res = await audited(
+          c,
+          audit,
+          { action: 'auth.login', detail: { method: kind } },
+          async () => {
+            ran = true;
+            try {
+              const r = await authHandler(request);
+              decision.finish(classifySignInResponse(kind, r.status, await errorCode(r)));
+              return r;
+            } catch (err) {
+              decision.finish('neutral');
+              throw err;
+            }
+          },
+          async (r) => ({ actor: actorOf(await signedInUserId(r)) }),
+        );
+      } finally {
+        // No audit row, no sign-in attempt: the throttle counts nothing.
+        if (!ran) decision.finish('neutral');
       }
-      return stripSessionTokens(res);
+      return ran ? stripSessionTokens(res) : res;
+    }
+    if (path === '/sign-out') {
+      // The session is read before it ends, so the row names who signed out.
+      const session = await auth.getSession(c.req.raw.headers).catch(() => null);
+      if (session !== null) setAuditActor(session.user);
+      return audited(c, audit, { action: 'auth.logout' }, async () => stripSessionTokens(await authHandler(request)));
     }
     if (path === PASSKEY_AUTH_OPTIONS_PATH) {
       const lockedFor = loginThrottle.lockedFor(client);
@@ -313,18 +390,28 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       throw err;
     }
     if (users.countAll(db) > 0) return c.json({ error: 'admin_exists' }, 409);
-    const token = typeof body === 'object' && body !== null ? (body as { setupToken?: unknown }).setupToken : undefined;
-    if (!setupToken.verify(token)) {
-      logger.warn({ event: 'setup.admin.invalid_token' }, 'rejected admin creation: invalid or expired setup token');
-      return c.json({ error: 'invalid_setup_token' }, 401);
-    }
-    const fields = invalidAdminFields(body);
-    if (fields.length > 0) return c.json({ error: 'validation', fields }, 400);
-    const result = await createAdmin(handle, body as { name: string; email: string; password: string });
-    if (result.status === 'exists') return c.json({ error: 'admin_exists' }, 409);
-    setupToken.revoke();
-    logger.info({ event: 'setup.admin.created' }, 'admin account created; setup token destroyed');
-    return c.json({ ok: true }, 201);
+    let createdId: string | undefined;
+    return audited(
+      c,
+      audit,
+      { action: 'admin.create', target: { kind: 'user' }, detail: { via: 'setup' } },
+      async () => {
+        const token = typeof body === 'object' && body !== null ? (body as { setupToken?: unknown }).setupToken : undefined;
+        if (!setupToken.verify(token)) {
+          logger.warn({ event: 'setup.admin.invalid_token' }, 'rejected admin creation: invalid or expired setup token');
+          return c.json({ error: 'invalid_setup_token' }, 401);
+        }
+        const fields = invalidAdminFields(body);
+        if (fields.length > 0) return c.json({ error: 'validation', fields }, 400);
+        const result = await createAdmin(handle, body as { name: string; email: string; password: string });
+        if (result.status === 'exists') return c.json({ error: 'admin_exists' }, 409);
+        createdId = result.userId;
+        setupToken.revoke();
+        logger.info({ event: 'setup.admin.created' }, 'admin account created; setup token destroyed');
+        return c.json({ ok: true }, 201);
+      },
+      async () => ({ targetId: createdId ?? null }),
+    );
   });
 
   owner.get('/setup/key', (c) =>
@@ -425,6 +512,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       secureCookies,
       backupDir: lifecycle.backupDir ?? null,
       lock: lifecycle.lock ?? new MaintenanceLock(),
+      auditTombstone: audit.tombstone,
       logger,
       now: lifecycle.now ?? (() => new Date()),
       ...(lifecycle.onWiped !== undefined ? { onWiped: lifecycle.onWiped } : {}),
@@ -436,6 +524,9 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   owner.route('/connections', connectionRoutes(deps.p2.connections, logger));
   owner.route('/sync', syncRoutes(deps.p2.engine, deps.p2.connections));
   owner.route('/identity', identityRoutes(deps.p2.identity, deps.p2.engine));
+
+  // --- Audit log (owner only, read) ---------------------------------------------------------------------------
+  owner.route('/owner/audit', auditRoutes(audit));
 
   // An unknown path under an owner prefix answers like before: 401 or 403 unless signed in as the owner, then 404.
   // `/x/*` also matches `/x` itself.

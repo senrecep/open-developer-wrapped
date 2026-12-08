@@ -73,6 +73,24 @@ describe('odw admin create', () => {
     expect(second.code).toBe(2);
     expect(second.stderr).toContain('already exists');
     withDb((h) => expect(users.countAll(h.db)).toBe(1));
+    // Both attempts are audited as `system` (no request), the second as denied; no row names the email.
+    withDb((h) => {
+      const audit = h.sqlite.prepare("SELECT actor_kind, outcome, target_id, detail_json FROM audit_events WHERE action = 'admin.create' ORDER BY ts, id").all();
+      const id = (h.sqlite.prepare('SELECT id FROM "user"').get() as { id: string }).id;
+      expect(audit).toEqual([
+        { actor_kind: 'system', outcome: 'ok', target_id: id, detail_json: '{"via":"cli"}' },
+        { actor_kind: 'system', outcome: 'denied', target_id: null, detail_json: '{"via":"cli"}' },
+      ]);
+      expect(JSON.stringify(h.sqlite.prepare('SELECT * FROM audit_events').all())).not.toMatch(/example\.com/i);
+    });
+  });
+
+  it('creates no account when the audit row cannot be written', async () => {
+    withDb((h) => h.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END"));
+    const r = await run(['admin', 'create', '--name', 'Admin', '--email', 'admin@example.com'], `${PASSWORD}\n`);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('audit log could not be written');
+    withDb((h) => expect(users.countAll(h.db)).toBe(0));
   });
 
   it('rejects invalid input by field name without echoing values and creates nothing', async () => {

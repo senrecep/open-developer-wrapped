@@ -23,6 +23,8 @@ export interface AccountRouteDeps {
   /** ODW_BACKUP_DIR (null when unset): a wipe reports whether dated backups still exist there. */
   backupDir: string | null;
   lock: MaintenanceLock;
+  /** Keyed hash that replaces account ids in the audit log, which "Delete everything" keeps (plan §11). */
+  auditTombstone?: (accountId: string) => string;
   logger: Logger;
   now: () => Date;
   /** Drops in-memory state tied to the deleted data (pending OAuth flows). */
@@ -173,7 +175,7 @@ export function accountRoutes(deps: AccountRouteDeps): Hono<ApiEnv> {
     let tablesCleared: number;
     let complete = true;
     try {
-      tablesCleared = deleteEverything(handle).tablesCleared;
+      tablesCleared = deleteEverything(handle, deps.auditTombstone !== undefined ? { auditTombstone: deps.auditTombstone } : {}).tablesCleared;
     } catch (err) {
       // The rows (and the admin) are gone, so the instance must still return to setup; only the erase is unfinished.
       if (!(err instanceof WipeIncompleteError)) throw err;

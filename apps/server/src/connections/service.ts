@@ -34,6 +34,7 @@ import {
   type SyncEnginePort,
 } from './ports.js';
 import { createSecret } from './secret.js';
+import type { AuditLog } from '../audit/audit-log.js';
 
 export const DEVICE_FLOW_TTL_MS = 15 * 60 * 1000;
 export const WEB_FLOW_TTL_MS = 10 * 60 * 1000;
@@ -173,6 +174,11 @@ export interface ConnectionsServiceOptions {
    * credentials. Absent: never.
    */
   instanceChanged?: (conn: ConnectionRecord) => boolean;
+  /**
+   * Audit log (plan §11): connect and disconnect write their `started` row before they change anything, and throw
+   * AuditUnavailableError (answered 503) when it cannot be written. Absent: not recorded (unit tests).
+   */
+  audit?: AuditLog;
 }
 
 export interface ConnectionsService {
@@ -452,6 +458,49 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
     throw new ConnectionError(409, 'legacy_owner_choice', about(legacy));
   }
 
+  /** Cancels the connection's jobs, revokes its credentials (best effort) and deletes it. */
+  async function disconnectConnection(conn: ConnectionRecord, mode: DisconnectMode, signal: AbortSignal): Promise<DisconnectView> {
+    await o.engine.cancelConnection(conn.id);
+    // A refresh started by a cancelled job may still be running: stop it before reading the tokens to revoke, so
+    // it can neither rotate them under the revoke nor store them again after the delete below.
+    await o.credentials.invalidate(conn.id);
+    let revoke: DisconnectRevoke = 'not_supported';
+    if (o.instanceChanged?.(conn) === true) {
+      // The configured instance never issued these credentials: no auth strategy is built and nothing is sent.
+      revoke = 'skipped_instance_changed';
+    } else {
+      let creds: Credentials | undefined;
+      try {
+        creds = o.credentials.read(conn);
+      } catch (err) {
+        o.logger.warn({ event: 'connection.revoke_unreadable', connectionId: conn.id, err }, 'stored credentials could not be decrypted');
+        revoke = 'failed';
+      }
+      if (creds === undefined && revoke !== 'failed') revoke = 'no_credentials';
+      if (creds !== undefined) {
+        try {
+          const auth = await o.factory.authFor(conn, signal);
+          revoke = auth.revoke === undefined ? 'not_supported' : await auth.revoke(await liveForRevoke(conn, auth, creds, signal), signal);
+        } catch (err) {
+          // Revocation is best effort; the local credentials are deleted regardless.
+          o.logger.warn({ event: 'connection.revoke_failed', connectionId: conn.id, err }, 'credential revocation failed');
+          revoke = 'failed';
+        }
+      }
+    }
+    const { deletedRows, walCheckpoint, checkpoint } = await o.connections.disconnect(conn.id, mode);
+    o.logger.info({ event: 'connection.disconnected', connectionId: conn.id, mode, revoke, deletedRows }, 'provider connection disconnected');
+    const view: DisconnectView = { revoke, dataDeleted: mode === 'delete_data', instanceBaseUrl: conn.instanceBaseUrl };
+    if (walCheckpoint === 'pending') {
+      o.logger.warn(
+        { event: 'db.wal_checkpoint_pending', reason: 'disconnect', busy: checkpoint?.busy, log: checkpoint?.log, checkpointed: checkpoint?.checkpointed, attempts: checkpoint?.attempts },
+        'another database reader blocked the WAL checkpoint; deleted pages may stay on disk until the next checkpoint (daily maintenance or a restart)',
+      );
+      view.walCheckpoint = 'pending';
+    }
+    return view;
+  }
+
   /**
    * Validates `creds`, stores the connection and its encrypted credentials, and queues the initial sync. `epoch` is the
    * wipe epoch the request started under: if a wipe ran while the provider was answering, nothing is stored.
@@ -494,10 +543,36 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
       scopes: [...(validation.scopes ?? checkScopes ?? [])],
       writeCapable: descriptor.access === 'read_write',
     };
-    let created: ConnectionRecord;
-    let reconnected: ConnectionRecord['status'] | undefined;
     // Synchronous from this check through create, store and requestSync: a wipe cannot land in between.
     if (epoch !== wipeEpoch) throw new ConnectionError(409, 'instance_reset');
+    // Fail-closed: no audit row, no connection (AuditUnavailableError propagates before anything is written).
+    const entry = o.audit?.begin({
+      action: 'connection.add',
+      target: { kind: 'connection' },
+      detail: { provider: target.provider, authMethodId: target.authMethodId },
+    });
+    try {
+      const done = await storeConnection(fields, creds, validation, prompt);
+      entry?.finish('ok', { targetId: done.id });
+      return done;
+    } catch (err) {
+      entry?.finish(err instanceof ConnectionError && err.status < 500 ? 'denied' : 'error');
+      throw err;
+    }
+  }
+
+  /**
+   * The write half of {@link finishConnect}. Synchronous up to the stored credentials and the queued sync, so no wipe
+   * can land in between; only the rollback of a failed store awaits.
+   */
+  async function storeConnection(
+    fields: Parameters<ConnectionStore['create']>[0],
+    creds: Credentials,
+    validation: Awaited<ReturnType<AuthStrategy['validate']>>,
+    prompt: { ask: boolean; confirm?: 'replace' | 'add' | undefined },
+  ): Promise<ConnectionView> {
+    let created: ConnectionRecord;
+    let reconnected: ConnectionRecord['status'] | undefined;
     // Checked before anything is written: a 409 leaves the existing connection and its credential untouched.
     const upgradeFrom = prompt.ask ? replaceCheck(fields, validation.legacyCredentialScopeKey, prompt.confirm) : undefined;
     try {
@@ -790,45 +865,15 @@ export function createConnectionsService(o: ConnectionsServiceOptions): Connecti
 
     async disconnect(id, mode, signal) {
       const conn = row(id);
-      await o.engine.cancelConnection(conn.id);
-      // A refresh started by a cancelled job may still be running: stop it before reading the tokens to revoke, so
-      // it can neither rotate them under the revoke nor store them again after the delete below.
-      await o.credentials.invalidate(conn.id);
-      let revoke: DisconnectRevoke = 'not_supported';
-      if (o.instanceChanged?.(conn) === true) {
-        // The configured instance never issued these credentials: no auth strategy is built and nothing is sent.
-        revoke = 'skipped_instance_changed';
-      } else {
-        let creds: Credentials | undefined;
-        try {
-          creds = o.credentials.read(conn);
-        } catch (err) {
-          o.logger.warn({ event: 'connection.revoke_unreadable', connectionId: conn.id, err }, 'stored credentials could not be decrypted');
-          revoke = 'failed';
-        }
-        if (creds === undefined && revoke !== 'failed') revoke = 'no_credentials';
-        if (creds !== undefined) {
-          try {
-            const auth = await o.factory.authFor(conn, signal);
-            revoke = auth.revoke === undefined ? 'not_supported' : await auth.revoke(await liveForRevoke(conn, auth, creds, signal), signal);
-          } catch (err) {
-            // Revocation is best effort; the local credentials are deleted regardless.
-            o.logger.warn({ event: 'connection.revoke_failed', connectionId: conn.id, err }, 'credential revocation failed');
-            revoke = 'failed';
-          }
-        }
+      const entry = o.audit?.begin({ action: 'connection.remove', target: { kind: 'connection', id: conn.id }, detail: { mode } });
+      try {
+        const view = await disconnectConnection(conn, mode, signal);
+        entry?.finish('ok');
+        return view;
+      } catch (err) {
+        entry?.finish('error');
+        throw err;
       }
-      const { deletedRows, walCheckpoint, checkpoint } = await o.connections.disconnect(conn.id, mode);
-      o.logger.info({ event: 'connection.disconnected', connectionId: conn.id, mode, revoke, deletedRows }, 'provider connection disconnected');
-      const view: DisconnectView = { revoke, dataDeleted: mode === 'delete_data', instanceBaseUrl: conn.instanceBaseUrl };
-      if (walCheckpoint === 'pending') {
-        o.logger.warn(
-          { event: 'db.wal_checkpoint_pending', reason: 'disconnect', busy: checkpoint?.busy, log: checkpoint?.log, checkpointed: checkpoint?.checkpointed, attempts: checkpoint?.attempts },
-          'another database reader blocked the WAL checkpoint; deleted pages may stay on disk until the next checkpoint (daily maintenance or a restart)',
-        );
-        view.walCheckpoint = 'pending';
-      }
-      return view;
     },
 
     requestSync(id) {

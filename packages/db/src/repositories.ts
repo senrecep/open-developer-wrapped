@@ -1,7 +1,7 @@
 import { parseInstantUtc, toInstantUtc } from '@odw/domain';
 import { and, count, countDistinct, eq, sql } from 'drizzle-orm';
 import type { DbExecutor } from './database.js';
-import { appSettings, providerCredential, user, CREDENTIAL_FIELDS } from './schema.js';
+import { appSettings, providerCredential, user, CREDENTIAL_FIELDS, type UserRole } from './schema.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // credentials (ciphertext only; encryption lives in apps/server/src/secrets)
@@ -227,6 +227,12 @@ export const users = {
 
   countAll(db: DbExecutor): number {
     return db.select({ n: count() }).from(user).get()?.n ?? 0;
+  },
+
+  /** The role of account `id`, or undefined when no such account exists. */
+  roleOf(db: DbExecutor, id: string): UserRole | undefined {
+    const role = db.select({ role: user.role }).from(user).where(eq(user.id, id)).get()?.role;
+    return role === undefined ? undefined : role === 'owner' ? 'owner' : 'user';
   },
 };
 

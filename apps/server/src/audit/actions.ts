@@ -1,0 +1,80 @@
+// The audit log's closed vocabulary (plan §11): the actions it records, the target kinds, and per action the detail
+// fields it may store. Anything else a caller passes is dropped before it reaches the database, so a token, an email
+// address or free text can never land in `detail_json` by accident.
+import { USER_ROLES } from '@odw/db';
+
+export const AUDIT_ACTIONS = [
+  'auth.login',
+  'auth.logout',
+  'admin.create',
+  'user.role_change',
+  'connection.add',
+  'connection.remove',
+  'credential.needs_reauth',
+  'account.export',
+  'account.delete_everything',
+  'share.publish',
+  'share.unpublish',
+  'settings.change',
+] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+export const AUDIT_TARGET_KINDS = ['user', 'connection', 'report', 'instance'] as const;
+export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number];
+
+/** What `settings.change` names: one fixed word per settings endpoint, never the new value. */
+export const AUDIT_SETTINGS = [
+  'password',
+  'sessions',
+  'passkey_add',
+  'passkey_delete',
+  'timezone',
+  'key_backup',
+  'repo_settings',
+  'opt_in',
+] as const;
+export type AuditSetting = (typeof AUDIT_SETTINGS)[number];
+
+type Check = (v: unknown) => boolean;
+const oneOf =
+  (...values: readonly string[]): Check =>
+  (v) =>
+    typeof v === 'string' && values.includes(v);
+/** Lower-case slugs only (provider and auth method ids): mixed-case or long strings, like tokens, never pass. */
+const SLUG = /^[a-z][a-z0-9_-]{0,31}$/;
+const slug: Check = (v) => typeof v === 'string' && SLUG.test(v);
+
+/** Per action, the detail keys kept and the values each accepts. */
+export const AUDIT_DETAIL_ALLOW_LIST: Readonly<Record<AuditAction, Readonly<Record<string, Check>>>> = {
+  'auth.login': { method: oneOf('password', 'passkey') },
+  'auth.logout': {},
+  'admin.create': { via: oneOf('setup', 'cli') },
+  'user.role_change': { role: oneOf(...USER_ROLES) },
+  'connection.add': { provider: slug, authMethodId: slug },
+  'connection.remove': { mode: oneOf('keep_data', 'delete_data') },
+  'credential.needs_reauth': { reason: oneOf('refresh_revoked', 'refresh_failed') },
+  'account.export': {},
+  'account.delete_everything': {},
+  'share.publish': {},
+  'share.unpublish': {},
+  'settings.change': { setting: oneOf(...AUDIT_SETTINGS) },
+};
+
+/** The allow-listed part of `detail` for `action` as JSON text, or null when nothing is left. */
+export function auditDetailJson(action: AuditAction, detail: Readonly<Record<string, unknown>> | undefined): string | null {
+  if (detail === undefined) return null;
+  const allowed = AUDIT_DETAIL_ALLOW_LIST[action];
+  const kept: Record<string, unknown> = {};
+  for (const [key, check] of Object.entries(allowed)) {
+    if (Object.hasOwn(detail, key) && check(detail[key])) kept[key] = detail[key];
+  }
+  return Object.keys(kept).length > 0 ? JSON.stringify(kept) : null;
+}
+
+/** Ids ODW generates (UUIDs, prefixed ids): anything else, such as a raw route parameter, is not stored. */
+const TARGET_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** `id` when it looks like an ODW id, else null. */
+export function auditTargetId(id: string | null | undefined): string | null {
+  return typeof id === 'string' && TARGET_ID.test(id) ? id : null;
+}

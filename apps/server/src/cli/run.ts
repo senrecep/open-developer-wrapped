@@ -5,7 +5,9 @@ import { parseArgs } from 'node:util';
 import { checkpointTruncate, credentials, openDatabase, runMigrations, walCheckpointStatus, type DatabaseHandle, type WalCheckpointStatus } from '@odw/db';
 import { ZodError } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
+import { AuditUnavailableError, createAuditLog, type AuditEntry } from '../audit/audit-log.js';
 import { ConfigError, loadConfig } from '../config.js';
+import { createLogger } from '../logger.js';
 import { ProviderConfigError } from '../providers.js';
 import { generateKeyMaterial, KeyBootstrapError, MasterKey, writeNewKeyFile } from '../secrets/index.js';
 import { backupNow, backupVerify, LifecycleCliError, restore } from './lifecycle.js';
@@ -149,8 +151,29 @@ async function adminCreate(args: string[], io: CliIo): Promise<number> {
 
   const handle = openDb(io);
   try {
-    const result = await createAdmin(handle, input);
-    if (result.status === 'exists') throw new CliError('an account already exists; ODW has a single admin', 2);
+    // Fail-closed audit (plan §11): the row is written first (actor `system`: no request context); without it no
+    // account is created. No client address exists here, so the audit log needs no key from the key file.
+    const logger = createLogger({ level: 'error', destination: { write: (s: string) => write(io.stderr, s) } });
+    const audit = createAuditLog({ sqlite: handle.sqlite, logger });
+    let entry: AuditEntry;
+    try {
+      entry = audit.begin({ action: 'admin.create', target: { kind: 'user' }, detail: { via: 'cli' } });
+    } catch (err) {
+      if (err instanceof AuditUnavailableError) throw new CliError('the audit log could not be written; no account was created');
+      throw err;
+    }
+    let result: Awaited<ReturnType<typeof createAdmin>>;
+    try {
+      result = await createAdmin(handle, input);
+    } catch (err) {
+      entry.finish('error');
+      throw err;
+    }
+    if (result.status === 'exists') {
+      entry.finish('denied');
+      throw new CliError('an account already exists; ODW has a single admin', 2);
+    }
+    entry.finish('ok', { targetId: result.userId });
     write(io.stdout, 'Admin account created. Sign in at the ODW web UI.\n');
     return 0;
   } finally {

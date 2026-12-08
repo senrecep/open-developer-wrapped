@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createGovernorStore, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
 import { createProviderRegistry, validateBaseUrl, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import type { Hono } from 'hono';
+import { createAuditLog, type AuditLog } from '../audit/audit-log.js';
 import { createApp } from '../app.js';
 import { createAuth } from '../auth.js';
 import { createCredentialSource, type ConnectionCredentials, type CredentialSourceOptions } from '../connections/credential-source.js';
@@ -79,6 +80,8 @@ export interface P2Harness {
   credentials: ConnectionCredentials;
   factory: ProviderDepsFactory;
   service: ConnectionsService;
+  /** The audit log shared by the app, the connections service and the credential source. */
+  audit: AuditLog;
   logger: Logger;
   /** Raw pino output lines. */
   logs: string[];
@@ -154,6 +157,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   );
 
   const connections = dbConnectionStore(handle.db);
+  const audit = createAuditLog({ sqlite: handle.sqlite, logger, now: () => new Date(clock.now()) });
   let factory: ProviderDepsFactory | undefined;
   const credentials = createCredentialSource({
     keyring: o.keyring ?? NO_KEYRING,
@@ -165,6 +169,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     },
     clock,
     logger: redacting.child({ module: 'credentials' }),
+    audit,
   });
   factory = createProviderDepsFactory(
     {
@@ -190,6 +195,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     publicOrigin: origin,
     clock,
     logger: redacting.child({ module: 'connections' }),
+    audit,
   });
 
   const tokenPath = join(dir, 'data', 'setup-token');
@@ -203,6 +209,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     keyInfo: { keyId: 'kid-test-01', source: 'file', path: '/secrets/odw.key' },
     setupToken,
     logger,
+    audit,
     p2: {
       connections: service,
       engine: routedEngine,
@@ -267,6 +274,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     credentials,
     factory,
     service,
+    audit,
     logger,
     logs,
     bodies,

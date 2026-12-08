@@ -17,6 +17,7 @@ import { Hono } from 'hono';
 import type { ConnectionId } from '@odw/domain';
 import { type Clock, type ProviderDeps, type ProviderRegistry, type RedactingLogger } from '@odw/provider-sdk';
 import { createApp } from './app.js';
+import { createAuditLog, hmacAuditKeys } from './audit/audit-log.js';
 import { createAuth } from './auth.js';
 import type { SecretEnv, ServerConfig } from './config.js';
 import { systemClock } from './connections/clock.js';
@@ -197,6 +198,15 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
 
     const auth = servesHttp ? createAuth({ db: handle.db, publicOrigin: config.publicOrigin, secret: sessionSecret, logger }) : null;
 
+    // Audit log (plan §11): client addresses and erased account ids are hashed with keys derived from the master key.
+    const audit = createAuditLog({
+      sqlite: handle.sqlite,
+      logger,
+      now: () => new Date(wiring.clock.now()),
+      rawIp: config.capabilities.auditRawIp,
+      keys: hmacAuditKeys(keys.active.subKey('auditIp'), keys.active.subKey('auditTombstone')),
+    });
+
     // --- Provider connections and sync ------------------------------------------------------------------------
     const sdkLogger = createRedactingLogger(logger);
     const outboundLogger = sdkLogger.child({ component: 'outbound' });
@@ -214,6 +224,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       },
       clock: wiring.clock,
       logger: sdkLogger.child({ component: 'credentials' }),
+      audit,
       // Separate web and worker processes may both refresh one connection's tokens: serialize across processes.
       ...(processId !== null ? { crossProcess: { sqlite: handle.sqlite, owner: processId } } : {}),
     });
@@ -272,6 +283,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       logger: sdkLogger.child({ component: 'connections' }),
       // P7-SEC-1: a connection whose stored instance is no longer configured (primary or extra) is never sent a revoke.
       instanceChanged: (conn) => connectionInstanceChanged(registry, conn),
+      audit,
     });
 
     // Backups, retention and housekeeping (report §11.1); the lock keeps "Delete everything" and a run apart. With
@@ -355,6 +367,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
       setupToken,
       logger,
       p2: { connections: service, engine: syncEngine, identity: dbIdentityStore(handle.db) },
+      audit,
       lifecycle: { backupDir: config.backupDir, lock, onWiped: () => service.clearFlows() },
     });
 
