@@ -13,6 +13,8 @@ export const AUDIT_ACTIONS = [
   'connection.add',
   'connection.remove',
   'credential.needs_reauth',
+  /** A public user's stored OAuth sign-in token deleted after 90 days unused (maintenance, P1.5-e). */
+  'connection.token_revoked',
   'account.export',
   'account.delete_everything',
   'share.publish',
@@ -55,6 +57,7 @@ export const AUDIT_DETAIL_ALLOW_LIST: Readonly<Record<AuditAction, Readonly<Reco
   'connection.add': { provider: slug, authMethodId: slug },
   'connection.remove': { mode: oneOf('keep_data', 'delete_data') },
   'credential.needs_reauth': { reason: oneOf('refresh_revoked', 'refresh_failed') },
+  'connection.token_revoked': { provider: slug },
   'account.export': {},
   'account.delete_everything': {},
   'share.publish': {},

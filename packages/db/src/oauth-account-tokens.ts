@@ -59,31 +59,37 @@ export function touchOAuthTokenUse(sqlite: Database.Database, accountRowId: stri
   sqlite.prepare('UPDATE account SET token_last_used_at = ? WHERE id = ?').run(at.getTime(), accountRowId);
 }
 
-export interface RevokedOAuthToken {
+export interface UnusedOAuthToken {
   accountRowId: string;
   userId: string;
+  providerId: string;
+}
+
+const UNUSED_WHERE = `u.role = 'user' AND a.provider_id <> ? AND (a.access_token IS NOT NULL OR a.refresh_token IS NOT NULL)
+  AND coalesce(a.token_last_used_at, a.updated_at) < ?`;
+
+/**
+ * Stored OAuth tokens of public `user` accounts last used (or, never used, last written by a sign-in) before `cutoff`
+ * (plan decision #14: 90 days). The owner's rows and password rows never match.
+ */
+export function listUnusedOAuthTokens(sqlite: Database.Database, cutoff: Date, limit = 100): UnusedOAuthToken[] {
+  return sqlite
+    .prepare(`SELECT a.id AS accountRowId, a.user_id AS userId, a.provider_id AS providerId FROM account a JOIN "user" u ON u.id = a.user_id WHERE ${UNUSED_WHERE} ORDER BY a.id LIMIT ?`)
+    .all(CREDENTIAL_PROVIDER, cutoff.getTime(), limit) as UnusedOAuthToken[];
 }
 
 /**
- * Deletes the stored OAuth tokens of public `user` accounts whose token was last used (or, never used, last written
- * by a sign-in) before `cutoff` (plan decision #14: 90 days). The owner's rows and password rows are never touched;
- * the account row itself stays, so the user can sign in again and gets a new token. Only local deletion: provider
- * calls are read-only, so the grant itself is not revoked at the provider (docs/security.md). One transaction.
+ * Deletes the stored tokens of account row `accountRowId` if it still matches {@link listUnusedOAuthTokens} (a sign-in
+ * or a use in between wins). The account row stays, so the user can sign in again and gets a new token. Local deletion
+ * only: provider calls are read-only, so the grant itself is not revoked at the provider. Returns whether it cleared.
  */
-export function deleteUnusedOAuthTokens(sqlite: Database.Database, cutoff: Date, limit = 100): RevokedOAuthToken[] {
-  return sqlite.transaction(() => {
-    const rows = sqlite
+export function clearUnusedOAuthToken(sqlite: Database.Database, accountRowId: string, cutoff: Date): boolean {
+  return (
+    sqlite
       .prepare(
-        `SELECT a.id AS accountRowId, a.user_id AS userId FROM account a JOIN "user" u ON u.id = a.user_id
-         WHERE u.role = 'user' AND a.provider_id <> ? AND (a.access_token IS NOT NULL OR a.refresh_token IS NOT NULL)
-           AND coalesce(a.token_last_used_at, a.updated_at) < ?
-         ORDER BY a.id LIMIT ?`,
+        `UPDATE account SET access_token = NULL, refresh_token = NULL, id_token = NULL, access_token_expires_at = NULL, refresh_token_expires_at = NULL
+         WHERE id = ? AND id IN (SELECT a.id FROM account a JOIN "user" u ON u.id = a.user_id WHERE ${UNUSED_WHERE})`,
       )
-      .all(CREDENTIAL_PROVIDER, cutoff.getTime(), limit) as RevokedOAuthToken[];
-    const clear = sqlite.prepare(
-      'UPDATE account SET access_token = NULL, refresh_token = NULL, id_token = NULL, access_token_expires_at = NULL, refresh_token_expires_at = NULL WHERE id = ?',
-    );
-    for (const r of rows) clear.run(r.accountRowId);
-    return rows;
-  })();
+      .run(accountRowId, CREDENTIAL_PROVIDER, cutoff.getTime()).changes > 0
+  );
 }

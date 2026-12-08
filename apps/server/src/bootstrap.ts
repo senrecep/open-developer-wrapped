@@ -25,6 +25,7 @@ import { createAuth } from './auth.js';
 import type { SecretEnv, ServerConfig } from './config.js';
 import { systemClock } from './connections/clock.js';
 import { createCredentialSource } from './connections/credential-source.js';
+import { createOAuthTokenUpkeep } from './connections/login-tokens.js';
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from './connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from './connections/deps-factory.js';
 import type { SyncEnginePort } from './connections/ports.js';
@@ -316,6 +317,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
           lock,
           logger: sdkLogger.child({ component: 'maintenance' }),
           now: () => new Date(wiring.clock.now()),
+          oauthTokens: createOAuthTokenUpkeep({ sqlite: handle.sqlite, keyring: keys.keyring, audit }),
         })
       : undefined;
     const housekeeping = maintenance;

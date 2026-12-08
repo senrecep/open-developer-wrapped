@@ -204,12 +204,13 @@ export {
   type BackupResult,
 } from './backup.js';
 export {
-  deleteUnusedOAuthTokens,
+  clearUnusedOAuthToken,
   listOAuthTokenKeyIds,
+  listUnusedOAuthTokens,
   pageOAuthTokenRows,
   replaceOAuthTokens,
   touchOAuthTokenUse,
   type OAuthTokenReplace,
   type OAuthTokenRowRecord,
-  type RevokedOAuthToken,
+  type UnusedOAuthToken,
 } from './oauth-account-tokens.js';

@@ -52,7 +52,20 @@ export interface MaintenanceOptions {
   lock: MaintenanceLock;
   logger: RedactingLogger;
   now: () => Date;
+  /**
+   * OAuth sign-in token upkeep (P1.5-e), built by bootstrap (it may import the keyring, R11): re-seal tokens under the
+   * active key, and delete public users' tokens unused for {@link UNUSED_TOKEN_DAYS} days. Absent: both steps skip.
+   */
+  oauthTokens?: {
+    rotate(): { rotated: number; failed: number };
+    revokeUnused(cutoff: Date): number;
+  };
 }
+
+/** Stored OAuth sign-in tokens of public users are deleted after this many days without use (plan decision #14). */
+export const UNUSED_TOKEN_DAYS = 90;
+/** `app_settings` key of the last finished maintenance run (read by GET /api/owner/health). */
+export const MAINTENANCE_LAST_RUN_KEY = 'maintenance.last_run';
 
 export interface MaintenanceRunResult {
   skipped: boolean;
@@ -67,6 +80,11 @@ export interface MaintenanceRunResult {
   prunedAuditEvents: number;
   /** Raw audit client addresses older than {@link AUDIT_RAW_IP_RETENTION_DAYS} deleted. */
   prunedAuditIps: number;
+  /** OAuth sign-in tokens re-sealed under the active key / left alone because no loaded key opens them. */
+  rotatedOAuthTokens: number;
+  unopenableOAuthTokens: number;
+  /** Public users' OAuth sign-in tokens deleted after {@link UNUSED_TOKEN_DAYS} days unused. */
+  revokedOAuthTokens: number;
   /** `wal_checkpoint(TRUNCATE)` after the prunes; it also finishes an earlier delete whose checkpoint a reader blocked. */
   walCheckpoint: WalCheckpointStatus;
   dbBytes: number;
@@ -90,7 +108,7 @@ export function databaseBytes(handle: Pick<DatabaseHandle, 'sqlite'>): number {
 
 export function createMaintenance(o: MaintenanceOptions): Maintenance {
   function run(): MaintenanceRunResult {
-    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, prunedVerifications: 0, prunedStepUpTokens: 0, prunedAuditEvents: 0, prunedAuditIps: 0, walCheckpoint: 'done', dbBytes: 0, sizeWarning: false };
+    const result: MaintenanceRunResult = { skipped: false, backup: null, prunedBackups: [], prunedSyncJobs: 0, prunedVerifications: 0, prunedStepUpTokens: 0, prunedAuditEvents: 0, prunedAuditIps: 0, rotatedOAuthTokens: 0, unopenableOAuthTokens: 0, revokedOAuthTokens: 0, walCheckpoint: 'done', dbBytes: 0, sizeWarning: false };
     const release = o.lock.tryAcquire('maintenance');
     if (release === null) {
       o.logger.info({ event: 'maintenance.skipped', reason: o.lock.holder() ?? 'locked' }, 'maintenance skipped: another maintenance task is running');
@@ -150,6 +168,36 @@ export function createMaintenance(o: MaintenanceOptions): Maintenance {
         }
       } catch (err) {
         o.logger.error({ event: 'maintenance.audit_ip_prune_failed', err }, 'pruning raw audit client addresses failed');
+      }
+      if (o.oauthTokens !== undefined) {
+        try {
+          const r = o.oauthTokens.rotate();
+          result.rotatedOAuthTokens = r.rotated;
+          result.unopenableOAuthTokens = r.failed;
+          if (r.rotated > 0) o.logger.info({ event: 'maintenance.oauth_tokens_rotated', count: r.rotated }, 'OAuth sign-in tokens re-encrypted under the active key');
+          if (r.failed > 0) {
+            o.logger.warn({ event: 'maintenance.oauth_tokens_unopenable', count: r.failed }, 'some OAuth sign-in tokens cannot be opened with any loaded key');
+          }
+        } catch (err) {
+          o.logger.error({ event: 'maintenance.oauth_token_rotation_failed', err }, 're-encrypting OAuth sign-in tokens failed');
+        }
+        try {
+          result.revokedOAuthTokens = o.oauthTokens.revokeUnused(new Date(now.getTime() - UNUSED_TOKEN_DAYS * DAY_MS));
+          if (result.revokedOAuthTokens > 0) {
+            o.logger.info({ event: 'maintenance.oauth_tokens_revoked', count: result.revokedOAuthTokens }, 'unused OAuth sign-in tokens deleted');
+          }
+        } catch (err) {
+          o.logger.error({ event: 'maintenance.oauth_token_revoke_failed', err }, 'deleting unused OAuth sign-in tokens failed');
+        }
+      }
+      try {
+        // Written before the checkpoint so the WAL is still truncated by it. A wipe empties app_settings; the next run
+        // writes it again.
+        o.handle.sqlite
+          .prepare('INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at')
+          .run(MAINTENANCE_LAST_RUN_KEY, JSON.stringify({ at: o.now().toISOString() }), o.now().toISOString());
+      } catch (err) {
+        o.logger.error({ event: 'maintenance.last_run_write_failed', err }, 'recording the maintenance run failed');
       }
       try {
         const checkpoint = checkpointTruncate(o.handle.sqlite);
