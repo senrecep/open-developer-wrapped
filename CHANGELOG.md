@@ -9,6 +9,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-08
+
 ### Fixed
 
 - The Sync page no longer crashes when a sync issue is open: an issue's detail is now shown as text.
