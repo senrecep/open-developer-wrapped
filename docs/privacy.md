@@ -170,6 +170,18 @@ logs `db.wal_checkpoint_pending`; the web app notes that erasing it fully from d
 checkpoint finishes the erase: the end of the data export that held the snapshot, the next delete, the daily
 maintenance run, or a server restart (the server checkpoints at startup).
 
+**With the Litestream overlay** (`docker/compose.litestream.yaml`) the "within a day" note does not hold. Litestream
+keeps a read transaction open on the database between its own checkpoints, so the app's checkpoint after a delete,
+the daily maintenance run and the startup checkpoint usually all stay pending while the `litestream` service runs.
+Litestream's own non-blocking checkpoint (tried once a minute, `checkpoint-interval` in `docker/litestream.yml`) copies
+the delete into the database file at one of its next runs, but it does not truncate the `-wal` file, so older copies of
+deleted pages can remain in that file until later writes overwrite them, and the app cannot confirm when that happens.
+The deleted data also stays in the replica until the snapshot retention expires (24 hours in `docker/litestream.yml`,
+longer if the storage keeps object versions), and Litestream stages changed pages in a hidden directory next to the
+database (`/data/.odw.db-litestream`) for a time ODW has not verified. To finish an erase under this overlay, stop the
+`litestream` service, restart `odw` (its startup checkpoint then completes), and replace the replica as described in
+[backup-restore.md](backup-restore.md), "Litestream (opt-in)".
+
 Backups and replicas you made earlier still contain the deleted data until you delete or rotate them.
 
 ## Wrapped and reports

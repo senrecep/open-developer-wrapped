@@ -69,7 +69,8 @@ docker compose -f docker/compose.yaml up -d --build
 ## Overlays
 
 Overlays are extra compose files that change or extend the base. Pass every file on every command, in the same order;
-they combine freely, except the experimental split overlay (see "Separate web and worker processes").
+they combine freely. With the experimental split overlay, backups need one more file (see "Separate web and worker
+processes").
 
 ### TLS with Caddy: `docker/compose.caddy.yaml`
 
@@ -140,8 +141,20 @@ docker compose -f docker/compose.yaml -f docker/compose.split.yaml up -d --build
 - Maintenance, wipe and `odw backup now` take a lock in the database, so they never run at the same time in either
   process.
 
-This overlay is not combined with `docker/compose.backup.yaml` yet. Keep the defaults unless you have a reason to
-split the processes.
+Scheduled backups with this overlay need `docker/compose.backup.yaml` and then `docker/compose.split-backup.yaml`, in
+this order:
+
+```sh
+docker compose -f docker/compose.yaml -f docker/compose.split.yaml -f docker/compose.backup.yaml \
+  -f docker/compose.split-backup.yaml up -d --build
+```
+
+The daily backup runs in `odw-worker`, which is defined with `extends` from `docker/compose.yaml` and so does not get
+what `docker/compose.backup.yaml` adds to `odw`. Without the third file only `odw` has `/backups`, the worker has no
+`ODW_BACKUP_DIR`, and scheduled backups stop without an error. The worker's backup, "Delete everything" in `odw` and
+`odw backup now` take the database lock, so a backup never copies a database that is half erased.
+
+Keep the defaults unless you have a reason to split the processes.
 
 ## Everyday commands
 

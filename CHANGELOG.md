@@ -34,7 +34,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   expires (about a minute). A worker that finds the database locked by the web process skips that poll and tries
   again; a web request (sign-in included) that finds it locked answers `503` with `Retry-After`. New variables
   `ODW_DB_BUSY_TIMEOUT_MS` and `ODW_WORKER_HEALTH_PORT` (the worker health endpoint listens on loopback only); an optional
-  `docker/compose.split.yaml` overlay runs both. The default (`all`, one process) is unchanged. See
+  `docker/compose.split.yaml` overlay runs both, and `docker/compose.split-backup.yaml` gives its worker the scheduled
+  backups of `docker/compose.backup.yaml`. The default (`all`, one process) is unchanged. See
   [docs/docker.md](docs/docker.md), "Separate web and worker processes".
 - `odw backup now` refuses with `the database is busy (... in progress); try again in a few minutes` (exit 1) while
   a server running as separate web and worker processes is running its own backup or maintenance, or "Delete

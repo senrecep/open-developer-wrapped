@@ -36,6 +36,7 @@ const OVERLAYS = {
   litestream: ['docker/compose.litestream.yaml'],
   all: ['docker/compose.caddy.yaml', 'docker/compose.backup.yaml', 'docker/compose.litestream.yaml'],
   split: ['docker/compose.split.yaml'],
+  splitBackup: ['docker/compose.split.yaml', 'docker/compose.backup.yaml', 'docker/compose.split-backup.yaml'],
 } as const;
 
 /** Only the variables the overlays need, plus what docker itself needs; host ODW_* values never leak in. */
@@ -142,6 +143,27 @@ describe.runIf(hasDocker)('docker compose config', () => {
     expect(Number(seconds?.[1] ?? 0) * 60 + Number(seconds?.[2] ?? 0)).toBeGreaterThanOrEqual(30);
     expect(worker?.deploy?.update_config?.order).toBe('stop-first');
     expect(JSON.stringify(worker?.healthcheck?.test)).toContain('/health/live');
+  });
+
+  it('split + backup: the worker, which runs the scheduled backup, gets the same /backups volume and settings as odw', () => {
+    const { services } = resolved.splitBackup;
+    expect(Object.keys(services).sort()).toEqual(['odw', 'odw-worker']);
+    for (const name of ['odw', 'odw-worker'] as const) {
+      const svc = services[name];
+      expect(svc?.volumes?.find((v) => v.target === '/backups'), name).toMatchObject({ type: 'volume', source: 'odw-backups' });
+      expect(svc?.environment?.['ODW_BACKUP_DIR'], name).toBe('/backups');
+      expect(svc?.environment?.['ODW_BACKUP_RETENTION_DAYS'], name).toBe('7');
+    }
+    expect(services.odw?.environment?.['ODW_PROCESS_ROLE']).toBe('web');
+    expect(services['odw-worker']?.environment?.['ODW_PROCESS_ROLE']).toBe('worker');
+    expect(services['odw-worker']?.ports ?? []).toEqual([]);
+    expectHardened(services['odw-worker'], 'odw-worker');
+  });
+
+  it('split + backup without compose.split-backup.yaml leaves the worker without backups (why the third file exists)', () => {
+    const { services } = config(['docker/compose.split.yaml', 'docker/compose.backup.yaml']);
+    expect(services.odw?.environment?.['ODW_BACKUP_DIR']).toBe('/backups');
+    expect(services['odw-worker']?.environment?.['ODW_BACKUP_DIR']).toBeUndefined();
   });
 
   it('base: the default compose has no worker service and no process role', () => {

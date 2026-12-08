@@ -46,6 +46,44 @@ describe('docs/backup-restore.md', () => {
   });
 });
 
+describe('docker/litestream.yml', () => {
+  const yml = read('docker/litestream.yml');
+  const db = yml.slice(yml.indexOf('\ndbs:\n'));
+  /** `key: value` lines of the one database entry, comments dropped. */
+  const dbKeys = Object.fromEntries(
+    [...db.matchAll(/^ {4}([a-z-]+):[ \t]*(\S*)[ \t]*$/gm)].map((m) => [m[1] ?? '', m[2] ?? '']),
+  );
+
+  it('sets the documented Litestream 0.5 checkpoint options explicitly, on the database entry', () => {
+    expect(dbKeys).toMatchObject({ 'checkpoint-interval': '1m', 'min-checkpoint-page-count': '1000', 'truncate-page-n': '121359' });
+  });
+
+  it('uses no checkpoint option that Litestream 0.5 removed or never had', () => {
+    // max-checkpoint-page-count was removed in 0.5.0 (RESTART checkpoints); a typo would be ignored silently.
+    const known = ['path', 'checkpoint-interval', 'min-checkpoint-page-count', 'truncate-page-n', 'replica'];
+    expect(Object.keys(dbKeys).filter((k) => !known.includes(k))).toEqual([]);
+    expect(yml).not.toMatch(/^\s*max-checkpoint-page-count:/m);
+  });
+});
+
+describe('docs/privacy.md', () => {
+  it('does not promise the within-a-day erase under the Litestream overlay, and says how to finish it', () => {
+    const doc = read('docs/privacy.md');
+    const i = doc.indexOf('**With the Litestream overlay**');
+    expect(i).toBeGreaterThan(0);
+    const para = doc.slice(i, doc.indexOf('\n\n', i));
+    expect(para).toMatch(/"within a day" note does not hold/);
+    expect(para).toMatch(/stop the\s+`litestream` service, restart `odw`/);
+  });
+});
+
+describe('docker/compose.split-backup.yaml', () => {
+  it('is documented with the order split, backup, split-backup (backups run in the worker)', () => {
+    const cmds = commands(section(read('docs/docker.md'), '### Separate web and worker processes: `docker/compose.split.yaml`'));
+    expect(cmds.some((c) => /-f docker\/compose\.split\.yaml -f docker\/compose\.backup\.yaml -f docker\/compose\.split-backup\.yaml\b/.test(c))).toBe(true);
+  });
+});
+
 describe('docker/compose.litestream.yaml', () => {
   it('says a file:// replica volume must be given to uid 1000 (OPS-6)', () => {
     expect(read('docker/compose.litestream.yaml')).toMatch(/#\s+docker run --rm -v \S+:\/replica \S+ chown 1000:1000 \/replica/);

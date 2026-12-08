@@ -13,5 +13,17 @@ snapshot:
 
 dbs:
   - path: /data/odw.db
+    # Checkpoint settings from the Litestream 0.5 configuration reference (litestream.io/reference/config and the
+    # "WAL Truncate Threshold" guide), written out so they do not change silently with the image. Litestream keeps a
+    # read transaction open between its own checkpoints, so it, not the app, copies the write-ahead log back into
+    # /data/odw.db: a non-blocking PASSIVE checkpoint once a minute when the WAL has pages, and as soon as the WAL
+    # holds 1000 pages (about 4 MB). The app's own `wal_checkpoint(TRUNCATE)` after a delete is usually blocked by that
+    # read transaction and reports "pending" (docs/privacy.md, "Litestream").
+    checkpoint-interval: 1m
+    min-checkpoint-page-count: 1000
+    # Emergency brake (0.5.3+, passive first since 0.5.15): above about 500 MB of WAL Litestream tries a PASSIVE
+    # checkpoint and forces a blocking TRUNCATE only when that does not bring the WAL back under the threshold. It
+    # bounds WAL growth; it does not shrink the -wal file on a schedule.
+    truncate-page-n: 121359
     replica:
       url: ${LITESTREAM_REPLICA_URL}

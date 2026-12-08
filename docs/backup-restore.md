@@ -36,6 +36,10 @@ Scheduled backups are **off** until `ODW_BACKUP_DIR` is set. The `docker/compose
 docker compose -f docker/compose.yaml -f docker/compose.backup.yaml up -d
 ```
 
+With the experimental split overlay (`docker/compose.split.yaml`) the backup runs in the worker container, so also
+add `docker/compose.split-backup.yaml` after `docker/compose.backup.yaml`; see [docker.md](docker.md), "Separate web
+and worker processes".
+
 The daily maintenance job (`ODW_MAINTENANCE_CRON`, default `30 3 * * *` in the server's timezone) then:
 
 - writes `/backups/odw-YYYY-MM-DD.db`, named by the UTC date of the run, with file mode 0600 (the directory is
@@ -198,6 +202,14 @@ Before you enable it, know that:
   them, and Litestream's own encryption support has not been checked (open question OQ-SEC3). **Encrypt the target
   storage** (server-side encryption on the bucket, or storage you control).
 - **Replicas keep deleted data** until their own retention expires, including after "Delete everything".
+- **Erasing takes longer.** Litestream holds a read transaction on the database, so the app's checkpoint after a
+  delete stays pending while the sidecar runs, and the in-app note that erasing finishes within a day does not hold
+  ([privacy.md](privacy.md), "With the Litestream overlay"). To finish an erase, stop `litestream`, restart `odw`,
+  then point `LITESTREAM_REPLICA_URL` at a new, empty path (or delete the old replica at the storage provider) before
+  you start `litestream` again.
+- **Checkpoint settings.** `docker/litestream.yml` sets Litestream 0.5's documented checkpoint options explicitly
+  (`checkpoint-interval: 1m`, `min-checkpoint-page-count: 1000`, `truncate-page-n: 121359`, the documented defaults),
+  so they do not change silently with a new image.
 - **The master key is never replicated.** Back it up separately as described above.
 - **A `file://` target needs a volume owned by uid 1000.** The sidecar's root filesystem is read-only, so mount a
   volume at the target path. A new named volume belongs to root and the sidecar runs as uid 1000 without

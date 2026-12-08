@@ -3,7 +3,8 @@
 # `odw` becomes the web process (ODW_PROCESS_ROLE=web): HTTP only; it migrates the database and queues sync jobs.
 # `odw-worker` (ODW_PROCESS_ROLE=worker) runs the sync jobs, the sync schedule and the daily maintenance. It publishes
 # no port; its health endpoint listens on the container's loopback interface only. See docs/docker.md,
-# "Separate web and worker processes". Not combined with compose.backup.yaml yet (backups run in the worker).
+# "Separate web and worker processes". Scheduled backups run in the worker, so with compose.backup.yaml also add
+# compose.split-backup.yaml after it (see that file); otherwise only `odw` gets /backups and backups stop.
 services:
   odw:
     environment:

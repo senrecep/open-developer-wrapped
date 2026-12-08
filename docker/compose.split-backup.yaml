@@ -1,0 +1,20 @@
+# Scheduled backups for the EXPERIMENTAL split overlay (opt-in). Run from the repository root, with the files in this order:
+#   docker compose -f docker/compose.yaml -f docker/compose.split.yaml -f docker/compose.backup.yaml \
+#     -f docker/compose.split-backup.yaml up -d --build
+# Why a third file: under the split overlay the daily maintenance job, and with it the scheduled backup, runs in
+# `odw-worker`. That service is built with `extends` from compose.yaml, so it does not inherit what compose.backup.yaml
+# adds to `odw` (the odw-backups volume and ODW_BACKUP_DIR). Without this file `odw` sees /backups but the worker has no
+# ODW_BACKUP_DIR, so scheduled backups silently stop. This file gives the worker the same volume and settings.
+# The backup copy, "Delete everything" in the web process and `odw backup now` exclude each other through the database
+# lock (maintenance_lock) whenever the process role is web or worker. Read compose.backup.yaml for the warnings about
+# what backups contain.
+services:
+  odw-worker:
+    environment:
+      ODW_BACKUP_DIR: /backups
+      ODW_BACKUP_RETENTION_DAYS: ${ODW_BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - odw-backups:/backups
+
+volumes:
+  odw-backups:
