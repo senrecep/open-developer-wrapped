@@ -1,4 +1,5 @@
 import type { OdwDatabase } from '@odw/db';
+import { isRetryableRenderError } from '../../render/render-pool.js';
 import { isCardTheme, parseShareOptions, renderShareCardSvg, SHARE_SIZES, sharePeriodText, type CardTheme, type ShareDate, type ShareProviderKey, type ShareSize, type ShareViewModel } from '@odw/reports';
 import { Hono } from 'hono';
 import { providerDisplayLabel } from '../../providers.js';
@@ -114,7 +115,14 @@ export function shareRoutes(deps: ShareRouteDeps): Hono<ApiEnv> {
       providerLabel: (k: ShareProviderKey) => providerDisplayLabel(k),
       generatedAt,
     });
-    const png = await renderPng(svg, { width: SHARE_SIZES[cardSize].width, provenance: { generatedAt, period: latin1Period(vm) } });
+    let png: Buffer;
+    try {
+      png = await renderPng(svg, { width: SHARE_SIZES[cardSize].width, provenance: { generatedAt, period: latin1Period(vm) } });
+    } catch (err) {
+      // Only the worker pool (ODW_RENDER_WORKERS > 0) refuses this way; the inline renderer never does.
+      if (isRetryableRenderError(err)) return c.json({ error: 'busy' }, 503, { 'Cache-Control': 'no-store', 'Retry-After': '1' });
+      throw err;
+    }
     return c.body(new Uint8Array(png), 200, {
       'Content-Type': 'image/png',
       'Content-Disposition': `attachment; filename="${cardPngFilename(vm, cardSize)}"`,

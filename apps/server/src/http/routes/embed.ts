@@ -6,7 +6,7 @@ import { providerDisplayLabel } from '../../providers.js';
 import { asciiPeriod, DEFAULT_EMBED_SIZE, DEFAULT_EMBED_THEME, embedEtag, PUBLIC_SIZES, readPublicShare, type PublicShare } from '../../read-model/public.js';
 import type { ShareReadDeps } from '../../read-model/share.js';
 import { renderCardPng } from '../../render/card-png.js';
-import { RenderPoolError } from '../../render/render-pool.js';
+import { isRetryableRenderError } from '../../render/render-pool.js';
 import { GateFullError, rateLimited, type PublicGuards } from '../public-rate-limit.js';
 
 export const EMBED_CACHE_CONTROL = 'public, max-age=300';
@@ -92,7 +92,7 @@ export function embedRoutes(deps: EmbedRouteDeps): Hono {
           }),
         );
       } catch (err) {
-        if (err instanceof GateFullError || err instanceof RenderPoolError) return c.json({ error: 'busy' }, 503, { ...NO_STORE, 'Retry-After': '1' });
+        if (err instanceof GateFullError || isRetryableRenderError(err)) return c.json({ error: 'busy' }, 503, { ...NO_STORE, 'Retry-After': '1' });
         throw err;
       }
       deps.guards.pngCache.set(etag, png);

@@ -11,6 +11,11 @@ export class RenderPoolError extends Error {
   }
 }
 
+/** A pool refusal the client can retry (503 busy): full queue, deadline, crashed worker, shutting down. `failed` is not. */
+export function isRetryableRenderError(err: unknown): err is RenderPoolError {
+  return err instanceof RenderPoolError && err.kind !== 'failed';
+}
+
 export interface RenderPoolOptions {
   /** Module the workers run: it answers `{ id, svg, opts }` messages with `{ id, png }` or `{ id, error }`. */
   workerUrl: URL;

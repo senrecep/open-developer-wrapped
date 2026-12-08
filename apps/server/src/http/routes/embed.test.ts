@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildWrapped } from '@odw/reports';
 import { PUBLIC_SHARE_TTL_MS, PublicShareCache } from '../../read-model/public.js';
 import { readPngText } from '../../render/png-text.js';
+import { RenderPoolError } from '../../render/render-pool.js';
 import { createP2Harness, type P2Harness } from '../../test-support/p2-harness.js';
 import { DATASET, seedCommit, seedDataset, seedSha } from '../../test-support/seed.js';
 import { createPublicGuards, PUBLIC_EMBED_LIMIT_PER_MIN, RenderGate } from '../public-rate-limit.js';
@@ -187,6 +188,29 @@ describe('PNG cache and render gate (route mounted alone)', () => {
     release();
     await held;
     expect((await m.app.request(`/embed/${slug}/card.png?size=story`)).status).toBe(200);
+  });
+
+  it('with the worker pool (ODW_RENDER_WORKERS > 0): an async render is served; a pool refusal is 503 busy, a render failure is not', async () => {
+    const slug = await publish();
+    let next: () => Promise<Buffer> = async () => Buffer.from(PNG_SIGNATURE);
+    const app = new Hono().route(
+      '/embed',
+      embedRoutes({ db: h.handle.db, now: () => h.clock.now(), guards: createPublicGuards(), trustedProxies: [], renderPng: () => next() }),
+    );
+    const ok = await app.request(`/embed/${slug}/card.png`);
+    expect(ok.status).toBe(200);
+    expect(Buffer.from(await ok.arrayBuffer()).subarray(0, 4)).toEqual(Buffer.from(PNG_SIGNATURE).subarray(0, 4));
+    for (const kind of ['busy', 'timeout', 'crashed', 'closed'] as const) {
+      next = () => Promise.reject(new RenderPoolError(kind));
+      const res = await app.request(`/embed/${slug}/card.png?size=story&theme=${kind === 'busy' ? 'night' : 'paper'}`);
+      expect(res.status, kind).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('1');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(await res.json()).toEqual({ error: 'busy' });
+    }
+    next = () => Promise.reject(new RenderPoolError('failed'));
+    app.onError((_err, c) => c.json({ error: 'internal' }, 500));
+    expect((await app.request(`/embed/${slug}/card.png?size=square&theme=paper`)).status).toBe(500);
   });
 });
 
