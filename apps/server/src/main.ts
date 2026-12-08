@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SchemaWaitTimeoutError, startServer, type RunningServer } from './bootstrap.js';
 import { ConfigError, loadConfig, type ProcessRole } from './config.js';
-import { createLogger } from './logger.js';
+import { createLogger, type Logger } from './logger.js';
 import { ProviderConfigError } from './providers.js';
 import { KeyBootstrapError } from './secrets/index.js';
 
@@ -58,6 +58,14 @@ export async function main(): Promise<void> {
     return;
   }
 
+  stopOnSignals(server, logger, shutdownTimeoutMs(config.capabilities.processRole));
+}
+
+/**
+ * Graceful stop on SIGINT/SIGTERM: close the server (role worker: running jobs hand their lease back at the next page
+ * boundary), or exit with code 1 once `timeoutMs` passes.
+ */
+export function stopOnSignals(server: Pick<RunningServer, 'close'>, logger: Logger, timeoutMs: number): void {
   let stopping = false;
   const stop = (signal: NodeJS.Signals) => {
     if (stopping) return;
@@ -66,7 +74,7 @@ export async function main(): Promise<void> {
     const timer = setTimeout(() => {
       logger.warn({ event: 'server.stop_timeout' }, 'graceful shutdown timed out; exiting');
       process.exit(1);
-    }, shutdownTimeoutMs(config.capabilities.processRole));
+    }, timeoutMs);
     timer.unref();
     void server.close().then(() => {
       logger.info({ event: 'server.stopped' }, 'stopped');
