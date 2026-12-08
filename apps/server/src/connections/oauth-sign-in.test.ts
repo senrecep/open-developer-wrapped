@@ -208,14 +208,21 @@ describe('OAuth sign-in: before the owner exists', () => {
     expect(hh.handle.sqlite.prepare('SELECT role FROM "user"').all()).toEqual([{ role: 'owner' }]);
   });
 
-  it('a stray public user row does not count as the owner: setup status, the setup route and the CLI still create one', async () => {
+  it('a stray public user row does not count as the owner: setup status and the setup route still create one, the CLI then refuses a second', async () => {
     const { h: hh } = harness({ signUp: true, owner: false });
     const now = Date.now();
     hh.handle.sqlite
       .prepare('INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at, role) VALUES (?, ?, ?, 0, ?, ?, ?)')
       .run('stray-user', 'octocat', syntheticLoginEmail(GH, 4), now, now, 'user');
     expect(((await (await hh.get('/api/setup/status')).json()) as { adminExists: boolean }).adminExists).toBe(false);
-    expect(await createAdmin(hh.handle, { name: 'Owner', email: 'owner@example.com', password: 'correct horse battery staple' })).toMatchObject({ status: 'created' });
+    // POST /api/setup/admin with the setup token answers 201 (signIn() throws on anything else), not 409 admin_exists.
+    await hh.signIn();
+    const roles = hh.handle.sqlite.prepare('SELECT role, count(*) AS n FROM "user" GROUP BY role ORDER BY role').all();
+    expect(roles).toEqual([
+      { role: 'owner', n: 1 },
+      { role: 'user', n: 1 },
+    ]);
+    // The CLI path counts owners the same way: a second owner is refused.
     expect(await createAdmin(hh.handle, { name: 'Other', email: 'other@example.com', password: 'correct horse battery staple' })).toEqual({ status: 'exists' });
     expect(((await (await hh.get('/api/setup/status')).json()) as { adminExists: boolean }).adminExists).toBe(true);
   });
