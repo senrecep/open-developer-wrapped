@@ -19,3 +19,6 @@ test-results/
 .omc/
 *.tsbuildinfo
 .impeccable/mocks/
+# P0 spike harness: local targets and results (docs/spikes/P0-live-spikes-runbook.md)
+scripts/spikes/**/targets.local.*
+scripts/spikes/**/results.local.*
