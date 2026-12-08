@@ -25,7 +25,7 @@ const NUMBER = new Intl.NumberFormat("en-US");
 const nextDay = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 
 /**
- * Two hosts (with an overlap), seven language rows, a month still to come, ready reviews and both calendars. December
+ * Two hosts (with an overlap), eight language rows (six, other and unknown), a month still to come, ready reviews and both calendars. December
  * has not happened yet: its commits move to November, day for day, in the monthly series and the calendar alike, and
  * the records, active days and levels are recounted from that calendar so every figure on the page agrees. Coverage
  * is 86%, so the commit-derived readings are lower bounds, as the server would send them.
@@ -107,11 +107,21 @@ export function climate(): ClimateOverview {
     if (k.id === "longest_streak") k.state = { kind: "value", value: streak.days, display: `${streak.days} days` };
   }
 
-  const langs: Array<[string, number]> = [["TypeScript", 38], ["Go", 21], ["Rust", 14], ["Shell", 9], ["Python", 7], ["CSS", 5], ["Other", 6]];
+  // The Wrapped basis: shares of all activity, the unknown-language part inside the band (last), 100% over every row.
+  const langs: Array<[string, number, "language" | "other" | "unknown"]> = [
+    ["TypeScript", 36, "language"],
+    ["Go", 20, "language"],
+    ["Rust", 14, "language"],
+    ["Shell", 9, "language"],
+    ["Python", 7, "language"],
+    ["CSS", 5, "language"],
+    ["Other languages", 5, "other"],
+    ["Unknown language", 4, "unknown"],
+  ];
   d.languages = {
     state: "ready",
     data: {
-      shares: langs.map(([language, percent]) => ({ language, share: percent / 100, percent })),
+      shares: langs.map(([language, percent, kind]) => ({ language, share: percent / 100, percent, kind })),
       approximate: true,
       caption: "Estimated from the file extensions of changed files.",
       notDetected: { share: 0.04, percent: 4, repoCount: 2, reason: "no_language_data" },

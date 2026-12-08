@@ -154,9 +154,10 @@ export function MonthlyPanel({ section, records }: { section: DashboardViewModel
 }
 
 /**
- * Personal records as a ruled list; each one's dates are in its footnote. While coverage has gaps every record is a
- * lower bound (they are all counted from commits), and the longest streak is one when it may run on past the collected
- * days: those rows carry the partial mark and say why in their footnote.
+ * Personal records as a ruled list; each one's dates are in its footnote. While coverage has gaps every count record is
+ * a lower bound (they are all counted from commits); the longest streak is one only when it may run on past the
+ * collected days (the server's rule, shared with Wrapped): those rows carry the partial mark and say why in their
+ * footnote.
  */
 export function RecordsPanel({
   section,
@@ -171,12 +172,14 @@ export function RecordsPanel({
   const data = readyData(section);
   const gap = " A lower bound: some repositories were not fully read.";
   const rows: Array<{ id: string; label: string; value: string; note: string; partial: boolean }> = [];
+  // Count records are lower bounds under a coverage gap; the longest streak follows the server's streak rule only
+  // (kpiIsLowerBound: an uncollected month touching the run), as Wrapped and the share card do.
   const add = (id: string, label: string, value: string, note: string, lower = partial) =>
-    rows.push({ id, label, value, note: partial ? `${note}${gap}` : note, partial: lower });
+    rows.push({ id, label, value, note: partial && id !== "longest-streak" ? `${note}${gap}` : note, partial: lower });
   if (data?.busiestDay) add("busiest-day", "Busiest day", plural(data.busiestDay.count, "commit", "commits"), `Busiest day: ${longDate(data.busiestDay.date)}.`);
   if (data?.longestStreak) {
     const note = `Longest streak: ${dateRange(data.longestStreak.start, data.longestStreak.end)}.${streakMayBeLonger ? " It touches days outside the collected data, so it may be longer." : ""}`;
-    add("longest-streak", "Longest streak", plural(data.longestStreak.days, "day", "days"), note, partial || streakMayBeLonger);
+    add("longest-streak", "Longest streak", plural(data.longestStreak.days, "day", "days"), note, streakMayBeLonger);
   }
   if (data?.busiestMonth) add("busiest-month", "Busiest month", plural(data.busiestMonth.count, "commit", "commits"), `Busiest month: ${monthLong(data.busiestMonth.month)}.`);
   if (data?.busiestWeek) add("busiest-week", "Busiest week", plural(data.busiestWeek.count, "commit", "commits"), `Busiest week: the week starting ${longDate(data.busiestWeek.start)}.`);

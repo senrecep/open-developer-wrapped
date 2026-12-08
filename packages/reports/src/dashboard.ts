@@ -2,7 +2,7 @@
 // Pure: time comes from params.now; strings are English and never name a provider.
 import { addDays, epochDay, type Availability, type CapabilityKey, type CivilDate, type ConnectionId, type InstantUtc, type Measured, type NotCollectedReason, type ProviderId } from '@odw/domain';
 import {
-  computeAnalytics,
+  computeStory,
   selectedConnections,
   weekStart,
   type AnalyticsInput,
@@ -15,13 +15,13 @@ import {
   type StreakResult,
 } from '@odw/analytics';
 import { buildRecords, recordsEmpty } from './dashboard-records.js';
+import { OTHER_LANGUAGES_LABEL, wrappedLanguageRows } from './language-rows.js';
 import type {
   CoAuthoredTile,
   DashboardKpiId,
   DashboardViewModel,
   HeatmapModel,
   KpiId,
-  LanguageRow,
   LanguagesModel,
   MonthlyModel,
   ProviderBandModel,
@@ -91,7 +91,7 @@ export const PARTIAL_KPIS: ReadonlySet<KpiId> = new Set<KpiId>(['commits', 'acti
  * it may be longer (an uncollected month touches the run, or it starts at the period start with the earlier days
  * unknown), whether or not coverage has gaps elsewhere; a PARTIAL_KPIS count while coverage has gaps. The current
  * streak has no such signal and stays plain. One rule for the Wrapped glance tiles, the streak_keeper line and the
- * share card; the dashboard's longest-streak detail keeps its own rule.
+ * share card, and the dashboard's longest-streak detail.
  */
 export function kpiIsLowerBound(id: string, signals: Pick<StorySignals, 'streakMayBeLonger'>, gap: boolean): boolean {
   if (id === 'longest_streak') return signals.streakMayBeLonger;
@@ -104,6 +104,8 @@ const STALE_MS = 24 * 3_600_000;
 
 export const IDENTITY_CTA = { label: 'Confirm your emails', href: '/identity' } as const;
 export const LONGEST_STREAK_MAY_BE_LONGER = 'may be longer';
+/** Not a lower bound: the run began before the period and its in-period length is shown. */
+export const LONGEST_STREAK_CARRIED_OVER = 'carried over from the previous period';
 
 export function aboutHref(anchor: string): string {
   return `/about-data#${anchor.replace(/_/g, '-')}`;
@@ -197,11 +199,16 @@ function sumLines(added: Availability<Measured<number>>, deleted: Availability<M
   return { status: 'available', value: added.value.value + deleted.value.value };
 }
 
-/** "may be longer" when the run may extend before the period or the previous period was not collected. */
-export function longestStreakDetail(a: Availability<StreakResult>): string | null {
+/**
+ * The longest-streak detail, on the Wrapped rule (kpiIsLowerBound, i.e. StorySignals.streakMayBeLonger): 'may be
+ * longer' when an uncollected month touches the run, or the run starts at the period start with the earlier days
+ * unknown. A run carried over from a collected previous period is not a lower bound (its length is the in-period
+ * length by definition) and reads 'carried over from the previous period'.
+ */
+export function longestStreakDetail(a: Availability<StreakResult>, signals: Pick<StorySignals, 'streakMayBeLonger'>): string | null {
   if (a.status !== 'available') return null;
-  const s = a.value;
-  return s.continuesFromPreviousPeriod || s.previousPeriodDataAvailable.status !== 'available' ? LONGEST_STREAK_MAY_BE_LONGER : null;
+  if (kpiIsLowerBound('longest_streak', signals, false)) return LONGEST_STREAK_MAY_BE_LONGER;
+  return a.value.continuesFromPreviousPeriod ? LONGEST_STREAK_CARRIED_OVER : null;
 }
 
 /** Detail for a current streak whose data is more than 24 h old: 'stale: last sync 2026-12-01 08:30 UTC'. */
@@ -237,7 +244,7 @@ function linesCoverage(r: AnalyticsResult): { available: number; eligible: numbe
   return { available: a.value.coverage.available, eligible: a.value.coverage.total, commitsTotal: t.value.value };
 }
 
-function kpis(ctx: Ctx, r: AnalyticsResult): TileModel[] {
+function kpis(ctx: Ctx, r: AnalyticsResult, signals: Pick<StorySignals, 'streakMayBeLonger'>): TileModel[] {
   const values: Record<DashboardKpiId, Availability<number>> = {
     commits: map(r.commits.total, (m) => m.value),
     active_days: r.activity.activeDays,
@@ -256,7 +263,7 @@ function kpis(ctx: Ctx, r: AnalyticsResult): TileModel[] {
     commits: null,
     active_days: r.activity.activeDays.status === 'available' ? `of ${formatNumber(r.period.elapsedDays)} days` : null,
     current_streak: current.status === 'available' && current.value.stale ? staleDetail(current.value.lastSyncAt) : null,
-    longest_streak: longestStreakDetail(r.activity.longestStreak),
+    longest_streak: longestStreakDetail(r.activity.longestStreak, signals),
     active_repos: null,
     prs_opened: null,
     prs_merged: null,
@@ -464,27 +471,9 @@ export function monthlyModel(byMonth: ReadonlyArray<{ month: string; count: numb
   return { points, total, normal: elapsedMonths === 0 ? 0 : total / elapsedMonths, normalLabel: 'mean of observed months', elapsedMonths };
 }
 
-/**
- * Largest-remainder rounding of non-negative weights to integer parts summing to exactly `units` (ties: the earlier
- * index). Returns all zeros when the weights sum to 0.
- */
-export function largestRemainder(weights: readonly number[], units: number): number[] {
-  const sum = weights.reduce((s, w) => s + w, 0);
-  if (!(sum > 0)) return weights.map(() => 0);
-  const exact = weights.map((w) => (w / sum) * units);
-  const out = exact.map((x) => Math.floor(x));
-  let left = units - out.reduce((s, x) => s + x, 0);
-  const order = exact.map((x, i) => ({ i, rem: x - Math.floor(x) })).sort((a, b) => b.rem - a.rem || a.i - b.i);
-  for (const { i } of order) {
-    if (left <= 0) break;
-    out[i] = (out[i] ?? 0) + 1;
-    left -= 1;
-  }
-  return out;
-}
-
-export const LANGUAGE_TOP_N = 6;
-export const OTHER_LANGUAGES = 'Other';
+export { LANGUAGE_TOP_N, largestRemainder } from './language-rows.js';
+/** The band row folding every language past the top LANGUAGE_TOP_N (the Wrapped label). */
+export const OTHER_LANGUAGES = OTHER_LANGUAGES_LABEL;
 /**
  * A share as a whole percent, rounded through permille the way the share card prints a band (permille, then
  * Math.round(permille / 10)): the Wrapped top_provider sentence uses it so it reads the same percent as the card.
@@ -499,25 +488,19 @@ export const NOT_DETECTED_REASON = `These repositories carry no language data ${
 export const ALL_NOT_DETECTED_MESSAGE = `No language detected for this period. ${NOT_DETECTED_REASON}`;
 
 /**
- * Detected languages, top six plus 'Other', as shares of detected activity whose whole percents sum to exactly 100
- * (largest remainder); zero rows dropped. Activity in repositories without language data is reported apart.
+ * The language band on the Wrapped basis (wrappedLanguageRows): raw shares of all activity, the top six languages,
+ * 'Other languages' for the rest and 'Unknown language' for activity in repositories without language data, with whole
+ * percents summing to exactly 100 over every row. `notDetected` repeats the unknown row (same whole percent) with the
+ * repository count and the reason.
  */
 export function languagesModel(shares: ReadonlyArray<{ language: string; share: number }>, meta: { approximate: boolean; caption: string; noneRepoCount: number }): LanguagesModel {
-  const none = shares.find((s) => s.language === OTHER_NONE)?.share ?? 0;
-  const detected = shares.filter((s) => s.language !== OTHER_NONE && s.share > 0).sort((a, b) => b.share - a.share || (a.language < b.language ? -1 : a.language > b.language ? 1 : 0));
-  const detectedSum = detected.reduce((s, x) => s + x.share, 0);
-  const top = detected.slice(0, LANGUAGE_TOP_N);
-  const rest = detected.slice(LANGUAGE_TOP_N).reduce((s, x) => s + x.share, 0);
-  const rows = [...top.map((x) => ({ language: x.language, w: x.share })), ...(rest > 0 ? [{ language: OTHER_LANGUAGES, w: rest }] : [])];
-  const pct = largestRemainder(rows.map((x) => x.w), 100);
-  const out: LanguageRow[] = rows
-    .map((x, i) => ({ language: x.language, share: detectedSum > 0 ? x.w / detectedSum : 0, percent: pct[i] ?? 0 }))
-    .filter((x) => x.percent > 0);
+  const rows = wrappedLanguageRows(shares);
+  const unknown = rows.find((x) => x.kind === 'unknown');
   return {
-    shares: out,
+    shares: rows.map((x) => ({ language: x.name, share: x.share, percent: x.percent, kind: x.kind })),
     approximate: meta.approximate,
     caption: meta.caption,
-    notDetected: none > 0 ? { share: none, percent: Math.round(none * 1000) / 10, repoCount: meta.noneRepoCount, reason: NOT_DETECTED_REASON } : null,
+    notDetected: unknown === undefined ? null : { share: unknown.share, percent: unknown.percent, repoCount: meta.noneRepoCount, reason: NOT_DETECTED_REASON },
   };
 }
 
@@ -534,7 +517,9 @@ export function buildDashboard(
   params: AnalyticsParams,
   ctx: { syncIssues: DashboardViewModel['syncIssues']; availableYears: number[] },
 ): DashboardViewModel {
-  const r = computeAnalytics(input, params);
+  // The same single analytics pass as Wrapped (computeStory), so the longest-streak detail reads its streak signal.
+  const story = computeStory(input, params);
+  const r = story.result;
   const selected = selectedConnections(input, params);
   const c: Ctx = { input, selected };
   const selectedIds = new Set<ConnectionId>(selected.map((s) => s.connectionId));
@@ -557,7 +542,7 @@ export function buildDashboard(
       lastSyncAt: syncAt,
       stale: syncAt === null || Date.parse(params.now) - Date.parse(syncAt) > STALE_MS,
     },
-    kpis: kpis(c, r),
+    kpis: kpis(c, r, story.signals),
     headline: [...HEADLINE_KPIS],
     // The provider's own contribution calendar is not built from commit dates, so only the activity heatmap gets the
     // date-kind caveat.
@@ -671,6 +656,7 @@ function languagesSection(c: Ctx, r: AnalyticsResult): Section<LanguagesModel> {
   const m = a.value.value;
   if (m.shares.length === 0) return { state: 'empty', message: 'No language data for this period.' };
   const model = languagesModel(m.shares, { approximate: m.approximate, caption: m.caption, noneRepoCount: m.noneRepoCount ?? 0 });
-  if (model.shares.length === 0) return { state: 'empty', message: ALL_NOT_DETECTED_MESSAGE };
+  // Wrapped's rule: empty only when no language at all was detected (a detected language under 0.5% still shows).
+  if (!m.shares.some((x) => x.language !== OTHER_NONE && x.share > 0)) return { state: 'empty', message: ALL_NOT_DETECTED_MESSAGE };
   return { state: 'ready', data: model };
 }

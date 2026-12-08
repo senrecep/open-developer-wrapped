@@ -9,6 +9,13 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+- A connection scoped to your own account no longer shows a redundant "(login)" suffix in its name; organization-scoped
+  connections of the same login keep their owner.
+- The dashboard now follows the Wrapped rules. The longest streak reads "may be longer" (and "at least" in the
+  records) only when some days around it could not be collected; a streak carried over from a collected previous
+  period shows its exact length. The language band shares all activity like Wrapped and the share card, with
+  "Unknown language" as its own part, so a language reads the same percent on the dashboard as in your Wrapped.
+
 ## [1.2.2] - 2026-12-08
 
 Wrapped reports made before this release are read as made by an older version of the app: regenerate them, and

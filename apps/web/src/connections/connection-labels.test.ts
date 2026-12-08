@@ -14,9 +14,9 @@ describe("connectionLabels", () => {
       { id: "b", provider: "prov-alpha", login: "octocat", label: null, resourceOwner: "example-org", ...CLOUD },
       { id: "c", provider: "prov-alpha", login: "hubot", label: null, resourceOwner: "hubot", ...CLOUD },
     ];
-    expect([...sharedLoginOwners(list)]).toEqual(["a", "b"]);
+    expect([...sharedLoginOwners(list)]).toEqual(["b"]);
     expect([...connectionLabels(list, nameOf)]).toEqual([
-      ["a", "Alpha · octocat (octocat)"],
+      ["a", "Alpha · octocat"],
       ["b", "Alpha · octocat (example-org)"],
       ["c", "Alpha · hubot"],
     ]);
@@ -24,6 +24,15 @@ describe("connectionLabels", () => {
     const named = [list[0]!, { ...list[1]!, label: "Org" }];
     expect(connectionLabels(named, nameOf).get("b")).toBe("Alpha · Org");
     expect(connectionDetail(named[1]!, named)).toBe(' "Org"');
+  });
+
+  it("leaves out a resource owner that is the account itself, ignoring case", () => {
+    const list = [
+      { id: "a", provider: "prov-alpha", login: "octocat", resourceOwner: "OctoCat", ...CLOUD },
+      { id: "b", provider: "prov-alpha", login: "octocat", resourceOwner: "example-org", ...CLOUD },
+    ];
+    expect(connectionLabels(list, nameOf).get("a")).toBe("Alpha · octocat");
+    expect(connectionDetail(list[0]!, list)).toBe("");
   });
 
   it("names a same-login connection without a resource owner by its login alone", () => {
@@ -111,7 +120,7 @@ describe("connectionDetail", () => {
 describe("replacePromptName", () => {
   it("names the connection like its card: own name, else login with the resource owner", () => {
     expect(replacePromptName({ label: null, login: "octocat", resourceOwner: "example-org" })).toBe("octocat (example-org)");
-    expect(replacePromptName({ label: "  ", login: "octocat", resourceOwner: "octocat" })).toBe("octocat (octocat)");
+    expect(replacePromptName({ label: "  ", login: "octocat", resourceOwner: "OctoCat" })).toBe("octocat");
     expect(replacePromptName({ label: "Work", login: "octocat", resourceOwner: "example-org" })).toBe("Work");
     expect(replacePromptName({ label: null, login: "octocat", resourceOwner: null })).toBe("octocat");
   });

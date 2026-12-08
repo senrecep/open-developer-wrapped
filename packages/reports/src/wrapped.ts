@@ -17,7 +17,9 @@ import {
   type RuleEvaluation,
   type StorySignals,
 } from '@odw/analytics';
-import { KPI_CAPABILITY, KPI_LABELS, KPI_ORDER, LANGUAGE_TOP_N, MONTH_NAMES, NO_LANGUAGE_DATA_WHY, percentViaPermille, WEEKDAY_NAMES, aboutHref, formatNumber, hasData, kpiIsLowerBound, largestRemainder, levelFn, notCollectedCta, periodLabel } from './dashboard.js';
+import { KPI_CAPABILITY, KPI_LABELS, KPI_ORDER, MONTH_NAMES, NO_LANGUAGE_DATA_WHY, percentViaPermille, WEEKDAY_NAMES, aboutHref, formatNumber, hasData, kpiIsLowerBound, levelFn, notCollectedCta, periodLabel } from './dashboard.js';
+import { UNKNOWN_LANGUAGE_LABEL, wrappedLanguageRows } from './language-rows.js';
+export { OTHER_LANGUAGES_LABEL, UNKNOWN_LANGUAGE_LABEL, wrappedLanguageRows, type WrappedLanguageRow } from './language-rows.js';
 import { ARCHETYPE_NAMES } from './archetype-names.js';
 import type { KpiId } from './types.js';
 import type {
@@ -102,8 +104,6 @@ const LIFETIME_HIDDEN = 'Most merged pull requests have no usable merge date, so
 const STREAK_MAY_BE_LONGER = 'This streak may be longer: some days around it could not be collected.';
 const VENN_SCOPED = 'In the data that could be collected: these counts can change, and commits can move between groups, once the missing data is collected.';
 const APPROXIMATE_NOTE = 'Some repositories report only a primary language, so these shares are approximate.';
-export const OTHER_LANGUAGES_LABEL = 'Other languages';
-export const UNKNOWN_LANGUAGE_LABEL = 'Unknown language';
 /** The note under the languages band when some activity is in repositories without language data (the same why as NOT_DETECTED_REASON). */
 const UNKNOWN_LANGUAGE_NOTE = `${UNKNOWN_LANGUAGE_LABEL}: activity in repositories with no language data ${NO_LANGUAGE_DATA_WHY}.`;
 
@@ -572,35 +572,6 @@ function topRepos(c: Ctx): Built {
     repos: repos.map(({ label, commits, share }) => ({ label, commits, share })),
     insight: pick(c, 'top_repo')[0] ?? null,
   });
-}
-
-export interface WrappedLanguageRow {
-  name: string;
-  share: number;
-  percent: number;
-  kind: 'language' | 'other' | 'unknown';
-}
-
-/**
- * The languages screen rows, on the raw analytics basis (shares of activity weighted by each repository's language mix,
- * with activity in repositories without language data in the total, as the dashboard total and the share card use):
- * the top LANGUAGE_TOP_N named languages, then the rest folded into 'Other languages', then OTHER_NONE as 'Unknown
- * language', last. Percents are whole numbers summing to exactly 100 (largest remainder over every row); a row that
- * rounds to 0% is dropped, except the unknown row, which stays while its share is above 0 (its percent can be 0).
- */
-export function wrappedLanguageRows(shares: ReadonlyArray<{ language: string; share: number }>): WrappedLanguageRow[] {
-  const unknown = shares.filter((x) => x.language === OTHER_NONE).reduce((a, x) => a + Math.max(0, x.share), 0);
-  const named = shares
-    .filter((x) => x.language !== OTHER_NONE && x.share > 0)
-    .sort((a, b) => b.share - a.share || (a.language < b.language ? -1 : a.language > b.language ? 1 : 0));
-  const rest = named.slice(LANGUAGE_TOP_N).reduce((a, x) => a + x.share, 0);
-  const rows: Omit<WrappedLanguageRow, 'percent'>[] = [
-    ...named.slice(0, LANGUAGE_TOP_N).map((x) => ({ name: x.language, share: x.share, kind: 'language' as const })),
-    ...(rest > 0 ? [{ name: OTHER_LANGUAGES_LABEL, share: rest, kind: 'other' as const }] : []),
-    ...(unknown > 0 ? [{ name: UNKNOWN_LANGUAGE_LABEL, share: unknown, kind: 'unknown' as const }] : []),
-  ];
-  const percents = largestRemainder(rows.map((x) => x.share), 100);
-  return rows.map((x, i) => ({ ...x, percent: percents[i] ?? 0 })).filter((x) => x.percent > 0 || x.kind === 'unknown');
 }
 
 function languages(c: Ctx): Built {

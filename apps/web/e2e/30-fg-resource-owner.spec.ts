@@ -63,7 +63,7 @@ test("upgrades a legacy fine-grained connection, adds an organization token besi
   await connect(page, ORG, org);
   const orgCard = connectionCard(page, "conn-fine");
   await expect(orgCard.getByRole("heading", { name: `${name} · ${legacy.login} (${ORG})`, exact: true })).toBeVisible();
-  await expect(connectionCard(page, legacy.id).getByRole("heading", { name: `${name} · ${legacy.login} (${legacy.login})`, exact: true })).toBeVisible();
+  await expect(connectionCard(page, legacy.id).getByRole("heading", { name: `${name} · ${legacy.login}`, exact: true })).toBeVisible();
 
   // 3. Another token for the same owner would replace a live credential: cancel sends nothing, replace confirms.
   const again = makeToken();

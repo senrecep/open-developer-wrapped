@@ -32,13 +32,24 @@ export interface MonthlyModel {
   normalLabel: 'mean of observed months';
   elapsedMonths: number;
 }
-export interface LanguageRow { language: string; /** fraction of detected activity, 0..1 */ share: number; /** whole percent; rows sum to exactly 100 */ percent: number }
+export interface LanguageRow {
+  language: string;
+  /** fraction of all activity, incl. activity of unknown language, 0..1 */
+  share: number;
+  /** whole percent; rows sum to exactly 100 */
+  percent: number;
+  /** 'other' folds the languages past the top six, 'unknown' is activity without language data. Optional: older answers lack it. */
+  kind?: 'language' | 'other' | 'unknown';
+}
 export interface LanguagesModel {
-  /** Top six detected languages plus 'Other' (the rest), sorted by share; percents sum to 100; no zero rows. */
+  /**
+   * The Wrapped rows: top six languages by share, then 'Other languages', then 'Unknown language' (kept even at 0%);
+   * percents sum to 100.
+   */
   shares: LanguageRow[];
   approximate: boolean;
   caption: string;
-  /** Activity in repositories without any language data, kept out of the band. Null when there is none. */
+  /** The unknown-language row again (same whole percent) with its repository count and reason. Null when there is none. */
   notDetected: { share: number; percent: number; repoCount: number; reason: string } | null;
 }
 export interface RecordsModel {

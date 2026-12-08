@@ -28,6 +28,7 @@ export type * from './wrapped-types.js';
 export type { WrappedBuildContext } from './wrapped.js';
 export { ARCHETYPE_NAMES } from './archetype-names.js';
 export { WRAPPED_SCREEN_ORDER, WRAPPED_THRESHOLDS, buildWrapped, wrappedDigest } from './wrapped.js';
+export { OTHER_LANGUAGES_LABEL, UNKNOWN_LANGUAGE_LABEL, wrappedLanguageRows, type WrappedLanguageRow } from './language-rows.js';
 // Share (§11.5): the contract and text table (also at @odw/reports/share, which stays free of @odw/analytics) and the
 // builder, which needs analytics and is exported here only.
 export * from './share/index.js';

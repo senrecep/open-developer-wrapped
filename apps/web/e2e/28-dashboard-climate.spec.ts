@@ -92,6 +92,16 @@ test("the records follow the readings: lower bounds while coverage has gaps, wit
   await expect(page.locator("#readings .fn-list")).toContainText("Longest streak: at least 9. The run touches days outside the collected data");
 });
 
+test("a coverage gap that does not touch the run leaves the longest streak exact, as Wrapped reads it", async ({ page, mock }) => {
+  const model = climate();
+  for (const k of model.kpis) if (k.id === "longest_streak") k.detail = "carried over from the previous period";
+  await openOverview(page, mock, model);
+  await expect(page.locator('.tiles > .tile[data-kpi="longest_streak"] .partial-mark')).toHaveCount(0);
+  await expect(page.locator('[data-record-row="longest-streak"]')).toHaveAttribute("data-state", "value");
+  await expect(page.locator('[data-record-row="busiest-day"]')).toHaveAttribute("data-state", "partial");
+  await expect(page.locator("#fn-record-longest-streak")).not.toContainText("A lower bound");
+});
+
 test.describe("phone first screen", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -113,16 +123,38 @@ test.describe("phone first screen", () => {
   });
 });
 
-test("the language band has seven rows that add up to 100% and names what was not detected", async ({ page, mock }) => {
+test("the language band shares all activity, unknown language included, adds up to 100% and names what was not detected", async ({ page, mock }) => {
   await openOverview(page, mock);
   const panel = page.getByRole("region", { name: "Languages · top 6 + other" });
+  await expect(panel).toContainText("share of activity");
   const values = panel.locator(".band-legend li .band-legend-value");
-  await expect(values).toHaveCount(7);
+  await expect(values).toHaveCount(8);
   const parts = (await values.allInnerTexts()).map(toNumber);
   expect(parts.reduce((s, v) => s + v, 0)).toBe(100);
+  await expect(panel.locator(".band-legend li").last()).toContainText("Unknown language");
+  await expect(panel.locator(".band-legend li").last()).toContainText("4%");
   await expect(panel.locator(".band-sum")).toHaveText(/= 100%$/);
   await expect(panel.locator("[data-not-detected]")).toContainText("Not detected: 4% of activity in 2 repositories without language data");
-  await expect(panel.locator(".fn-list")).toContainText("left out of the band");
+  await expect(panel.locator(".fn-list")).toContainText("its own part of the band");
+  await expect(panel.locator(".fn-list")).not.toContainText("left out of the band");
+});
+
+test("an unknown-language part under half a percent reads <1%, never 0%", async ({ page, mock }) => {
+  const model = climate();
+  type Row = { share: number; percent: number };
+  const langs = model.languages as { data: { shares: Row[]; notDetected: Row } };
+  const rows = langs.data.shares;
+  const unknown = rows[rows.length - 1]!;
+  rows[0]!.percent += unknown.percent;
+  rows[0]!.share += unknown.share - 0.003;
+  Object.assign(unknown, { share: 0.003, percent: 0 });
+  Object.assign(langs.data.notDetected, { share: 0.003, percent: 0 });
+  await openOverview(page, mock, model);
+  const panel = page.getByRole("region", { name: "Languages · top 6 + other" });
+  await expect(panel.locator(".band-legend li").last()).toContainText("Unknown language");
+  await expect(panel.locator(".band-legend li").last().locator(".band-legend-value")).toHaveText("<1%");
+  await expect(panel.locator(".band-sum")).toHaveText(/\+ <1% = 100%$/);
+  await expect(panel.locator("[data-not-detected]")).toContainText("Not detected: <1% of activity in 2 repositories");
 });
 
 test("the provider band adds up to the commits reading", async ({ page, mock }) => {

@@ -15,7 +15,10 @@ export function ownLabel(c: Pick<LabelSource, "label">): string | null {
 
 const instanceKey = (c: LabelSource) => c.instanceLabel ?? c.instanceBaseUrl ?? "";
 const ownerOf = (c: LabelSource) => c.resourceOwner?.trim() ?? "";
-const loginKey = (c: LabelSource) => `${c.provider}\u0000${instanceKey(c)}\u0000${c.login.toLowerCase()}`;
+/** The resource owner is the account itself (logins are case-insensitive): nothing to add to its name. */
+const isOwnScope = (c: Pick<LabelSource, "login" | "resourceOwner">) =>
+  (c.resourceOwner?.trim() ?? "") !== "" && c.resourceOwner?.trim().toLowerCase() === c.login.toLowerCase();
+const loginKey =(c: LabelSource) => `${c.provider}\u0000${instanceKey(c)}\u0000${c.login.toLowerCase()}`;
 
 /**
  * Ids of connections that share their provider, instance and login with another connection in `list` and carry a
@@ -24,7 +27,9 @@ const loginKey = (c: LabelSource) => `${c.provider}\u0000${instanceKey(c)}\u0000
 export function sharedLoginOwners(list: readonly LabelSource[]): Set<string> {
   const count = new Map<string, number>();
   for (const c of list) count.set(loginKey(c), (count.get(loginKey(c)) ?? 0) + 1);
-  return new Set(list.filter((c) => (count.get(loginKey(c)) ?? 0) > 1 && ownerOf(c) !== "").map((c) => c.id));
+  return new Set(
+    list.filter((c) => (count.get(loginKey(c)) ?? 0) > 1 && ownerOf(c) !== "" && !isOwnScope(c)).map((c) => c.id),
+  );
 }
 
 /** Providers whose connections in `list` span more than one instance: only their names carry the instance. */
@@ -88,7 +93,7 @@ export function replacePromptName(p: Pick<ReplacePrompt, "label" | "login" | "re
   const own = ownLabel(p);
   if (own !== null) return own;
   const owner = p.resourceOwner?.trim() ?? "";
-  return owner === "" ? p.login : `${p.login} (${owner})`;
+  return owner === "" || isOwnScope(p) ? p.login :`${p.login} (${owner})`;
 }
 
 /** Longest connection name the server accepts (PATCH /api/connections/:id). */

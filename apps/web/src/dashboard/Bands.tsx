@@ -8,6 +8,11 @@ import { readyData, SectionView } from "./SectionView";
 
 const CAT_TONES: readonly BandTone[] = ["cat-1", "cat-2", "cat-3", "cat-4", "cat-5", "cat-6", "cat-7"];
 const percent = (n: number) => `${formatCount(n)}%`;
+/**
+ * A language band percent. Only the unknown-language row is kept at a whole 0% (its share is above 0 but under 0.5%),
+ * so 0 reads "<1%" as on the Wrapped languages screen, never "0%" for activity that exists.
+ */
+const languagePercent = (n: number) => (n === 0 ? "<1%" : percent(n));
 
 /** Whole percents that add up to exactly 100 (largest remainder), for older answers that carry only fractions. */
 function wholePercents(shares: readonly number[]): number[] {
@@ -25,6 +30,21 @@ function wholePercents(shares: readonly number[]): number[] {
   return out;
 }
 
+type LanguageRowView = LanguagesModel["shares"][number];
+
+/** The row's kind; older answers carry none, where 'Other' was the folded row and unknown activity stayed out of the band. */
+function rowKind(s: LanguageRowView): "language" | "other" | "unknown" {
+  return s.kind ?? (s.language === "Other" ? "other" : "language");
+}
+
+/** Muted tones for the folded and the unknown-language parts, so they never read as one of the named languages. */
+function languageTone(s: LanguageRowView, i: number): BandTone {
+  const kind = rowKind(s);
+  if (kind === "other") return "other";
+  if (kind === "unknown") return "partial";
+  return CAT_TONES[i % CAT_TONES.length] ?? "cat-1";
+}
+
 function LanguageBand({ data }: { data: LanguagesModel }) {
   if (data.shares.length === 0) return <p className="muted empty-section">No languages detected</p>;
   const percents = data.shares.every((s) => typeof s.percent === "number") ? data.shares.map((s) => s.percent) : wholePercents(data.shares.map((s) => s.share));
@@ -32,38 +52,45 @@ function LanguageBand({ data }: { data: LanguagesModel }) {
     key: s.language,
     label: s.language,
     value: percents[i] ?? 0,
-    tone: s.language === "Other" ? ("other" as const) : (CAT_TONES[i % CAT_TONES.length] ?? "cat-1"),
+    tone: languageTone(s, i),
   }));
   return (
     <>
       <Band
-        ariaLabel={`Languages: ${segments.map((s) => `${s.label} ${percent(s.value)}`).join(", ")}`}
+        ariaLabel={`Languages: ${segments.map((s) => `${s.label} ${languagePercent(s.value)}`).join(", ")}`}
         segments={segments}
         total={100}
-        formatValue={percent}
+        formatValue={languagePercent}
       />
       {data.approximate && data.caption && <p className="muted section-caption">{data.caption}</p>}
     </>
   );
 }
 
-/** Top six detected languages plus Other as a 100% band, and the share of activity with no language data beside it. */
+/**
+ * Top six languages, the rest as one part and activity without language data as its own part, as a 100% band of all
+ * activity (the Wrapped basis), with the unknown share repeated beside it.
+ */
 export function LanguagesPanel({ section }: { section: DashboardViewModel["languages"] }) {
   const data = readyData(section);
   const nd = data?.notDetected ?? null;
-  const named = data ? data.shares.filter((s) => s.language !== "Other").length : 0;
-  const hasOther = data ? data.shares.some((s) => s.language === "Other") : false;
+  const named = data ? data.shares.filter((s) => rowKind(s) === "language").length : 0;
+  const hasOther = data ? data.shares.some((s) => rowKind(s) === "other") : false;
   const title = named === 0 ? "Languages" : `Languages · top ${named}${hasOther ? " + other" : ""}`;
+  const unknownInBand = data ? data.shares.some((s) => rowKind(s) === "unknown") : false;
   return (
     <InstrumentPanel
       id="languages"
       title={title}
-      meta="share of detected activity"
+      meta={nd && !unknownInBand ? "share of detected activity" : "share of activity"}
       footnotes={
         nd ? (
           <FootnoteList label="Notes on languages">
             <Footnote id="languages-not-detected" n={1}>
-              {readable(nd.reason)}. These repositories are left out of the band, so its parts still add up to 100%.{" "}
+              {readable(nd.reason)}.{" "}
+              {unknownInBand
+                ? "Their activity is shown as its own part of the band, Unknown language."
+                : "These repositories are left out of the band, so its parts still add up to 100%."}{" "}
               <Link to="/about-data#languages">How languages are detected</Link>
             </Footnote>
           </FootnoteList>
@@ -76,7 +103,7 @@ export function LanguagesPanel({ section }: { section: DashboardViewModel["langu
             <LanguageBand data={l} />
             {l.notDetected && (
               <p className="not-detected" data-not-detected="">
-                Not detected: {percent(l.notDetected.percent)} of activity in {formatCount(l.notDetected.repoCount)}{" "}
+                Not detected: {l.notDetected.percent === 0 && l.notDetected.share > 0 ? "<1%" : percent(l.notDetected.percent)} of activity in {formatCount(l.notDetected.repoCount)}{" "}
                 {l.notDetected.repoCount === 1 ? "repository" : "repositories"} without language data
                 <FootnoteRef id="languages-not-detected" n={1} />
               </p>

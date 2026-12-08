@@ -1,7 +1,7 @@
 // Dashboard view model: one test per tile state and section state, plus header, heatmap and streak-detail goldens.
 import { describe, expect, it } from 'vitest';
 import { DEV_EMAIL, FixtureBuilder, PROV_ALPHA, PROV_BETA, instant, makeParams, sha, yearParams } from '@odw/analytics/test-support';
-import type { AnalyticsInput, CoAuthorRow } from '@odw/analytics';
+import { computeStory, type AnalyticsInput, type CoAuthorRow } from '@odw/analytics';
 import {
   CO_AUTHORED_LABEL,
   CO_AUTHORED_NOTE,
@@ -22,7 +22,9 @@ import {
   type DashboardViewModel,
   type TileModel,
 } from './index.js';
-import { ALL_NOT_DETECTED_MESSAGE, NOT_DETECTED_REASON, OTHER_LANGUAGES, languagesModel, monthlyModel } from './dashboard.js';
+import { ALL_NOT_DETECTED_MESSAGE, LONGEST_STREAK_CARRIED_OVER, LONGEST_STREAK_MAY_BE_LONGER, NOT_DETECTED_REASON, OTHER_LANGUAGES, languagesModel, monthlyModel } from './dashboard.js';
+import { buildWrapped } from './wrapped.js';
+import { UNKNOWN_LANGUAGE_LABEL, wrappedLanguageRows } from './language-rows.js';
 import { asConnectionId, type CapabilitySemantics } from '@odw/domain';
 
 const CTX = { syncIssues: [], availableYears: [2025, 2026] };
@@ -220,6 +222,69 @@ describe('longest streak detail (goldens A and B)', () => {
     expect(tile(vm, 'longest_streak').state).toEqual({ kind: 'value', value: 5, display: '5' });
     expect(tile(vm, 'longest_streak').detail).toBeNull();
   });
+
+  // One rule with Wrapped and the share card (kpiIsLowerBound / streakMayBeLonger).
+  const JUN_NOW = '2026-06-30T12:00:00Z';
+  const days = (from: string, to: string): string[] => {
+    const out: string[] = [];
+    for (let d = Date.parse(`${from}T12:00:00Z`); d <= Date.parse(`${to}T12:00:00Z`); d += 86_400_000) out.push(new Date(d).toISOString());
+    return out;
+  };
+  const fixtures = {
+    // Previous period not collected, but the run sits in mid-year away from any uncollected month: not a lower bound.
+    prevUncollectedMidYear: () => {
+      const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('ra', 'c1');
+      for (const at of ['2026-01-05T12:00:00Z', ...days('2026-03-02', '2026-03-06')]) f.commit('ra', at);
+      f.cells('ra', ['2025-12'], 'not_synced').cells('ra', ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06'], 'synced');
+      return f.build();
+    },
+    // An uncollected month right after the run (the run ends on its last day): may be longer.
+    unsyncedNextToRun: () => {
+      const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('ra', 'c1');
+      for (const at of days('2026-03-27', '2026-03-31')) f.commit('ra', at);
+      f.cells('ra', ['2025-12', '2026-01', '2026-02', '2026-03', '2026-05', '2026-06'], 'synced').cells('ra', ['2026-04'], 'not_synced');
+      return f.build();
+    },
+    // The run began in a collected previous period: its in-period length is exact, so not a lower bound.
+    carriedOverCollected: () => {
+      const f = new FixtureBuilder().connection('c1', PROV_ALPHA).repo('ra', 'c1');
+      for (const at of days('2025-12-20', '2026-01-10')) f.commit('ra', at);
+      f.cells('ra', ['2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06'], 'synced');
+      return f.build();
+    },
+  };
+
+  it('previous period not collected but the run is mid-year → no detail', () => {
+    const vm = buildDashboard(fixtures.prevUncollectedMidYear(), yearParams(2026, JUN_NOW), CTX);
+    expect(tile(vm, 'longest_streak').state).toEqual({ kind: 'value', value: 5, display: '5' });
+    expect(tile(vm, 'longest_streak').detail).toBeNull();
+  });
+
+  it("an uncollected month next to the run → 'may be longer'", () => {
+    const vm = buildDashboard(fixtures.unsyncedNextToRun(), yearParams(2026, JUN_NOW), CTX);
+    expect(tile(vm, 'longest_streak').state).toEqual({ kind: 'value', value: 5, display: '5' });
+    expect(tile(vm, 'longest_streak').detail).toBe(LONGEST_STREAK_MAY_BE_LONGER);
+  });
+
+  it('a run carried over from a collected previous period is not a lower bound', () => {
+    const vm = buildDashboard(fixtures.carriedOverCollected(), yearParams(2026, JUN_NOW), CTX);
+    expect(tile(vm, 'longest_streak').state).toEqual({ kind: 'value', value: 10, display: '10' });
+    expect(tile(vm, 'longest_streak').detail).toBe(LONGEST_STREAK_CARRIED_OVER);
+  });
+
+  it('parity: the dashboard detail is a lower bound exactly when the Wrapped longest-streak figure is', () => {
+    const cases = Object.entries(fixtures).map(([name, build]) => ({ name, input: build() }));
+    for (const { name, input } of cases) {
+      const params = yearParams(2026, JUN_NOW);
+      const dash = buildDashboard(input, params, CTX);
+      const wrapped = buildWrapped(input, params, { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' });
+      const summary = wrapped.screens.find((x) => x.id === 'summary');
+      if (summary?.state !== 'shown' || summary.screen.id !== 'summary') throw new Error(`${name}: summary should be shown`);
+      const fig = summary.screen.tiles.find((t) => t.id === 'longest_streak')?.figure;
+      expect(fig?.kind === 'lower_bound', name).toBe(tile(dash, 'longest_streak').detail === LONGEST_STREAK_MAY_BE_LONGER);
+      expect(computeStory(input, params).signals.streakMayBeLonger, name).toBe(fig?.kind === 'lower_bound');
+    }
+  });
 });
 
 describe('sections', () => {
@@ -282,8 +347,8 @@ describe('sections', () => {
     if (vm.languages.state !== 'ready') throw new Error('languages should be ready');
     // r1 bytes 300/100 → TypeScript 0.75, CSS 0.25 (r2 only has a PR by someone else, so no weight).
     expect(vm.languages.data.shares).toEqual([
-      { language: 'TypeScript', share: 0.75, percent: 75 },
-      { language: 'CSS', share: 0.25, percent: 25 },
+      { language: 'TypeScript', share: 0.75, percent: 75, kind: 'language' },
+      { language: 'CSS', share: 0.25, percent: 25, kind: 'language' },
     ]);
     expect(vm.languages.data.notDetected).toBeNull();
     if (vm.topRepos.state !== 'ready') throw new Error('top repos should be ready');
@@ -706,7 +771,8 @@ describe('languages: top six plus other, summing to 100', () => {
     expect(m.shares[6]?.language).toBe(OTHER_LANGUAGES);
     expect(m.shares.reduce((s, x) => s + x.percent, 0)).toBe(100);
     expect(m.shares.every((x) => x.percent > 0)).toBe(true);
-    expect(m.shares.reduce((s, x) => s + x.share, 0)).toBeCloseTo(1, 10);
+    // Raw analytics shares (not renormalised): the rows keep the input's total.
+    expect(m.shares.reduce((s, x) => s + x.share, 0)).toBeCloseTo(twenty.reduce((s, x) => s + x.share, 0), 10);
     expect(m.notDetected).toBeNull();
   });
 
@@ -719,16 +785,34 @@ describe('languages: top six plus other, summing to 100', () => {
       ],
       { approximate: false, caption: 'c', noneRepoCount: 0 },
     );
-    expect(m.shares).toEqual([{ language: 'A', share: 0.996, percent: 100 }]);
+    expect(m.shares).toEqual([{ language: 'A', share: 0.996, percent: 100, kind: 'language' }]);
   });
 
-  it('separates activity in repositories without language data', () => {
+  it('keeps activity in repositories without language data in the band, as Wrapped does (raw shares, not renormalised)', () => {
     const m = languagesModel([{ language: 'Other/none', share: 0.53 }, { language: 'Go', share: 0.3 }, { language: 'Rust', share: 0.17 }], { approximate: false, caption: 'c', noneRepoCount: 4 });
-    expect(m.shares.map((x) => [x.language, x.percent])).toEqual([
-      ['Go', 64],
-      ['Rust', 36],
+    expect(m.shares.map((x) => [x.language, x.percent, x.kind])).toEqual([
+      ['Go', 30, 'language'],
+      ['Rust', 17, 'language'],
+      [UNKNOWN_LANGUAGE_LABEL, 53, 'unknown'],
     ]);
+    expect(m.shares.map((x) => x.share)).toEqual([0.3, 0.17, 0.53]);
     expect(m.notDetected).toEqual({ share: 0.53, percent: 53, repoCount: 4, reason: NOT_DETECTED_REASON });
+  });
+
+  it('keeps a tiny unknown share as a 0% row (the web prints "<1%"), never dropping it', () => {
+    const m = languagesModel([{ language: 'Other/none', share: 0.003 }, { language: 'Go', share: 0.997 }], { approximate: false, caption: 'c', noneRepoCount: 1 });
+    expect(m.shares.map((x) => [x.language, x.percent, x.kind])).toEqual([
+      ['Go', 100, 'language'],
+      [UNKNOWN_LANGUAGE_LABEL, 0, 'unknown'],
+    ]);
+    expect(m.notDetected).toMatchObject({ share: 0.003, percent: 0, repoCount: 1 });
+  });
+
+  it('reads the same rows as wrappedLanguageRows (one basis, one rounding)', () => {
+    const shares = [{ language: 'Other/none', share: 0.004 }, ...twenty.map((x) => ({ ...x, share: x.share * 0.996 }))];
+    const m = languagesModel(shares, { approximate: false, caption: 'c', noneRepoCount: 1 });
+    expect(m.shares.map((x) => ({ name: x.language, share: x.share, percent: x.percent, kind: x.kind }))).toEqual(wrappedLanguageRows(shares));
+    expect(m.notDetected?.percent).toBe(m.shares.find((x) => x.kind === 'unknown')?.percent);
   });
 
   it('end to end: a repository without language data is counted apart; all-not-detected is an empty section with the reason', () => {
@@ -738,11 +822,34 @@ describe('languages: top six plus other, summing to 100', () => {
     f.language('r1', 'TypeScript', 'bytes', 100);
     const vm = buildDashboard(f.build(), yearParams(2026, NOW), CTX);
     if (vm.languages.state !== 'ready') throw new Error('languages should be ready');
-    expect(vm.languages.data.shares).toEqual([{ language: 'TypeScript', share: 1, percent: 100 }]);
+    expect(vm.languages.data.shares).toEqual([
+      { language: 'TypeScript', share: 0.75, percent: 75, kind: 'language' },
+      { language: UNKNOWN_LANGUAGE_LABEL, share: 0.25, percent: 25, kind: 'unknown' },
+    ]);
     expect(vm.languages.data.notDetected).toMatchObject({ repoCount: 1, percent: 25 });
     const none = buildDashboard(basic().build(), yearParams(2026, NOW), CTX);
     expect(none.languages).toEqual({ state: 'empty', message: ALL_NOT_DETECTED_MESSAGE });
     expect(ALL_NOT_DETECTED_MESSAGE).toContain(NOT_DETECTED_REASON);
+  });
+
+  it('parity: the dashboard band reads the Wrapped languages screen percents, and the top row the share card basis', () => {
+    const f = basic().repo('r2', 'c1');
+    f.cells('r2', ['2026-03'], 'synced');
+    f.commit('r2', '2026-03-09T10:00:00Z');
+    f.language('r1', 'TypeScript', 'bytes', 300);
+    f.language('r1', 'Go', 'bytes', 100);
+    const input = f.build();
+    const params = yearParams(2026, NOW);
+    const vm = buildDashboard(input, params, CTX);
+    if (vm.languages.state !== 'ready') throw new Error('languages should be ready');
+    const wrapped = buildWrapped(input, params, { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' });
+    const slot = wrapped.screens.find((x) => x.id === 'languages');
+    if (slot?.state !== 'shown' || slot.screen.id !== 'languages') throw new Error('languages screen should be shown');
+    expect(vm.languages.data.shares.map((x) => [x.language, x.percent, x.kind])).toEqual(slot.screen.languages.map((x) => [x.name, x.percent, x.kind]));
+    expect(vm.languages.data.shares.map((x) => x.percent)).toEqual([56, 19, 25]);
+    const top = vm.languages.data.shares[0]!;
+    // The share card prints round(share · 1000) permille of the same raw share.
+    expect(Math.abs(Math.round(top.share * 1000) / 10 - top.percent)).toBeLessThanOrEqual(1);
   });
 
   it('largestRemainder sums to the unit count', () => {

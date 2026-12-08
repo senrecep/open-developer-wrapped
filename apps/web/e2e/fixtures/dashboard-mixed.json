@@ -2439,23 +2439,33 @@
       "shares": [
         {
           "language": "TypeScript",
-          "share": 0.52,
-          "percent": 52
+          "share": 0.5,
+          "percent": 50,
+          "kind": "language"
         },
         {
           "language": "Go",
-          "share": 0.27,
-          "percent": 27
+          "share": 0.26,
+          "percent": 26,
+          "kind": "language"
         },
         {
           "language": "Shell",
-          "share": 0.15,
-          "percent": 15
+          "share": 0.14,
+          "percent": 14,
+          "kind": "language"
         },
         {
-          "language": "Other",
+          "language": "Other languages",
           "share": 0.06,
-          "percent": 6
+          "percent": 6,
+          "kind": "other"
+        },
+        {
+          "language": "Unknown language",
+          "share": 0.04,
+          "percent": 4,
+          "kind": "unknown"
         }
       ],
       "approximate": true,
