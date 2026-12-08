@@ -299,32 +299,47 @@ describe('loadConfig', () => {
         processRole: 'all',
         ownerProfileSlug: null,
         analyticsSink: 'off',
+        umami: null,
+        auditRawIp: false,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
       });
     });
 
     it('treats empty values as unset (compose passes unset variables as "")', () => {
-      const env = { ODW_PUBLIC_LOOKUP: '', ODW_PUBLIC_SIGNUP: ' ', ODW_PROCESS_ROLE: '', ODW_OWNER_PROFILE_SLUG: '', ODW_ANALYTICS_SINK: '' };
+      const env = { ODW_PUBLIC_LOOKUP: '', ODW_PUBLIC_SIGNUP: ' ', ODW_PROCESS_ROLE: '', ODW_OWNER_PROFILE_SLUG: '', ODW_ANALYTICS_SINK: '', ODW_UMAMI_URL: '', ODW_UMAMI_WEBSITE_ID: '', ODW_AUDIT_RAW_IP: '' };
       expect(loadConfig(env, '/').config.capabilities).toEqual({
         publicLookup: false,
         publicSignup: false,
         processRole: 'all',
         ownerProfileSlug: null,
         analyticsSink: 'off',
+        umami: null,
+        auditRawIp: false,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
       });
     });
 
     it('parses every accepted value, trimmed and case-insensitive', () => {
-      const env = { ODW_PUBLIC_LOOKUP: 'on', ODW_PUBLIC_SIGNUP: ' ON ', ODW_PROCESS_ROLE: 'Worker', ODW_OWNER_PROFILE_SLUG: 'octocat', ODW_ANALYTICS_SINK: 'umami' };
+      const env = {
+        ODW_PUBLIC_LOOKUP: 'on',
+        ODW_PUBLIC_SIGNUP: ' ON ',
+        ODW_PROCESS_ROLE: 'Worker',
+        ODW_OWNER_PROFILE_SLUG: 'octocat',
+        ODW_ANALYTICS_SINK: 'umami',
+        ODW_UMAMI_URL: 'https://umami.example.test/stats/',
+        ODW_UMAMI_WEBSITE_ID: '0F0E0D0C-0B0A-4908-8706-050403020100',
+        ODW_AUDIT_RAW_IP: 'On',
+      };
       expect(loadConfig(env, '/').config.capabilities).toEqual({
         publicLookup: true,
         publicSignup: true,
         processRole: 'worker',
         ownerProfileSlug: 'octocat',
         analyticsSink: 'umami',
+        umami: { url: 'https://umami.example.test/stats', websiteId: '0f0e0d0c-0b0a-4908-8706-050403020100' },
+        auditRawIp: true,
         dbBusyTimeoutMs: 5_000,
         workerHealthPort: null,
       });
@@ -338,6 +353,14 @@ describe('loadConfig', () => {
       [{ ODW_PUBLIC_SIGNUP: 'yes' }, 'ODW_PUBLIC_SIGNUP must be one of on, off'],
       [{ ODW_PROCESS_ROLE: 'both' }, 'ODW_PROCESS_ROLE must be one of all, web, worker'],
       [{ ODW_ANALYTICS_SINK: 'plausible' }, 'ODW_ANALYTICS_SINK must be one of off, umami'],
+      [{ ODW_ANALYTICS_SINK: 'umami' }, 'ODW_ANALYTICS_SINK=umami needs ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'https://umami.example.test' }, 'needs ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'http://umami.example.test', ODW_UMAMI_WEBSITE_ID: '0f0e0d0c-0b0a-4908-8706-050403020100' }, 'ODW_UMAMI_URL must use https'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'https://u:p@umami.example.test', ODW_UMAMI_WEBSITE_ID: '0f0e0d0c-0b0a-4908-8706-050403020100' }, 'ODW_UMAMI_URL must not contain credentials'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'https://umami.example.test', ODW_UMAMI_WEBSITE_ID: 'site-1' }, 'ODW_UMAMI_WEBSITE_ID must be a UUID'],
+      [{ ODW_UMAMI_URL: 'https://umami.example.test' }, 'only valid with ODW_ANALYTICS_SINK=umami'],
+      [{ ODW_ANALYTICS_SINK: 'off', ODW_UMAMI_WEBSITE_ID: '0f0e0d0c-0b0a-4908-8706-050403020100' }, 'only valid with ODW_ANALYTICS_SINK=umami'],
+      [{ ODW_AUDIT_RAW_IP: '1' }, 'ODW_AUDIT_RAW_IP must be one of on, off'],
       [{ ODW_OWNER_PROFILE_SLUG: 'Octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
       [{ ODW_OWNER_PROFILE_SLUG: '-octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
       [{ ODW_OWNER_PROFILE_SLUG: 'octocat-' }, 'ODW_OWNER_PROFILE_SLUG'],

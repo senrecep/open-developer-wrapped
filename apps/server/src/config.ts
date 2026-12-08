@@ -68,7 +68,7 @@ export interface ServerConfig {
   commitWalkMaxPages: number | null;
   /**
    * Hosted-mode capability flags (ODW_PUBLIC_LOOKUP, ODW_PUBLIC_SIGNUP, ODW_PROCESS_ROLE, ODW_OWNER_PROFILE_SLUG,
-   * ODW_ANALYTICS_SINK), plus the process-role tuning (ODW_DB_BUSY_TIMEOUT_MS, ODW_WORKER_HEALTH_PORT). All default to
+   * ODW_ANALYTICS_SINK with ODW_UMAMI_URL / ODW_UMAMI_WEBSITE_ID, ODW_AUDIT_RAW_IP), plus the process-role tuning (ODW_DB_BUSY_TIMEOUT_MS, ODW_WORKER_HEALTH_PORT). All default to
    * the self-host behaviour.
    */
   capabilities: Capabilities;
@@ -78,6 +78,16 @@ export const PROCESS_ROLES = ['all', 'web', 'worker'] as const;
 export type ProcessRole = (typeof PROCESS_ROLES)[number];
 export const ANALYTICS_SINKS = ['off', 'umami'] as const;
 export type AnalyticsSink = (typeof ANALYTICS_SINKS)[number];
+
+/** Where the server forwards allow-listed analytics events with ODW_ANALYTICS_SINK=umami. */
+export interface UmamiTarget {
+  /** Base URL of the Umami instance (https, no credentials, query or fragment), without a trailing slash. */
+  url: string;
+  /** Umami website id (a UUID). */
+  websiteId: string;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Typed capability flags. The defaults (every flag off, role `all`, no slug) keep a self-hosted instance unchanged. */
 export interface Capabilities {
@@ -91,6 +101,13 @@ export interface Capabilities {
   ownerProfileSlug: string | null;
   /** ODW_ANALYTICS_SINK=off|umami (default off). */
   analyticsSink: AnalyticsSink;
+  /**
+   * ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID, both required with ODW_ANALYTICS_SINK=umami and rejected without it; null
+   * when the sink is off.
+   */
+  umami: UmamiTarget | null;
+  /** ODW_AUDIT_RAW_IP=on|off (default off): also store each audited request's raw client address for 30 days. */
+  auditRawIp: boolean;
   /**
    * ODW_DB_BUSY_TIMEOUT_MS: how long a database write waits for another process's write before failing, 0-60,000.
    * Default 5,000 (the v1.2.5 value); 250 for role `web`, which answers 503 + Retry-After instead of hanging. Applied
@@ -147,6 +164,9 @@ const envSchema = z.object({
   ODW_PROCESS_ROLE: optionalString,
   ODW_OWNER_PROFILE_SLUG: optionalString,
   ODW_ANALYTICS_SINK: optionalString,
+  ODW_UMAMI_URL: optionalString,
+  ODW_UMAMI_WEBSITE_ID: optionalString,
+  ODW_AUDIT_RAW_IP: optionalString,
   ODW_DB_BUSY_TIMEOUT_MS: optionalString,
   ODW_WORKER_HEALTH_PORT: optionalString,
 });
@@ -233,12 +253,26 @@ function parseCapabilities(e: z.infer<typeof envSchema>): Capabilities {
   if (workerHealthPort !== null && processRole !== 'worker') {
     throw new ConfigError('ODW_WORKER_HEALTH_PORT is only valid with ODW_PROCESS_ROLE=worker');
   }
+  const analyticsSink = parseChoice('ODW_ANALYTICS_SINK', e.ODW_ANALYTICS_SINK, ANALYTICS_SINKS, 'off');
+  let umami: UmamiTarget | null = null;
+  if (analyticsSink === 'umami') {
+    if (e.ODW_UMAMI_URL === undefined || e.ODW_UMAMI_WEBSITE_ID === undefined) {
+      throw new ConfigError('ODW_ANALYTICS_SINK=umami needs ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID');
+    }
+    const websiteId = e.ODW_UMAMI_WEBSITE_ID.trim().toLowerCase();
+    if (!UUID_RE.test(websiteId)) throw new ConfigError('ODW_UMAMI_WEBSITE_ID must be a UUID');
+    umami = { url: parseProviderBaseUrl('ODW_UMAMI_URL', e.ODW_UMAMI_URL.trim()).replace(/\/+$/, ''), websiteId };
+  } else if (e.ODW_UMAMI_URL !== undefined || e.ODW_UMAMI_WEBSITE_ID !== undefined) {
+    throw new ConfigError('ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID are only valid with ODW_ANALYTICS_SINK=umami');
+  }
   return {
     publicLookup: parseChoice('ODW_PUBLIC_LOOKUP', e.ODW_PUBLIC_LOOKUP, ['on', 'off'], 'off') === 'on',
     publicSignup: parseChoice('ODW_PUBLIC_SIGNUP', e.ODW_PUBLIC_SIGNUP, ['on', 'off'], 'off') === 'on',
     processRole,
     ownerProfileSlug: slug ?? null,
-    analyticsSink: parseChoice('ODW_ANALYTICS_SINK', e.ODW_ANALYTICS_SINK, ANALYTICS_SINKS, 'off'),
+    analyticsSink,
+    umami,
+    auditRawIp: parseChoice('ODW_AUDIT_RAW_IP', e.ODW_AUDIT_RAW_IP, ['on', 'off'], 'off') === 'on',
     dbBusyTimeoutMs: parseIntegerVar(
       'ODW_DB_BUSY_TIMEOUT_MS',
       e.ODW_DB_BUSY_TIMEOUT_MS,
