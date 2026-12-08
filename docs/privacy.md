@@ -313,11 +313,12 @@ What it does **not** delete:
 
 ## Audit log
 
-The server keeps an append-only audit log of security-relevant actions in the `audit_events` table: sign-in and
-sign-out (successful and refused), creating the admin account (setup wizard and `odw admin create`), adding and
-removing a provider connection, a connection's tokens being rejected by the provider (`needs_reauth`), data export,
-"Delete everything", publishing and unpublishing a public page, and settings changes (password, sessions, passkeys,
-key backup confirmation, timezone, repository settings, opt-ins).
+The server keeps an append-only audit log of security-relevant actions in the `audit_events` table: sign-in
+(successful, and refused for wrong credentials; attempts the login lockout turns away are not recorded) and sign-out,
+creating the admin account (setup wizard and `odw admin create`), adding and removing a provider connection, a
+connection's tokens being rejected by the provider (`needs_reauth`), data export, "Delete everything", publishing and
+unpublishing a public page, and settings changes (password, sessions, passkeys, key backup confirmation, timezone,
+repository settings, opt-ins).
 
 - **Fail-closed.** The row is written (as `started`) before the action runs. If it cannot be written, the action
   does not run and the API answers `503 {"error": "audit_unavailable"}` (the connection sign-in flow returns to the
