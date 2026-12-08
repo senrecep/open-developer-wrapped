@@ -101,7 +101,8 @@ const MISSING_UI = 'Web UI not found: build apps/web or set ODW_WEB_DIST';
  * Serves the built SPA from `webDist` (ODW_WEB_DIST): static files first (hashed `/assets/*` are immutable), then
  * `index.html` for client-side routes. Missing files with an extension and hidden paths get a plain 404.
  * `/p/:slug` (a public page) gets `index.html` with link-preview meta for a live slug, or a 404 with generic meta;
- * both are no-store, so a revoked page's preview never outlives the revocation.
+ * both are no-store, so a revoked page's preview never outlives the revocation. Public pages never carry the
+ * analytics marker, so a visitor of a shared page sends no beacon even when analytics is on.
  * Must be mounted after every `/api` route.
  */
 export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): void {
@@ -131,7 +132,7 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
       if (html === undefined) return c.text(MISSING_UI, 503);
       const meta = lookup(c.req.param('slug') ?? '');
       c.header('Cache-Control', 'no-store');
-      return c.html(page(injectMeta(html, meta)), meta === undefined ? 404 : 200);
+      return c.html(injectMeta(html, meta), meta === undefined ? 404 : 200);
     });
   }
 

@@ -82,13 +82,16 @@ function webDistOf(h: P2Harness): string {
 }
 
 describe('analytics beacon', () => {
-  it('marks every served index.html when the sink is on', async () => {
+  it('marks every served index.html when the sink is on, except public pages', async () => {
     const h = harness(recorder());
-    for (const path of ['/', '/index.html', '/report/2025', '/p/no-such-page']) {
+    for (const path of ['/', '/index.html', '/report/2025']) {
       const html = await (await h.get(path)).text();
       expect(html, path).toContain(ANALYTICS_META);
       expect(html.match(/odw-analytics/g), path).toHaveLength(1);
     }
+    const pub = await h.get('/p/no-such-page');
+    expect(pub.status).toBe(404);
+    expect(await pub.text()).not.toContain('odw-analytics');
   });
 
   it('forwards allow-listed events only, projecting away every other field', async () => {
