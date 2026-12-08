@@ -32,10 +32,10 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_DB_BUSY_TIMEOUT_MS` | `5000` (`250` with `ODW_PROCESS_ROLE=web`) | Roles `web` and `worker` only: how long a database write waits for another process's write before failing, in milliseconds (integer, `0` to `60000`). With role `all` (the default) a valid value is ignored and the wait stays 5000 ms. With role `web` or `worker`, a request whose write still finds the database busy answers `503 {"error":"busy"}` with a `Retry-After` header instead of an internal error. A value outside the range stops startup with a `ConfigError` naming the variable. |
 | `ODW_WORKER_HEALTH_PORT` | unset (off) | Role `worker` only: a port for an internal health endpoint (`GET /health/live`, `GET /health/ready`; nothing else is served), bound to `127.0.0.1` inside the container. Set with any other role, it stops startup with a `ConfigError`. |
 | `ODW_OWNER_PROFILE_SLUG` | unset | Reserved for a later hosted mode: 1 to 64 lowercase letters, digits or inner hyphens. Validated at startup but not used yet. |
-| `ODW_ANALYTICS_SINK` | `off` | `off` or `umami`. `off` (the default) makes no analytics request at all: the page carries no analytics marker, the browser sends nothing, and `POST /_e` does not exist (404). `umami` turns on a first-party beacon: the browser posts a few fixed event names (page views of the landing, report and login screens, share and outbound-link clicks; no URLs, user data or identifiers) to `POST /_e` on this server, and the server forwards each one to your Umami instance without the visitor's address or browser string. Browsers that send `DNT: 1` or `Sec-GPC: 1` send nothing. Needs `ODW_UMAMI_URL` and `ODW_UMAMI_WEBSITE_ID`. See [privacy.md](privacy.md), "Audit log and analytics". |
+| `ODW_ANALYTICS_SINK` | `off` | `off` or `umami`. `off` (the default) makes no analytics request at all: the page carries no analytics marker, the browser sends nothing, and `POST /_e` does not exist (404). `umami` turns on a first-party beacon: the browser posts a few fixed event names (page views of the landing, report and login screens, share and outbound-link clicks; no URLs, user data or identifiers) to `POST /_e` on this server, and the server forwards each one to your Umami instance without the visitor's address or browser string. Browsers that send `DNT: 1` or `Sec-GPC: 1` send nothing. Needs `ODW_UMAMI_URL` and `ODW_UMAMI_WEBSITE_ID`. See [privacy.md](privacy.md), "Analytics". |
 | `ODW_UMAMI_URL` | unset | With `ODW_ANALYTICS_SINK=umami` only (required there; set without it, startup stops with a `ConfigError`): the root URL of your own Umami instance, e.g. `https://umami.example.com`. Events are posted to `<url>/api/send`. Must be `https://`, without credentials, query or fragment. Umami sees every event as coming from this server, so it counts one visitor; Umami's bot filter may drop server-sent events, in which case set `DISABLE_BOT_CHECK=1` on the Umami instance. |
 | `ODW_UMAMI_WEBSITE_ID` | unset | With `ODW_ANALYTICS_SINK=umami` only (required there): the website ID Umami shows for the site, a UUID. |
-| `ODW_AUDIT_RAW_IP` | `off` | `on` or `off`. The audit log of security-relevant actions (sign-in, sign-out, connections, export, "Delete everything", sharing, settings) always stores a keyed hash of the client address, never the address itself. `on` also stores the raw address of each audited request in a separate table that the daily maintenance job empties of rows older than 30 days. Any other value stops startup with a `ConfigError` naming the variable. |
+| `ODW_AUDIT_RAW_IP` | `off` | `on` or `off`. The audit log of security-relevant actions (sign-in, sign-out, connections, export, "Delete everything", sharing, settings) always stores a keyed hash of the client address, never the address itself. `on` also stores the raw address of each audited request in a separate table that the daily maintenance job empties of rows older than 30 days. Any other value stops startup with a `ConfigError` naming the variable. See [privacy.md](privacy.md), "Audit log". |
 | `ODW_ALLOW_PRIVATE_PROVIDER_HOSTS` | `0` | `1` allows provider base URLs that resolve to private addresses (RFC 1918, `100.64/10`, `fc00::/7`), for self-managed provider instances on your own network. Loopback, link-local, cloud metadata, multicast and reserved addresses stay blocked either way, and base URLs must be `https://`. |
 | `ODW_GITHUB_CLIENT_ID` | unset | Client ID of **your own** GitHub App (docs/github-setup.md). Enables the "GitHub App" sign-in method with the device flow. Without it only token methods are offered. |
 | `ODW_GITHUB_CLIENT_SECRET` | unset | Client secret of the same App. Also enables the browser (web) flow, whose callback is `/api/connections/oauth/callback`, and provider-side revocation on disconnect. Never written to the database or logged. |
@@ -255,3 +255,27 @@ compares digests:
 
 The read never rewrites the snapshot. To get current numbers, create a new Wrapped with `POST /api/wrapped`, and
 delete the old one if you no longer want it.
+
+## Audit log API (owner-only)
+
+`GET /api/owner/audit` lists the audit log ([privacy.md](privacy.md), "Audit log"), newest first. Like every data
+route it is owner-only (`401` without a session, `403` for a signed-in user who is not the owner). Query parameters,
+all optional:
+
+| Parameter | Meaning |
+|---|---|
+| `limit` | Rows per page, 1-200 (default 50) |
+| `action` | One action, for example `auth.login`, `connection.add`, `settings.change` |
+| `outcome` | `started`, `ok`, `denied` or `error` |
+| `from`, `to` | UTC instants such as `2026-12-01T00:00:00Z`; `from` is inclusive, `to` exclusive |
+| `cursor` | The `nextCursor` of the previous page |
+
+The answer is `200 {"events": [...], "nextCursor": string | null}`. Each event has `id`, `ts`,
+`actor` (`{"kind": "user" | "system", "id": string | null, "tombstone": string | null}`), `action`,
+`target` (`{"kind", "id", "tombstone"}` or `null`), `outcome`, `finishedAt`, `requestId`, `ipHash`,
+`userAgentClass` and `detail`. A malformed parameter is `400 {"error": "validation", "fields": [...]}`. The raw
+client address (`ODW_AUDIT_RAW_IP=on`) is never returned.
+
+An audited action whose audit row cannot be written is not carried out: the API answers
+`503 {"error": "audit_unavailable"}` with `Retry-After`. A role `web` process whose database is busy keeps
+answering `503 {"error": "busy"}`.

@@ -292,7 +292,9 @@ while a sync, a backup or an export download is running (an open export would ke
 It then:
 
 1. empties every table (activity, repositories, connections and their encrypted credentials, settings, Wrapped
-   snapshots, the admin account, passkeys and sessions); the schema and its migration history stay;
+   snapshots, the admin account, passkeys and sessions, raw audit addresses); the schema and its migration history
+   stay. The audit log stays too, but every account id in it is replaced by a tombstone (see "Audit log" below), so
+   no row names the deleted account;
 2. runs a write-ahead-log checkpoint, `VACUUM` and another checkpoint, so with `secure_delete` the deleted content is
    overwritten in the database file and does not remain in the `-wal` file. If another process still holds the
    database open with a read in progress, the last checkpoint cannot finish: the app then does **not** report success.
@@ -308,6 +310,50 @@ What it does **not** delete:
   data until you delete them; after the deletion the app tells you when backups still exist in `ODW_BACKUP_DIR`. How to remove
   them: [backup-restore.md](backup-restore.md), "After Delete everything".
 - **Grants at the providers.** Tokens you created at GitHub, GitLab or Atlassian stay valid until you revoke them there.
+
+## Audit log
+
+The server keeps an append-only audit log of security-relevant actions in the `audit_events` table: sign-in and
+sign-out (successful and refused), creating the admin account (setup wizard and `odw admin create`), adding and
+removing a provider connection, a connection's tokens being rejected by the provider (`needs_reauth`), data export,
+"Delete everything", publishing and unpublishing a public page, and settings changes (password, sessions, passkeys,
+key backup confirmation, timezone, repository settings, opt-ins).
+
+- **Fail-closed.** The row is written (as `started`) before the action runs. If it cannot be written, the action
+  does not run and the API answers `503 {"error": "audit_unavailable"}` (the connection sign-in flow returns to the
+  app with that error, the CLI exits with an error). The row is then finished as `ok`, `denied` or `error`.
+- **What a row holds.** Time, action, outcome, the acting account id (or `system` for the CLI and background jobs),
+  the target (a connection id, report id or account id), a request id, a coarse client class (`browser`, `cli`,
+  `bot` or `unknown`, never the user-agent string), and a keyed hash of the client address (HMAC under a key derived
+  from the master key: equal addresses match, the address cannot be read back). A small allow-listed detail object
+  may name the sign-in method, the setting changed, a connection's provider and sign-in method, or whether its data
+  was kept on removal; tokens, codes, passwords, emails and cookies are never stored,
+  and a test checks that.
+- **Raw addresses** are stored only with `ODW_AUDIT_RAW_IP=on` (default off), in a separate `audit_ip_raw` table that
+  the daily maintenance job empties of rows older than 30 days.
+- **Append-only.** Database triggers reject any change to a finished row and any delete other than the retention
+  purge, which removes rows older than 12 months in the daily maintenance run.
+- **Tombstones.** "Delete everything" keeps the audit rows but replaces each account id in them with a keyed,
+  non-reversible tombstone, so the history of actions stays without naming the account. The audit log is not part of
+  "Export my data".
+- **Who can read it.** Only the owner, through `GET /api/owner/audit` (newest first, filters by action, outcome and
+  time range, paginated). There is no screen for it yet.
+
+## Analytics
+
+Off by default: with `ODW_ANALYTICS_SINK=off` the server serves the web app unchanged, the browser sends no
+analytics request, `POST /_e` answers `404` and the server makes no analytics request of its own.
+
+With `ODW_ANALYTICS_SINK=umami` the operator's own Umami instance receives a short list of funnel events:
+`landing_view`, `lookup_submit`, `report_view`, `share_click`, `login_start`, `login_done` and `outbound_click`
+(the last one with only a coarse target: `provider`, `docs` or `repo`). The page carries a
+`<meta name="odw-analytics" content="on">` marker; the browser posts the event name to `/_e` on the ODW server, and
+the server forwards it to Umami with a fixed path (`/`), a fixed user agent and no cookie. The visitor's address,
+user-agent string, referrer, page URL and any other field of the request are not forwarded; Umami sees every event
+as coming from the ODW server. Browsers that send `DNT: 1` or `Sec-GPC: 1` send nothing, and the server drops
+their beacons too. `/_e` accepts at most 1 KiB per request and 30 requests per minute per client address. Of the
+events, `landing_view`, `lookup_submit` and `outbound_click` belong to pages that do not exist yet and are not sent
+today.
 
 ## Backups
 
@@ -335,4 +381,7 @@ plaintext and keep deleted data until their own retention expires; encrypt the t
   `*.deviceCode`, plus `commit.message` and `pr.title`.
 - A test seeds tokens deep inside log calls and asserts that no token, client secret or email address appears in the
   log output or in any API response.
+- A test scans every logger call in the server and packages and fails when one passes a value named token,
+  access_token, refresh_token, code, password, email or cookie (an error's own `code`, such as `SQLITE_BUSY`, is
+  allowed).
 - Key handling logs key file paths and key ids, never key material.
