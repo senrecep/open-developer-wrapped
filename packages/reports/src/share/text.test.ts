@@ -12,6 +12,7 @@ import {
   shareChecklist,
   shareFigureText,
   shareHourLabels,
+  shareLanguagePercentText,
   sharePercentText,
   sharePeriodText,
   shareRepoNameText,
@@ -33,7 +34,7 @@ describe('static texts', () => {
       quiet: 'A quiet year',
       quietNote: 'A quiet year',
       topRepos: 'Top repositories',
-      languages: 'Top languages',
+      languages: 'Languages',
       providers: 'Commits by host',
       archetype: 'Archetype',
       activity: 'Activity',
@@ -221,10 +222,23 @@ describe('inventory', () => {
       expect(inv.has(shareFigureText(r.commits))).toBe(true);
       expect(inv.has(sharePercentText(r.sharePermille))).toBe(true);
     }
-    for (const l of vm.languages) expect(inv.has(l.name) && inv.has(sharePercentText(l.sharePermille))).toBe(true);
+    for (const l of vm.languages) expect(inv.has(l.name) && inv.has(shareLanguagePercentText(l))).toBe(true);
     for (const p of vm.providers ?? []) expect(inv.has(p.provider) && inv.has(sharePercentText(p.sharePermille))).toBe(true);
     if (vm.archetype !== null) expect(inv.has(shareArchetypeText(vm.archetype))).toBe(true);
     for (const h of shareHourLabels()) expect(inv.has(h)).toBe(true);
+  });
+
+  it('language percents: whole percents, and "<1%" only for an unknown-language row at 0 (as on Wrapped)', () => {
+    const l = (sharePermille: number, kind?: 'language' | 'other' | 'unknown') => ({ name: 'x' as never, sharePermille, ...(kind ? { kind } : {}) });
+    expect(shareLanguagePercentText(l(350, 'language'))).toBe('35%');
+    expect(shareLanguagePercentText(l(520, 'other'))).toBe('52%');
+    expect(shareLanguagePercentText(l(30, 'unknown'))).toBe('3%');
+    expect(shareLanguagePercentText(l(0, 'unknown'))).toBe('<1%');
+    expect(shareLanguagePercentText(l(610))).toBe('61%');
+    const vm = { ...vmOf(), languages: [{ name: 'TypeScript' as never, sharePermille: 1000, kind: 'language' as const }, { name: 'Unknown language' as never, sharePermille: 0, kind: 'unknown' as const }] };
+    const inv = shareTextInventory(vm);
+    expect(inv.has('<1%')).toBe(true);
+    expect(inv.has('Unknown language')).toBe(true);
   });
 
   it('never contains a private name the owner did not reveal', () => {

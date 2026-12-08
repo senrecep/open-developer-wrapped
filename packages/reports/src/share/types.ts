@@ -16,6 +16,11 @@ export type ShareProviderKey = ProviderId & { readonly [providerKey]: true };
 
 export const LANGUAGE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 +#.'-]{0,31}$/;
 
+/** What a share language row stands for: one named language, the named languages folded together, or activity in repositories without language data. */
+export type ShareLanguageKind = 'language' | 'other' | 'unknown';
+/** The fixed labels of the aggregate language rows; the same words as the Wrapped languages screen. */
+export const SHARE_LANGUAGE_GROUP_LABELS = { other: 'Other languages', unknown: 'Unknown language' } as const;
+
 export type ShareSize = 'story' | 'landscape' | 'square';
 export const SHARE_SIZES = {
   story: { width: 1080, height: 1920 },
@@ -66,7 +71,14 @@ export interface ShareViewModel {
   quiet: boolean;
   kpis: { id: ShareKpiId; figure: ShareFigure }[];
   topRepos: { position: number; name: ShareRepoName; commits: ShareFigure; sharePermille: number }[];
-  languages: { name: LanguageName; sharePermille: number }[];
+  /**
+   * The Wrapped language rows on the card basis: up to three named languages, then 'Other languages' (every other named
+   * language) and 'Unknown language' (activity in repositories without language data), with whole percents (as
+   * permille, multiples of 10) adding up to 100. A named language reads the same percent as its Wrapped row. `kind` is
+   * optional so a share built before it existed still reads (every row then a named language). An unknown row can
+   * carry 0 while its share is above 0 (printed '<1%', as on Wrapped).
+   */
+  languages: { name: LanguageName; sharePermille: number; kind?: ShareLanguageKind }[];
   archetype: ArchetypeId | null;
   /**
    * Commits by host. `partial`: the split is built from partial (lower-bound) commit counts, drawn with the partial mark;

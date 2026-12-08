@@ -10,7 +10,7 @@ const label = (k: ShareProviderKey): string => `Provider ${String(k).toUpperCase
 const HEX = /^#[0-9a-f]{6}$/;
 
 function colours(p: CardPalette): string[] {
-  return [p.bg, p.grid, p.rule, p.text, p.figure, p.label, p.muted, p.display, p.record, p.recordInk, p.partial, ...p.heat, ...p.series];
+  return [p.bg, p.grid, p.rule, p.text, p.figure, p.label, p.muted, p.display, p.record, p.recordInk, p.partial, p.remainder, ...p.heat, ...p.series];
 }
 
 describe('card themes', () => {
@@ -55,6 +55,8 @@ describe('card themes', () => {
       expect(s > 0.35 && h >= 25 && h <= 55, c).toBe(false);
     }
     expect(p.series).not.toContain(p.partial);
+    expect(p.series).not.toContain(p.remainder);
+    expect(p.remainder).not.toBe(p.partial);
   });
 
   it('gives each theme its own ground', () => {
@@ -118,6 +120,6 @@ describe('card contrast (WCAG 2.2 AA, every theme × size × persona)', () => {
   it.each(CARD_THEMES)('%s: palette text roles meet 4.5:1 and mark roles 3:1 on the ground', (theme) => {
     const p = cardPalette(theme);
     for (const c of [p.text, p.figure, p.label, p.muted, p.display, p.recordInk]) expect(contrastRatio(c, p.bg), c).toBeGreaterThanOrEqual(4.5);
-    for (const c of [p.rule, p.record, p.partial, ...p.heat.slice(1), ...p.series]) expect(contrastRatio(c, p.bg), c).toBeGreaterThanOrEqual(3);
+    for (const c of [p.rule, p.record, p.partial, p.remainder, ...p.heat.slice(1), ...p.series]) expect(contrastRatio(c, p.bg), c).toBeGreaterThanOrEqual(3);
   });
 });

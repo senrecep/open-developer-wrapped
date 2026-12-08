@@ -14,7 +14,7 @@ export const SHARE_STATIC = {
   /** Same text as `quiet`: the name the card layout reads. */
   quietNote: 'A quiet year',
   topRepos: 'Top repositories',
-  languages: 'Top languages',
+  languages: 'Languages',
   providers: 'Commits by host',
   archetype: 'Archetype',
   activity: 'Activity',
@@ -72,6 +72,14 @@ export function shareRepoNameText(n: ShareRepoName): string {
 /** A permille share as a whole percentage: '42%'. */
 export function sharePercentText(permille: number): string {
   return `${Math.round(permille / 10)}%`;
+}
+
+/**
+ * A share language row's percent: sharePercentText, except an unknown-language row at 0 (its share is above 0 but rounds
+ * under 1%), which reads '<1%' as on the Wrapped languages screen, never '0%' for activity that exists.
+ */
+export function shareLanguagePercentText(l: ShareViewModel['languages'][number]): string {
+  return l.kind === 'unknown' && l.sharePermille <= 0 ? '<1%' : sharePercentText(l.sharePermille);
 }
 
 function monthName(month: number): string {
@@ -157,7 +165,7 @@ export function shareTextInventory(vm: ShareViewModel): ReadonlySet<string> {
   }
   for (const l of vm.languages) {
     out.add(l.name);
-    out.add(sharePercentText(l.sharePermille));
+    out.add(shareLanguagePercentText(l));
   }
   for (const p of vm.providers ?? []) {
     out.add(p.provider);

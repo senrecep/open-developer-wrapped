@@ -1,7 +1,7 @@
 // The only module that mints the share brands (RevealedName, LanguageName, ShareProviderKey). Every value that reaches
 // a ShareViewModel string field passes through one of these functions, so a grep for them lists every place a name
 // enters a share. Imports nothing but the share types.
-import { LANGUAGE_NAME_PATTERN, type LanguageName, type RevealedName, type ShareProviderKey } from './types.js';
+import { LANGUAGE_NAME_PATTERN, SHARE_LANGUAGE_GROUP_LABELS, type LanguageName, type RevealedName, type ShareProviderKey } from './types.js';
 
 const PROVIDER_KEY_PATTERN = /^[a-z][a-z0-9-]{1,31}$/;
 
@@ -13,6 +13,11 @@ export function revealName(s: string): RevealedName {
 /** A language name, or null when it does not look like one (LANGUAGE_NAME_PATTERN). */
 export function toLanguageName(s: string): LanguageName | null {
   return LANGUAGE_NAME_PATTERN.test(s) ? (s as LanguageName) : null;
+}
+
+/** The fixed label of an aggregate language row ('Other languages', 'Unknown language'): a label, never a name. */
+export function languageGroupName(kind: keyof typeof SHARE_LANGUAGE_GROUP_LABELS): LanguageName {
+  return SHARE_LANGUAGE_GROUP_LABELS[kind] as LanguageName;
 }
 
 /** A provider id usable as a share key (lower-case slug), or null. */

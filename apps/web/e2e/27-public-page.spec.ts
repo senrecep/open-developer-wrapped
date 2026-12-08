@@ -74,7 +74,9 @@ test("a logged-out visitor sees the published card with no app chrome and no ses
   await expect(repos).toContainText("Private repo #1");
   await expect(repos).toContainText("Public repo #2");
   await expect(repos).not.toContainText("example-org/fourth-repo");
-  await expect(page.getByRole("table", { name: "Languages" })).toContainText("TypeScript");
+  // Languages: the top three named ones, then the rest folded and the unknown part, so the shares add up to 100%.
+  const languages = page.getByRole("table", { name: "Languages" }).locator("tbody tr");
+  await expect(languages).toHaveText([/TypeScript\s*35%/, /C#\s*11%/, /MDX\s*2%/, /Other languages\s*52%/, /Unknown language\s*<1%/]);
   await expect(page.getByRole("table", { name: "Readings" }).locator("tbody tr")).toHaveCount(6);
 
   await expect(page.getByText(/Published March 14, 2026 · from a Wrapped snapshot · the owner can revoke this page/)).toBeVisible();

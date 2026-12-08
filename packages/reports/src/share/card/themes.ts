@@ -45,6 +45,8 @@ export interface CardPalette {
   partial: string;
   /** Categorical series for bands, used in order and repeated. Never red (records) and never ochre (partial marks). */
   series: readonly [string, ...string[]];
+  /** Neutral grey of the aggregate band parts ('Other languages', 'Unknown language'): never one of the series tones. */
+  remainder: string;
 }
 
 const PAPER: CardPalette = Object.freeze({
@@ -61,6 +63,7 @@ const PAPER: CardPalette = Object.freeze({
   heat: Object.freeze(["#dfe3e6", "#5b7fa6", "#2f5486", "#1d3557", "#0f1a2b"] as const),
   partial: "#a87512",
   series: Object.freeze(["#2f5486", "#3c7684", "#6a6890", "#52704a", "#7a6650", "#5b7fa6"] as const),
+  remainder: "#7d8189",
 });
 
 const NIGHT: CardPalette = Object.freeze({
@@ -77,6 +80,7 @@ const NIGHT: CardPalette = Object.freeze({
   heat: Object.freeze(["#1a2638", "#2a7896", "#4fb0d0", "#7fd3ea", "#a6ecf8"] as const),
   partial: "#d9a441",
   series: Object.freeze(["#7fb2e5", "#9ad0a0", "#c3a6e8", "#5ec8e5", "#8aa0b8", "#6fd0b8"] as const),
+  remainder: "#7c838d",
 });
 
 const SURVEY: CardPalette = Object.freeze({
@@ -93,6 +97,7 @@ const SURVEY: CardPalette = Object.freeze({
   heat: Object.freeze(["#2a4568", "#6f93bd", "#9fbfdd", "#c9d6e6", "#f4f1e8"] as const),
   partial: "#e3b965",
   series: Object.freeze(["#a6ecf8", "#9ad0a0", "#c3b6e8", "#86a6cc", "#d6e2f0", "#6fd0b8"] as const),
+  remainder: "#9aa1aa",
 });
 
 export const CARD_PALETTES: Readonly<Record<CardTheme, CardPalette>> = Object.freeze({

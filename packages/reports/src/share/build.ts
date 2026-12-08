@@ -3,10 +3,11 @@
 // descriptions or any other SensitiveText. Every string field of the result is a RevealedName, LanguageName or
 // ShareProviderKey minted in names.ts. Pure: the same analytics pass as buildWrapped (computeStory), time from params.
 import { addDays, toLocalDate, type Availability, type CivilDate, type InstantUtc } from '@odw/domain';
-import { OTHER_NONE, computeStory, type AnalyticsInput, type AnalyticsParams, type AnalyticsResult, type LineageCount, type StorySignals } from '@odw/analytics';
+import { computeStory, type AnalyticsInput, type AnalyticsParams, type AnalyticsResult, type LineageCount, type StorySignals } from '@odw/analytics';
 import { hasData, kpiIsLowerBound } from '../dashboard.js';
+import { wrappedLanguageRows } from '../language-rows.js';
 import { WRAPPED_THRESHOLDS, hoursHidden, periodHeatmap, wrappedFlags } from '../wrapped.js';
-import { initialsOf, revealName, toLanguageName, toShareProviderKey } from './names.js';
+import { initialsOf, languageGroupName, revealName, toLanguageName, toShareProviderKey } from './names.js';
 import {
   SHARE_KPI_ORDER,
   type ShareActivityHiddenReason,
@@ -157,20 +158,33 @@ function privateActivity(input: AnalyticsInput, params: AnalyticsParams, r: Anal
   return false;
 }
 
+/**
+ * The language rows of the card, derived from the Wrapped rows (wrappedLanguageRows: raw activity-weighted shares,
+ * whole percents by largest remainder summing to 100), so a named language reads the same percent as on Wrapped. The
+ * first SHARE_MAX_LANGUAGES named rows whose names pass the language-name pattern stay; every other named row (a name
+ * that fails the pattern included) and Wrapped's own 'Other languages' row fold into one 'Other languages' row (left
+ * out at 0%); 'Unknown language' is carried as Wrapped has it (kept at 0% while its share is above 0). The percents of
+ * the rows still add up to 100. Empty when no named language is left to show.
+ */
 function languages(r: AnalyticsResult): ShareViewModel['languages'] {
   const l = r.languages;
   if (l.status !== 'available') return [];
   const { coverage } = l.value;
   if (coverage.total === 0 || coverage.available / coverage.total < WRAPPED_THRESHOLDS.languagesMinCoverage) return [];
-  const out: ShareViewModel['languages'] = [];
-  const ranked = [...l.value.value.shares].filter((x) => x.language !== OTHER_NONE && x.share > 0).sort((a, b) => b.share - a.share);
-  for (const x of ranked) {
-    const name = toLanguageName(x.language);
-    if (name === null) continue;
-    out.push({ name, sharePermille: Math.round(x.share * 1000) });
-    if (out.length === SHARE_MAX_LANGUAGES) break;
+  const named: ShareViewModel['languages'] = [];
+  let other = 0;
+  let unknown: ShareViewModel['languages'][number] | null = null;
+  for (const row of wrappedLanguageRows(l.value.value.shares)) {
+    if (row.kind === 'unknown') {
+      unknown = { name: languageGroupName('unknown'), sharePermille: row.percent * 10, kind: 'unknown' };
+      continue;
+    }
+    const name = row.kind === 'language' && named.length < SHARE_MAX_LANGUAGES ? toLanguageName(row.name) : null;
+    if (name === null) other += row.percent;
+    else named.push({ name, sharePermille: row.percent * 10, kind: 'language' });
   }
-  return out;
+  if (named.length === 0) return [];
+  return [...named, ...(other > 0 ? [{ name: languageGroupName('other'), sharePermille: other * 10, kind: 'other' as const }] : []), ...(unknown === null ? [] : [unknown])];
 }
 
 /**

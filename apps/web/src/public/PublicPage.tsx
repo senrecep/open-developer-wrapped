@@ -8,6 +8,7 @@ import {
   type ShareSize,
   type ShareViewModel,
   shareFigureText,
+  shareLanguagePercentText,
   sharePercentText,
   sharePeriodText,
   shareRepoNameText,
@@ -252,7 +253,7 @@ function PublishedPage({ data }: { data: PublicPageResponse }) {
                 { key: "name", header: "Language" },
                 { key: "share", header: "Share", numeric: true },
               ]}
-              rows={vm.languages.map((l) => ({ name: String(l.name), share: sharePercentText(l.sharePermille) }))}
+              rows={vm.languages.map((l) => ({ name: String(l.name), share: shareLanguagePercentText(l) }))}
               rowKey={(_, i) => i}
             />
           )}

@@ -294,6 +294,44 @@ describe('layoutShareCard: content', () => {
     expect(box(repo!).x1).toBeLessThanOrEqual(box(commits!).x0);
   });
 
+  it('draws Other languages and Unknown language whole, in the neutral grey, so the band adds up to 100% (every size × theme)', () => {
+    for (const variant of ['default', 'activityShown', 'languagesUnknownUnder1']) {
+      const vm = SHARE_VMS[variant]!;
+      for (const theme of CARD_THEMES) {
+        const p = cardPalette(theme);
+        for (const size of SIZES) {
+          const nodes = layoutShareCard(vm, opts(size, theme));
+          const where = `${variant} / ${theme} / ${size}`;
+          for (const name of ['Other languages', 'Unknown language']) {
+            const n = textNodes(nodes).find((x) => x.text === name);
+            expect(n, where).toBeDefined();
+            expect(n!.label, where).toBeUndefined();
+            // The swatch on the row's baseline is the remainder grey.
+            const swatch = nodes.find((x): x is Extract<CardNode, { type: 'rect' }> => x.type === 'rect' && x.x + x.w < n!.x && x.x + x.w > n!.x - 20 && x.y < n!.y && x.y + x.h > n!.y - n!.size);
+            expect(swatch?.fill, where).toBe(p.remainder);
+          }
+          // Named languages never take the grey; the grey never fills anything but the aggregate rows.
+          const named = vm.languages.filter((l) => l.kind === 'language').length;
+          const aggregates = vm.languages.filter((l) => l.kind !== 'language');
+          const greyRects = nodes.filter((x) => x.type === 'rect' && x.fill === p.remainder);
+          // One swatch per aggregate row, one bar segment per aggregate row above 0.
+          expect(greyRects, where).toHaveLength(aggregates.length + aggregates.filter((l) => l.sharePermille > 0).length);
+          expect(named, where).toBe(3);
+        }
+      }
+    }
+    const under = texts(layoutShareCard(SHARE_VMS['languagesUnknownUnder1']!, opts('story')));
+    expect(under).toContain('<1%');
+    expect(under).not.toContain('0%');
+  });
+
+  it('reads a share without language kinds as named languages only', () => {
+    const p = cardPalette(DEFAULT_CARD_THEME);
+    const nodes = layoutShareCard(SHARE_VMS['languagesLegacy']!, opts('story'));
+    expect(nodes.filter((x) => x.type === 'rect' && x.fill === p.remainder)).toHaveLength(0);
+    expect(texts(nodes)).toEqual(expect.arrayContaining(['TypeScript', 'Go', 'Shell', '61%', '25%', '14%']));
+  });
+
   it('is deterministic', () => {
     expect(layoutShareCard(act, opts('story'))).toEqual(layoutShareCard(act, opts('story')));
   });

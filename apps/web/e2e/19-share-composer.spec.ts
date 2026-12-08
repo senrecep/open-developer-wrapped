@@ -251,6 +251,8 @@ test("Download HTML is a static page with the server PNG and the figures, no pri
   expect(html).toMatch(/<img src="data:image\/png;base64,[A-Za-z0-9+/]+={0,2}" width="1080" height="1920" alt="Developer Wrapped, 2025, Octo Cat/);
   expect(html).toContain("<dt>Commits</dt><dd>1,234</dd>");
   expect(html).toContain("Private repo #1");
+  // The languages add up to 100%: the top three, the rest folded, and the unknown part under 1% as on Wrapped.
+  for (const row of ["<li>Shell 15%</li>", "<li>Other languages 12%</li>", "<li>Unknown language &lt;1%</li>"]) expect(html).toContain(row);
 });
 
 test("the public link control sits below the downloads and is left out of print", async ({ page }) => {

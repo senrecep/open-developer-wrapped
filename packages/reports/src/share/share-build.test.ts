@@ -8,7 +8,8 @@ import type { WrappedFigure } from '../wrapped-types.js';
 import { percentViaPermille } from '../dashboard.js';
 import { buildShareViewModel, bucketFloor } from './build.js';
 import { shareChecklist, sharePercentText, sharePeriodText } from './text.js';
-import { DEFAULT_SHARE_OPTIONS, type ShareFigure, type ShareKpiId, type ShareOptions } from './types.js';
+import { OTHER_LANGUAGES_LABEL, UNKNOWN_LANGUAGE_LABEL } from '../language-rows.js';
+import { DEFAULT_SHARE_OPTIONS, SHARE_LANGUAGE_GROUP_LABELS, type ShareFigure, type ShareKpiId, type ShareOptions } from './types.js';
 import {
   BETA_PUBLIC_NAME,
   INTERNAL_NAME,
@@ -316,10 +317,63 @@ describe('buildShareViewModel allow-list', () => {
     expect(build({ hideProviders: true }).share.redaction.providersNotShown).toBeUndefined();
   });
 
-  it('languages: top three named languages', () => {
+  it('languages: top three named languages, then Unknown language, the Wrapped percents adding up to 100', () => {
+    const persona = markerPersona();
     const { share } = build();
-    expect(share.languages.map((l) => l.name)).toEqual(['TypeScript', 'Rust', 'Go']);
+    expect(share.languages.map((l) => [l.name, l.kind])).toEqual([
+      ['TypeScript', 'language'],
+      ['Rust', 'language'],
+      ['Go', 'language'],
+      ['Unknown language', 'unknown'],
+    ]);
     expect(share.languages[0]?.sharePermille).toBeGreaterThan(share.languages[1]?.sharePermille ?? 0);
+    expect(share.languages.reduce((a, l) => a + l.sharePermille, 0)).toBe(1000);
+    // Every row reads the Wrapped languages screen's own whole percent.
+    const vm = buildWrapped(persona.input, persona.params, { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' });
+    const slot = vm.screens.find((x) => x.id === 'languages');
+    const screen = slot?.state === 'shown' ? (slot.screen as { languages: { name: string; percent: number }[] }) : null;
+    expect(share.languages.map((l) => [l.name, l.sharePermille / 10])).toEqual(screen?.languages.map((l) => [l.name, l.percent]));
+  });
+
+  it('languages: the aggregate labels are the Wrapped labels', () => {
+    expect(SHARE_LANGUAGE_GROUP_LABELS).toEqual({ other: OTHER_LANGUAGES_LABEL, unknown: UNKNOWN_LANGUAGE_LABEL });
+  });
+
+  it('languages: the named languages past the top three (and names that fail the pattern) fold into Other languages', () => {
+    const b = new FixtureBuilder().connection('c1', PROV_ALPHA);
+    const langs: [string, number][] = [['TypeScript', 40], ['C#', 14], ['MDX', 9], ['Weird<Lang>', 8], ['Shell', 6], ['Go', 5], ['Rust', 4], ['Lua', 3]];
+    langs.forEach(([language, n], i) => {
+      const id = `r${i}`;
+      b.repo(id, 'c1', { fullName: `example-org/r${i}` });
+      for (let d = 1; d <= n; d++) b.commit(id, `2025-0${(d % 9) + 1}-${String((d % 27) + 1).padStart(2, '0')}T1${i % 10}:00:00Z`);
+      b.language(id, language, 'bytes', 1000);
+    });
+    b.repo('nolang', 'c1', { fullName: 'example-org/nolang' });
+    for (let d = 1; d <= 11; d++) b.commit('nolang', `2025-10-${String(d).padStart(2, '0')}T12:00:00Z`);
+    for (const repo of b.repositories) b.cells(repo.id, monthRange('2024-12', '2025-12'));
+    const input = b.build();
+    const params = yearParams(2025, DEFAULT_NOW);
+    const ctx = { displayName: 'Octo Cat', scopeLabel: 'All branches', kind: 'wrapped' as const };
+    const { share } = buildShareViewModel(input, params, ctx, DEFAULT_SHARE_OPTIONS);
+    expect(share.languages.map((l) => [l.name, l.kind])).toEqual([
+      ['TypeScript', 'language'],
+      ['C#', 'language'],
+      ['MDX', 'language'],
+      ['Other languages', 'other'],
+      ['Unknown language', 'unknown'],
+    ]);
+    expect(share.languages.every((l) => l.sharePermille % 10 === 0)).toBe(true);
+    expect(share.languages.reduce((a, l) => a + l.sharePermille, 0)).toBe(1000);
+    expect(JSON.stringify(share)).not.toContain('Weird');
+    // The named rows read the Wrapped percents; Other languages is every other Wrapped row but Unknown language.
+    const vm = buildWrapped(input, params, ctx);
+    const slot = vm.screens.find((x) => x.id === 'languages');
+    const rows = slot?.state === 'shown' ? (slot.screen as { languages: { name: string; percent: number; kind: string }[] }).languages : [];
+    const pct = (n: string) => rows.find((r) => r.name === n)?.percent;
+    for (const n of ['TypeScript', 'C#', 'MDX']) expect(share.languages.find((l) => l.name === n)?.sharePermille).toBe((pct(n) ?? -1) * 10);
+    expect(share.languages[4]?.sharePermille).toBe((pct('Unknown language') ?? -1) * 10);
+    const folded = rows.filter((r) => r.kind !== 'unknown' && !['TypeScript', 'C#', 'MDX'].includes(r.name)).reduce((a, r) => a + r.percent, 0);
+    expect(share.languages[3]?.sharePermille).toBe(folded * 10);
   });
 
   it('an in-progress period ends at the creation day, never at a future period end (AT-3)', () => {

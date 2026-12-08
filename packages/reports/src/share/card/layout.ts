@@ -315,16 +315,28 @@ function strip(maxPitch: number): Section {
  * mono percent set right after the longest name of its column, a rule under each row. `partial`: the shares come from
  * partial counts, so the heading carries the ochre partial mark (a share is no lower bound, so no "≥" is printed).
  */
-function band(ctx: Ctx, x: number, y: number, w: number, title: string, items: { label: string; share: string; permille: number }[], cols: number, partial = false): number {
+/** One band entry; `neutral` entries (the aggregate language rows) take the remainder grey, the rest the series in turn. */
+interface BandItem {
+  label: string;
+  share: string;
+  permille: number;
+  neutral?: boolean;
+}
+
+function band(ctx: Ctx, x: number, y: number, w: number, title: string, entries: BandItem[], cols: number, partial = false): number {
   const { s } = ctx;
+  let series = 0;
+  const items = entries.map((item) => ({ ...item, fill: item.neutral === true ? ctx.p.remainder : (ctx.p.series[series++ % ctx.p.series.length] ?? ctx.p.label) }));
   let h = partial ? markedHeading(ctx, x, y, w, title) : heading(ctx, x, y, w, title);
   const barH = 26 * s;
   const seg = 4;
   let cursor = x;
-  items.forEach((item, i) => {
+  // A row at 0 (an unknown-language row under 1%) has no segment, so the last drawn segment needs no gap after it.
+  const marked = items.filter((item) => item.permille > 0);
+  marked.forEach((item, i) => {
     const segW = (Math.min(1000, Math.max(0, item.permille)) / 1000) * w;
-    const drawW = Math.min(segW, x + w - cursor) - (i < items.length - 1 ? seg : 0);
-    if (drawW > 0) rect(ctx, cursor, y + h, drawW, barH, ctx.p.series[i % ctx.p.series.length] ?? ctx.p.label);
+    const drawW = Math.min(segW, x + w - cursor) - (i < marked.length - 1 ? seg : 0);
+    if (drawW > 0) rect(ctx, cursor, y + h, drawW, barH, item.fill);
     cursor += segW;
   });
   frame(ctx, x, y + h, w, barH, ctx.p.rule, 1);
@@ -344,9 +356,9 @@ function band(ctx: Ctx, x: number, y: number, w: number, title: string, items: {
     const nameRoom = Math.max(30, colW - sw - 12 - pctW - 24);
     const nameW = Math.min(nameRoom, Math.max(...inCol.map(({ item }) => textWidth(item.label, nameSize))));
     const tableW = Math.min(colW, sw + 12 + nameW + 24 + pctW);
-    inCol.forEach(({ item, i }, r) => {
+    inCol.forEach(({ item }, r) => {
       const cy = y + h + r * rowH;
-      rect(ctx, cx, cy + 11 * s, sw, sw, ctx.p.series[i % ctx.p.series.length] ?? ctx.p.label);
+      rect(ctx, cx, cy + 11 * s, sw, sw, item.fill);
       text(ctx, cx + sw + 12, cy + 27 * s, item.label, 24, { maxWidth: nameRoom, clip: true });
       text(ctx, cx + tableW, cy + 27 * s, item.share, 22, { weight: 500, font: "mono", fill: ctx.p.figure, anchor: "end" });
       line(ctx, cx, cy + rowH, cx + tableW, cy + rowH, ctx.p.rule, 1);
@@ -360,7 +372,7 @@ function languages(cols: number): Section {
   return (ctx, x, y, w) => {
     const { t } = ctx;
     if (t.languages.length === 0) return 0;
-    return band(ctx, x, y, w, t.languagesHeading, t.languages.map((l) => ({ label: l.name, share: l.share, permille: l.sharePermille })), cols);
+    return band(ctx, x, y, w, t.languagesHeading, t.languages.map((l) => ({ label: l.name, share: l.share, permille: l.sharePermille, neutral: l.kind !== 'language' })), cols);
   };
 }
 

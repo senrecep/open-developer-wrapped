@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { readShare, type ShareRead, type ShareReadDeps } from './share.js';
 
 /** Bumped whenever the card layout or raster changes, so an embed's ETag changes with the bytes it names. */
-export const PUBLIC_RENDER_VERSION = 'card-1';
+export const PUBLIC_RENDER_VERSION = 'card-2';
 
 export const PUBLIC_SIZES: readonly ShareSize[] = Object.freeze(['landscape', 'square', 'story'] as const);
 export const DEFAULT_EMBED_SIZE: ShareSize = 'landscape';

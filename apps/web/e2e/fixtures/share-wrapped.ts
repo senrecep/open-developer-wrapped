@@ -72,9 +72,11 @@ function view(o: Opts): ShareViewModel {
       sharePermille: r.permille,
     })),
     languages: [
-      { name: lang("TypeScript"), sharePermille: 520 },
-      { name: lang("Go"), sharePermille: 210 },
-      { name: lang("Shell"), sharePermille: 150 },
+      { name: lang("TypeScript"), sharePermille: 520, kind: "language" as const },
+      { name: lang("Go"), sharePermille: 210, kind: "language" as const },
+      { name: lang("Shell"), sharePermille: 150, kind: "language" as const },
+      { name: lang("Other languages"), sharePermille: 120, kind: "other" as const },
+      { name: lang("Unknown language"), sharePermille: 0, kind: "unknown" as const },
     ],
     archetype: "steady_builder",
     providers: o.hideProviders

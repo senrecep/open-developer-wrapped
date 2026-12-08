@@ -9,6 +9,10 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+- Share cards and public pages now account for every language percent: after the top three languages they show
+  "Other languages" and "Unknown language", so the shares add up to 100% and each language reads the same percent as
+  in your Wrapped.
+
 ## [1.2.3] - 2026-12-08
 
 - A connection scoped to your own account no longer shows a redundant "(login)" suffix in its name; organization-scoped

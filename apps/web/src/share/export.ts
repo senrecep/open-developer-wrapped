@@ -5,7 +5,7 @@ import {
   SHARE_SIZES,
   SHARE_STATIC,
   shareFigureText,
-  sharePercentText,
+  shareLanguagePercentText,
   sharePeriodText,
   shareRepoNameText,
   type ShareDate,
@@ -84,7 +84,7 @@ function statsList(vm: ShareViewModel): string[] {
   }
   if (vm.languages.length > 0) {
     out.push("<section>", `<h2>${escapeXml(SHARE_STATIC.languages)}</h2>`, "<ul>");
-    for (const l of vm.languages) out.push(`<li>${escapeXml(l.name)} ${escapeXml(sharePercentText(l.sharePermille))}</li>`);
+    for (const l of vm.languages) out.push(`<li>${escapeXml(l.name)} ${escapeXml(shareLanguagePercentText(l))}</li>`);
     out.push("</ul>", "</section>");
   }
   return out;

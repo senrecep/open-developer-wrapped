@@ -36,10 +36,11 @@ const base: ShareViewModel = {
     { position: 5, name: { kind: "public", name: name("octo-org/linguist-samples") }, commits: exact(102), sharePermille: 83 },
   ],
   languages: [
-    { name: lang("TypeScript"), sharePermille: 520 },
-    { name: lang("Go"), sharePermille: 210 },
-    { name: lang("C#"), sharePermille: 150 },
-    { name: lang("Shell"), sharePermille: 120 },
+    { name: lang("TypeScript"), sharePermille: 520, kind: "language" },
+    { name: lang("Go"), sharePermille: 210, kind: "language" },
+    { name: lang("C#"), sharePermille: 150, kind: "language" },
+    { name: lang("Other languages"), sharePermille: 70, kind: "other" },
+    { name: lang("Unknown language"), sharePermille: 50, kind: "unknown" },
   ],
   archetype: "steady_builder",
   providers: [

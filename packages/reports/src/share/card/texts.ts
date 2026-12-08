@@ -4,11 +4,12 @@ import {
   shareArchetypeText,
   shareFigureIsLowerBound,
   shareFigureText,
+  shareLanguagePercentText,
   sharePercentText,
   sharePeriodText,
   shareRepoNameText,
 } from '../text.js';
-import type { ShareFigure, ShareKpiId, ShareProviderKey, ShareViewModel } from '../types.js';
+import type { ShareFigure, ShareKpiId, ShareLanguageKind, ShareProviderKey, ShareViewModel } from '../types.js';
 
 // The single place where the card reads text (report §11.5 allow-list). Every text node of the card is either one
 // string of shareTextInventory(vm) (share/text.ts) or one of the card chrome strings defined here: the wordmark, the
@@ -39,7 +40,8 @@ export interface CardTexts {
   reposHeading: string;
   repos: { position: string; name: string; commits: string }[];
   languagesHeading: string;
-  languages: { name: string; share: string; sharePermille: number }[];
+  /** Language rows; 'other' and 'unknown' are the aggregate rows, drawn in the neutral tone. */
+  languages: { name: string; share: string; sharePermille: number; kind: ShareLanguageKind }[];
   providersHeading: string;
   /** Provider split rows (the label is resolved by the caller through capability-presentation). */
   providers: { provider: ShareProviderKey; share: string; sharePermille: number }[];
@@ -96,7 +98,7 @@ export function cardTexts(vm: ShareViewModel, generatedAt: string): CardTexts {
     reposHeading: SHARE_STATIC.topRepos,
     repos: vm.topRepos.slice(0, 3).map((r) => ({ position: String(r.position), name: shareRepoNameText(r.name), commits: shareFigureText(r.commits) })),
     languagesHeading: SHARE_STATIC.languages,
-    languages: vm.languages.map((l) => ({ name: l.name, share: sharePercentText(l.sharePermille), sharePermille: l.sharePermille })),
+    languages: vm.languages.map((l) => ({ name: l.name, share: shareLanguagePercentText(l), sharePermille: l.sharePermille, kind: l.kind ?? 'language' })),
     providersHeading: SHARE_STATIC.providers,
     providers: (vm.providers ?? []).map((p) => ({ provider: p.provider, share: sharePercentText(p.sharePermille), sharePermille: p.sharePermille })),
     providersPartial: (vm.providers ?? []).some((p) => p.partial === true),
@@ -123,7 +125,7 @@ export function cardAccessibleLabel(vm: ShareViewModel): string {
   const parts: string[] = [SHARE_STATIC.title, sharePeriodText(vm.period), vm.identity.text];
   for (const k of vm.kpis) parts.push(SHARE_KPI_LABELS[k.id], shareFigureText(k.figure));
   if (vm.topRepos.length > 0) parts.push(SHARE_STATIC.topRepos, ...vm.topRepos.flatMap((r) => [shareRepoNameText(r.name), shareFigureText(r.commits), sharePercentText(r.sharePermille)]));
-  if (vm.languages.length > 0) parts.push(SHARE_STATIC.languages, ...vm.languages.flatMap((l) => [l.name, sharePercentText(l.sharePermille)]));
+  if (vm.languages.length > 0) parts.push(SHARE_STATIC.languages, ...vm.languages.flatMap((l) => [l.name, shareLanguagePercentText(l)]));
   if (vm.archetype !== null) parts.push(SHARE_STATIC.archetype, shareArchetypeText(vm.archetype));
   if (vm.quiet) parts.push(SHARE_STATIC.quietNote);
   parts.push(SHARE_STATIC.footer);

@@ -42,7 +42,10 @@ The card is built from an allow-list (P6-A3), not by removing fields from the fu
   lower bound (`1,234+`). The longest streak is the exception: it is a lower bound only when the streak may be longer
   (some days around it could not be collected), the same rule as the Wrapped glance tile and streak screen;
 - up to three top repositories with their commit count and share of commits;
-- up to three top languages with their share;
+- the languages, on the Wrapped basis (share of activity, whole percents adding up to 100%, each named language with
+  the same percent as on the Wrapped languages screen): up to three top languages, then "Other languages" for every
+  other named language and "Unknown language" for activity in repositories without language data (shown "<1%" when
+  it rounds under 1%). The two aggregate rows are fixed labels, drawn in a neutral grey, and name nothing;
 - the archetype;
 - the provider split: commits by host (pull requests and reviews are not counted), only when commits came from more
   than one host, marked partial while coverage has gaps;
@@ -80,7 +83,7 @@ How the rules are applied:
 - Public names are shown exactly as the provider reports them. A revealed private repository shows only its
   repository name, without its owner or any group path (`tool`, not `acme/tool`); the full name appears only when
   "Show organisation" is also on (§11.5: owners hidden for private repositories). Language names that do not match a
-  plain-name pattern are left out.
+  plain-name pattern are never printed; their share is counted in "Other languages".
 - Reveal limit: only private repositories ranked 1 to 50 can be revealed; the card itself shows at most three
   repositories.
 
