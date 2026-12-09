@@ -177,6 +177,35 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
   return r;
 }
 
+/**
+ * Text-only link-preview meta of a published claimed report: allow-listed fields of the stored view model (login,
+ * year, the provider's public contribution total) and fixed templates. No image: a claimed report has no share card.
+ */
+export function userPageMeta(payloadJson: string): { title: string; description: string } {
+  let vm: unknown;
+  try {
+    vm = JSON.parse(payloadJson);
+  } catch {
+    vm = null;
+  }
+  const v = vm as { account?: { login?: unknown }; year?: unknown; providerName?: unknown; period?: { complete?: unknown }; contributions?: { total?: unknown; label?: unknown } } | null;
+  const login = v?.account?.login;
+  const year = v?.year;
+  const total = v?.contributions?.total;
+  const label = v?.contributions?.label;
+  const provider = v?.providerName;
+  if (typeof login !== 'string' || typeof year !== 'number' || typeof provider !== 'string') {
+    return { title: 'Published report · Open Developer Wrapped', description: 'A fast report from public totals, published from Open Developer Wrapped.' };
+  }
+  const title = `${login} · ${year} · Open Developer Wrapped`;
+  const soFar = v?.period?.complete === false ? ' so far' : '';
+  const description =
+    typeof total === 'number' && Number.isInteger(total) && typeof label === 'string'
+      ? `${total.toLocaleString('en-US')} ${label} in ${year}${soFar}, from what ${provider} shows publicly. Published from Open Developer Wrapped.`
+      : `A fast report of ${year} from what ${provider} shows publicly. Published from Open Developer Wrapped.`;
+  return { title, description };
+}
+
 /** `GET /api/u/:slug`: a published claimed report, the stored allow-listed view model only; one 404 for the rest. */
 export function userPageRoutes(deps: { claims: ClaimStore; limiter: SlidingWindowLimiter; trustedProxies: readonly Cidr[] }): Hono<ApiEnv> {
   const r = new Hono<ApiEnv>();

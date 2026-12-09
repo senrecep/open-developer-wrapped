@@ -10,7 +10,7 @@ import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
 import { FRESH_SESSION_MS } from '../http/reauth.js';
-import { CLAIM_API_ROUTES, USER_PAGE_API_ROUTES } from '../http/access.js';
+import { CLAIM_API_ROUTES, USER_PAGE_API_ROUTES, USER_PAGE_HTML_ROUTES } from '../http/access.js';
 import { USER_PAGE_CACHE_CONTROL } from '../http/routes/claims.js';
 import { SELF_DELETE_CONFIRMATION } from '../http/routes/me.js';
 import { createLookupService } from '../lookup/service.js';
@@ -126,8 +126,8 @@ describe('P2 routes exist only with OAuth sign-in and the public lookup both on'
     world = undefined;
     const both = keys(setup().h);
     const added = [...both].filter((k) => !signInOnly.has(k) && !k.includes('/api/lookup'));
-    expect(added.sort()).toEqual([...CLAIM_API_ROUTES, ...USER_PAGE_API_ROUTES].sort());
-    expect([...signInOnly].filter((k) => k.includes('/api/u/') || k.includes('/me/claim'))).toEqual([]);
+    expect(added.sort()).toEqual([...CLAIM_API_ROUTES, ...USER_PAGE_API_ROUTES, ...USER_PAGE_HTML_ROUTES].sort());
+    expect([...signInOnly].filter((k) => k.includes('/u/') || k.includes('/me/claim'))).toEqual([]);
   });
 });
 
@@ -397,7 +397,7 @@ describe('IDOR walk: every claim route as each account', () => {
       }
     }
     // The account routes next to the claim routes: each acts on the caller only. The owner's self-delete is refused
-    // (403); Bob's deletes Bob. Alice's published page is public, so it is read and compared instead.
+    // (nothing removed); Bob's deletes Bob. Alice's published page is public, so it is read and compared instead.
     const page = await (await w.h.get(`/api/u/${slug}`)).text();
     for (const jar of [bob.jar, ownerJar]) {
       for (const [path, body] of [
@@ -410,6 +410,8 @@ describe('IDOR walk: every claim route as each account', () => {
         expect(text, path).not.toContain(slug);
         expect(text, path).not.toContain('octocat');
         expect(res.status, path).not.toBe(500);
+        if (path === '/api/me/delete' && jar === bob.jar) expect(res.status, path).toBe(200);
+        if (path === '/api/me/delete' && jar === ownerJar) expect([400, 403], path).toContain(res.status);
       }
       const pub = await w.h.get(`/api/u/${slug}`, jar);
       expect(pub.status).toBe(200);
@@ -418,6 +420,8 @@ describe('IDOR walk: every claim route as each account', () => {
     expect(w.h.handle.sqlite.prepare('SELECT * FROM lookup_claim_report').all()).toEqual(before);
     expect(count(w, 'SELECT count(*) AS n FROM lookup_claim WHERE user_id = ?', alice.userId)).toBe(1);
     expect(count(w, 'SELECT count(*) AS n FROM "user" WHERE id = ?', alice.userId)).toBe(1);
+    expect(count(w, 'SELECT count(*) AS n FROM "user" WHERE id = ?', bob.userId)).toBe(0);
+    expect(count(w, `SELECT count(*) AS n FROM "user" WHERE role = 'owner'`)).toBe(1);
     expect(count(w, 'SELECT count(*) AS n FROM session WHERE user_id = ?', alice.userId)).toBeGreaterThan(0);
     expect(count(w, 'SELECT count(*) AS n FROM lookup_block WHERE external_id = ?', OCTOCAT_ID)).toBe(0);
     expect((await w.h.get('/api/me/claim', alice.jar)).status).toBe(200);
@@ -500,6 +504,48 @@ describe('page marker', () => {
     expect(await (await off.h.get('/login')).text()).toContain('data-claims="off"');
     for (const path of ['/me', '/me/settings']) expect((await off.h.get(path)).headers.get('x-robots-tag'), path).toBe('noindex');
     expect((await off.h.get('/u/AAAAAAAAAAAAAAAAAAAAAA')).headers.get('x-robots-tag')).toBeNull();
+  });
+
+  it('a published page carries text-only link-preview meta; an unpublished, own-token or taken-down one gets the generic 404', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    const { slug } = (await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).json()) as { slug: string };
+    const live = await w.h.get(`/u/${slug}`);
+    expect(live.status).toBe(200);
+    expect(live.headers.get('cache-control')).toBe('no-store');
+    expect(live.headers.get('x-robots-tag')).toBe('noindex');
+    const html = await live.text();
+    expect(html).toContain(`<meta property="og:title" content="octocat · ${YEAR} · Open Developer Wrapped" />`);
+    expect(html).toMatch(/<meta property="og:description" content="[\d,]+ GitHub contributions in 2026[^"]*from what GitHub shows publicly\./);
+    expect(html).toMatch(new RegExp(`<meta property="og:url" content="https?://[^"]+/u/${slug}" />`));
+    expect(html).toContain('<meta name="twitter:card" content="summary" />');
+    expect(html).not.toContain('og:image');
+    // The web app shows /u only with the sign-in marker, so the page keeps it.
+    expect(html).toContain('data-claims="on"');
+    const generic = async () => {
+      const res = await w.h.get(`/u/${slug}`);
+      expect(res.status).toBe(404);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      const text = await res.text();
+      expect(text).not.toContain('og:title');
+      expect(text).not.toContain('octocat');
+      expect(text).toContain('data-claims="on"');
+    };
+    // Operator takedown.
+    const key = { provider: P, instance: LOOKUP_PROVIDER.instance };
+    createLookupStore(w.h.handle.sqlite).block(key, OCTOCAT_ID, 'operator', new Date().toISOString());
+    await generic();
+    w.h.handle.sqlite.prepare('DELETE FROM lookup_block').run();
+    expect((await w.h.get(`/u/${slug}`)).status).toBe(200);
+    // Unpublished.
+    await w.h.post(`/api/me/report/${YEAR}/unpublish`, {}, alice.jar);
+    await generic();
+    // An own-token copy is never live, even under its old slug.
+    w.h.handle.sqlite.prepare('UPDATE lookup_claim_report SET source = ?, slug = ?, published_at = ? WHERE user_id = ?').run('own_token', slug, new Date().toISOString(), alice.userId);
+    await generic();
+    expect((await w.h.get('/u/not-a-slug')).status).toBe(404);
   });
 
   it('is absent without OAuth sign-in (the self-host default)', async () => {

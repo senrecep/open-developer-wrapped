@@ -371,7 +371,10 @@ either, none of the routes or pages below exist.
 - **Publish.** Only a copy of the public lookup can be published. Publishing serves the stored copy at `/u/<22-character random slug>`, the same allow-listed fields as
   the lookup page, `noindex`, and `Cache-Control: public, no-cache` with an ETag: every view asks the server again, so
   unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one. A published page
-  is the JSON view model and its page only: it has no share card image, no embed and no link-preview meta yet.
+  is the JSON view model and its page. The page's HTML carries text-only link-preview meta (`og:title`,
+  `og:description`, `og:url`; no image): the login, the year and the provider's public contribution total from the
+  stored copy, `no-store`, and the generic meta with `404` once the page is not live. It has no share card image
+  and no embed yet.
   Claiming again copies a newer cached public lookup report over the stored copy, so a published page then shows
   the newer public report under the same slug without a new publish (still only the allow-listed fields).
 - **Operator takedown.** An operator or subject-request block (`odw lookup block <login>`; a login with no recent

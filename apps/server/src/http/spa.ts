@@ -21,9 +21,9 @@ export interface PublicPageMeta {
   description: string;
   /** Absolute page URL. */
   url: string;
-  /** Absolute landscape PNG URL (1200x630). */
-  image: string;
-  imageAlt: string;
+  /** Absolute landscape PNG URL (1200x630). Absent: a text-only preview (a published claimed report has no card). */
+  image?: string;
+  imageAlt?: string;
 }
 
 export interface SpaOptions {
@@ -45,6 +45,11 @@ export interface SpaOptions {
    * `X-Robots-Tag: noindex`, and with `claims` so are the published pages (`/u/:slug`). Absent (the default) changes nothing.
    */
   signIn?: { providers: readonly { id: string; name: string }[]; claims: boolean };
+  /**
+   * With `signIn.claims`: text-only link-preview meta of a published claimed report `/u/:slug`, or undefined when the
+   * slug is not live (404 with generic meta). Absent: `/u/:slug` is a client route like any other.
+   */
+  userPageMeta?: (slug: string) => PublicPageMeta | undefined;
 }
 
 /** Marker telling the web client that the first-party analytics beacon `/_e` is on. */
@@ -102,11 +107,15 @@ function metaTags(meta: PublicPageMeta | undefined): string {
     prop('og:description', meta.description);
     prop('og:type', 'website');
     prop('og:url', meta.url);
-    prop('og:image', meta.image);
-    prop('og:image:width', '1200');
-    prop('og:image:height', '630');
-    prop('og:image:alt', meta.imageAlt);
-    name('twitter:card', 'summary_large_image');
+    if (meta.image !== undefined) {
+      prop('og:image', meta.image);
+      prop('og:image:width', '1200');
+      prop('og:image:height', '630');
+      prop('og:image:alt', meta.imageAlt ?? meta.title);
+      name('twitter:card', 'summary_large_image');
+    } else {
+      name('twitter:card', 'summary');
+    }
   }
   return tags.join('\n    ');
 }
@@ -183,6 +192,19 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
       const meta = lookup(c.req.param('slug') ?? '');
       c.header('Cache-Control', 'no-store');
       return c.html(injectMeta(html, meta), meta === undefined ? 404 : 200);
+    });
+  }
+
+  if (signIn?.claims === true && options.userPageMeta !== undefined) {
+    const userMeta = options.userPageMeta;
+    // A published claimed report: the same markers as any client route (the web app shows /u only with the sign-in
+    // marker), plus its text-only meta. no-store, so an unpublished page's preview never outlives the unpublish.
+    app.on(['GET', 'HEAD'], `${USER_PAGE_PREFIX}:slug`, async (c: Context) => {
+      const html = await readIndex(indexPath);
+      if (html === undefined) return c.text(MISSING_UI, 503);
+      const meta = userMeta(c.req.param('slug') ?? '');
+      c.header('Cache-Control', 'no-store');
+      return c.html(page(injectMeta(html, meta)), meta === undefined ? 404 : 200);
     });
   }
 

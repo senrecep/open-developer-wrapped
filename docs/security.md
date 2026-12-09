@@ -254,7 +254,10 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
 - **Published pages.** `/api/u/<slug>`: a 128-bit random slug, the stored allow-listed view model only, rate limited
   per client like other public routes, one `404` for every slug that is not live, `X-Robots-Tag: noindex`,
   `Cache-Control: public, no-cache` with an ETag (no shared cache may serve it without asking), so unpublish and
-  account deletion take effect on the next request. No card image, embed or link-preview meta is served for them yet.
+  account deletion take effect on the next request. The `/u/:slug` HTML carries text-only link-preview meta (login,
+  year and public contribution total of the stored copy, HTML-escaped, no image), is `no-store` and rate limited like
+  `/api/u/*`, and gets the generic meta with `404` for every slug that is not live. No card image or embed is served
+  for them yet.
 - **Operator takedown.** While the claimed account has an `operator` or `subject_request` block, its pages answer
   `404` and publish and refresh answer `403 operator_block`. Such a block replaces a `self` block (never the other
   way round), so the holder cannot opt out first and then lift the operator's block.

@@ -1,4 +1,4 @@
-import type { DatabaseHandle } from '@odw/db';
+import { createClaimStore, type DatabaseHandle } from '@odw/db';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
@@ -12,8 +12,9 @@ import { createApi, healthHandler, type KeyInfo, type LifecycleDeps, type P2Deps
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
 import { createPublicGuards, rateLimited } from './http/public-rate-limit.js';
 import { beaconHandler } from './http/routes/beacon.js';
+import { userPageMeta } from './http/routes/claims.js';
 import { embedRoutes } from './http/routes/embed.js';
-import { mountSpa } from './http/spa.js';
+import { mountSpa, USER_PAGE_PREFIX } from './http/spa.js';
 import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
 import type { Logger } from './logger.js';
 import type { LookupService } from './lookup/types.js';
@@ -110,6 +111,10 @@ export function createApp(deps: AppDeps): Hono {
   app.route('/embed', embedRoutes({ db: deps.handle.db, now, guards: publicGuards, trustedProxies, ...shareDeps }));
   // The page HTML reads the share for its link-preview meta: it counts against the public API budget.
   app.on(['GET', 'HEAD'], '/p/:slug', async (c, next) => rateLimited(c, publicGuards.api, trustedProxies) ?? next());
+  // A published claimed report's HTML reads the stored copy for its meta: the same budget as `/api/u/*`. Only with
+  // claims on (OAuth sign-in and the public lookup), so the flags-off route table is unchanged.
+  const claims = deps.auth.socialProviderIds.length > 0 && deps.lookup !== undefined ? createClaimStore(deps.handle.sqlite) : undefined;
+  if (claims !== undefined) app.on(['GET', 'HEAD'], `${USER_PAGE_PREFIX}:slug`, async (c, next) => rateLimited(c, publicGuards.api, trustedProxies) ?? next());
   app.post('/_e', beaconHandler({ forwarder: deps.analytics, trustedProxies, ...(deps.clock !== undefined ? { clock: deps.clock } : {}) }));
   mountSpa(app, config.webDist, {
     analytics: deps.analytics !== undefined,
@@ -123,6 +128,16 @@ export function createApp(deps: AppDeps): Hono {
       const urls = publicUrls(config.publicOrigin, pub.value.publication.slug);
       return { ...publicPageMeta(pub.value.share), url: urls.page, image: urls.png('landscape') };
     },
+    ...(claims !== undefined
+      ? {
+          userPageMeta: (slug: string) => {
+            // The same read as `/api/u/:slug`: unpublished, own-token copies and taken-down accounts are not live.
+            const pub = /^[A-Za-z0-9_-]{22}$/.test(slug) ? claims.published(slug) : null;
+            if (pub === null) return undefined;
+            return { ...userPageMeta(pub.payloadJson), url: new URL(`${USER_PAGE_PREFIX}${slug}`, config.publicOrigin).toString() };
+          },
+        }
+      : {}),
   });
   app.all('*', (c) => c.json({ error: 'not_found' }, 404));
 

@@ -48,7 +48,7 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   `lookup.self_unblock`, each with the user id as target, so a self-delete tombstones them. Migration `0016` adds `lookup_claim` and `lookup_claim_report` and the `self` block reason.
   Only a copy of the public lookup can be published: a copy refreshed with the user's own token stays private, and
   refreshing a published year unpublishes it. An operator or subject-request block takes the account's pages down
-  and replaces a `self` block. Published pages have no card image, embed or link preview yet. A public user's
+  and replaces a `self` block. Published pages have a text-only link preview (no card image or embed yet). A public user's
   `POST /api/me/delete` is audited as `account.delete` and also removes their claim, stored copies and pages; their
   own lookup opt-out stays. With the flags off nothing changes.
 - Public username lookup, off by default (`ODW_PUBLIC_LOOKUP=on`): `/lookup` and `GET /api/lookup/github/<login>`

@@ -38,6 +38,13 @@ export const LOOKUP_API_ROUTES: readonly string[] = ['GET /api/lookup/:provider/
 export const USER_PAGE_API_ROUTES: readonly string[] = ['GET /api/u/:slug', 'ALL /api/u/*'];
 
 /**
+ * The HTML of a published claimed report (`/u/:slug`), registered with the same two flags: the SPA page with
+ * text-only link-preview meta for a live slug (rate limited like `/api/u/*`), a 404 with generic meta otherwise.
+ * Without them `/u/:slug` is an ordinary client route of the SPA fallback.
+ */
+export const USER_PAGE_HTML_ROUTES: readonly string[] = ['GET /u/:slug', 'HEAD /u/:slug'];
+
+/**
  * Signed-in routes of a public user's claimed report (P2), registered only with both OAuth sign-in and the public
  * lookup configured. Any signed-in account may call them; each handler reads and writes only the session user's
  * own rows, and the claimed subject is the session user's own sign-in account (no identifier in the request).

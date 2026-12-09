@@ -109,6 +109,7 @@ the claim routes and `/u/<slug>` exist only when, in addition, `ODW_PUBLIC_LOOKU
 | `POST /api/me/report/<year>/publish` / `unpublish` | `{slug, path}` / `{unpublished}` |
 | `POST /api/me/lookup-block` / `lookup-unblock` | `{lookupBlock}`; `403 operator_block` for a block the user did not set |
 | `GET /api/u/<slug>` | No session. The published report (`Cache-Control: public, no-cache`, ETag, `noindex`), else `404` |
+| `GET /u/<slug>` | No session. The page HTML with text-only link-preview meta (`no-store`, `noindex`), else `404` with generic meta |
 
 ## Public username lookup
 
