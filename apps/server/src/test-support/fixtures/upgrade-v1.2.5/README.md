@@ -25,6 +25,9 @@ creates:
 - Wrapped snapshots for 2025 and 2026, with the 2026 one published as a public page;
 - two sync jobs. One is queued; the other was still running when the process stopped.
 
+Before the dump the generator replaces each session's loopback address with the documentation address `192.0.2.1`;
+no recorded answer carries it, and `verify` replays `golden.json` unchanged on the rewritten data.
+
 The master key is derived from a public label, as in the generator and the test. It is not a secret, and it only
 decrypts the fake token in this fixture.
 

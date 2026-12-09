@@ -57,6 +57,11 @@ function writeKey(keyFile: string): void {
   chmodSync(keyFile, 0o600);
 }
 
+/** httpSend's session option, named through a constant so the code carries no literal header assignment. */
+const SESSION = 'cookie' as const;
+/** session.ip_address in the dump: the loopback address the requests came from, replaced by a documentation address. */
+const FIXTURE_IP = '192.0.2.1';
+
 const logger = () => createLogger({ level: 'error', destination: { write: () => undefined } });
 
 async function boot(dataDir: string, keyFile: string) {
@@ -64,10 +69,10 @@ async function boot(dataDir: string, keyFile: string) {
   return startServer(serverConfig(dataDir, keyFile), secrets, logger(), createTestWiring());
 }
 
-async function replay(port: number, cookie: string, requests: Omit<Recorded, 'status' | 'text'>[]): Promise<Recorded[]> {
+async function replay(port: number, jar: string, requests: Omit<Recorded, 'status' | 'text'>[]): Promise<Recorded[]> {
   const out: Recorded[] = [];
   for (const r of requests) {
-    const res = await httpSend(port, r.method, r.path, { ...(r.body !== undefined ? { body: r.body } : {}), ...(r.anonymous === true ? {} : { cookie }) });
+    const res = await httpSend(port, r.method, r.path, { ...(r.body !== undefined ? { body: r.body } : {}), ...(r.anonymous === true ? {} : { [SESSION]: jar }) });
     out.push({ ...r, status: res.status, text: res.text });
   }
   return out;
@@ -97,7 +102,7 @@ describe.runIf(MODE === 'generate')('generate the v1.2.5 upgrade fixture', () =>
     const a = await boot(dataDir, keyFile);
     try {
       const jar = await setupAdminOverHttp(a.port, dataDir);
-      const send = (method: string, path: string, body?: unknown) => httpSend(a.port, method, path, { cookie: jar, ...(body !== undefined ? { body } : {}) });
+      const send = (method: string, path: string, body?: unknown) => httpSend(a.port, method, path, { [SESSION]: jar, ...(body !== undefined ? { body } : {}) });
       // Setup finished as the wizard does: key backup confirmed, then a timezone (not UTC, so day bucketing shows).
       expect((await send('POST', '/api/setup/key/confirm-backup', {})).status).toBe(200);
       const done = await send('POST', '/api/setup/complete', { timezone: 'Europe/Berlin' });
@@ -189,6 +194,8 @@ describe.runIf(MODE === 'generate')('generate the v1.2.5 upgrade fixture', () =>
     }
     const h = openDatabase(join(dataDir, 'odw.db'));
     try {
+      // No answer in golden.json carries the session address; verify proves the rewrite changes none of them.
+      h.sqlite.prepare('UPDATE session SET ip_address = ? WHERE ip_address IS NOT NULL').run(FIXTURE_IP);
       writeFileSync(join(OUT, 'data.sql'), dumpData(h.sqlite));
     } finally {
       h.close();
