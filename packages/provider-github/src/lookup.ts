@@ -4,10 +4,17 @@
 // environment; it is sent only in the Authorization header of this one request and never appears in a result.
 import type { HttpClient, HttpResponse } from '@odw/provider-sdk';
 import { z } from 'zod';
-import { API_VERSION, DEFAULT_BASE_URL, PROVIDER_ID } from './manifest.js';
+import { API_VERSION, CALENDAR_CAVEAT, CALENDAR_LABEL, DEFAULT_BASE_URL, PROVIDER_ID, githubManifest } from './manifest.js';
 
 /** Provider id and API instance the lookup reads (github.com). */
 export const LOOKUP_PROVIDER = { provider: PROVIDER_ID, instance: DEFAULT_BASE_URL } as const;
+
+/** Texts the lookup page shows for this provider: its name (for "GitHub's count") and the calendar label and caveat. */
+export const LOOKUP_LABELS = {
+  providerName: githubManifest.displayName,
+  calendarLabel: CALENDAR_LABEL,
+  calendarCaveat: `${CALENDAR_CAVEAT} Contributions to private repositories are included only when the account shows them on its public profile.`,
+} as const;
 
 /** First year a contribution calendar can hold data. */
 export const LOOKUP_MIN_YEAR = 2008;

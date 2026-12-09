@@ -53,6 +53,7 @@ export const githubProvider: ProviderFactory = createGithubProvider();
 
 export default githubProvider;
 export {
+  LOOKUP_LABELS,
   LOOKUP_MIN_YEAR,
   LOOKUP_PROVIDER,
   LOOKUP_TOP_REPOSITORIES,
