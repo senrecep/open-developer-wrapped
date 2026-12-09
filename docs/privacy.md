@@ -387,6 +387,39 @@ repository settings, opt-ins).
 - **Who can read it.** Only the owner, through `GET /api/owner/audit` (newest first, filters by action, outcome and
   time range, paginated). There is no screen for it yet.
 
+## Public username lookup
+
+Off by default. With `ODW_PUBLIC_LOOKUP=off` none of the following exists: no route, no page, no request to GitHub,
+and the lookup tables stay empty.
+
+With `ODW_PUBLIC_LOOKUP=on` anyone can ask for a fast report of a GitHub account's year at `/lookup`. The server
+makes one read-only GraphQL request with the instance token (`ODW_GITHUB_LOOKUP_TOKEN`, no scopes) and reads only
+data GitHub already shows publicly on the profile: the contribution calendar, GitHub's own counts of commits, pull
+requests, reviews and issues, the number of private contributions (a count only, no names or details) and the public
+repositories with the most commits. Organizations are refused.
+
+- **What is stored.** The report itself, exactly the fields the page shows, keyed by GitHub's numeric account id,
+  plus the login-to-id mapping. Nothing else of GitHub's answer is kept. A current-year report is kept for 24 hours
+  (served fresh for 6), a past year for 30 days; an unknown or organization login for 1 hour. Expired rows are
+  deleted every 10 minutes. "Delete everything" deletes them all.
+- **Visitors.** Rate limits count requests per client address in memory (per minute) and per keyed hash of the
+  address in the database (per day; the HMAC key is derived from the master key, the address itself is never stored).
+  Each lookup that asks GitHub is audited as `lookup.cold` with the account's numeric id, never the login; the audit
+  row records the client address the way every audited action does ([Audit log](#audit-log)). Logs never contain the
+  login, the token or the Turnstile token.
+- **Bot check.** With `ODW_TURNSTILE=on` (required on `https`), a lookup that has to ask GitHub needs a Cloudflare
+  Turnstile token. The browser loads Turnstile's script from `https://challenges.cloudflare.com` on the `/lookup`
+  pages only, and the server sends the token and the instance's secret key to Cloudflare to verify it. Cached answers
+  need no check.
+- **Search engines.** Lookup pages and answers are marked `noindex` (`X-Robots-Tag` header).
+- **Opt-out.** An account holder can ask the operator to take the account out of the lookup:
+  `odw lookup block <login>` deletes every stored report of the account, and from then on a lookup answers the same
+  "not found" as for an account that does not exist. The block list holds only GitHub's numeric account id and
+  survives "Delete everything" (wiping the data must not undo an opt-out). See
+  [env-reference.md](env-reference.md#public-username-lookup).
+- **No rankings.** A report shows the account's own totals, named as GitHub's counts, and marks lists that GitHub cut
+  short as partial. It never ranks, compares or scores anyone.
+
 ## Analytics
 
 Off by default: with `ODW_ANALYTICS_SINK=off` the server serves the web app unchanged, the browser sends no
@@ -399,9 +432,9 @@ With `ODW_ANALYTICS_SINK=umami` the operator's own Umami instance receives a sho
 the server forwards it to Umami with a fixed path (`/`), a fixed user agent and no cookie. The visitor's address,
 user-agent string, referrer, page URL and any other field of the request are not forwarded; Umami sees every event
 as coming from the ODW server. Browsers that send `DNT: 1` or `Sec-GPC: 1` send nothing, and the server drops
-their beacons too. `/_e` accepts at most 1 KiB per request and 30 requests per minute per client address. Of the
-events, `landing_view`, `lookup_submit` and `outbound_click` belong to pages that do not exist yet and are not sent
-today.
+their beacons too. `/_e` accepts at most 1 KiB per request and 30 requests per minute per client address. The
+events `landing_view`, `lookup_submit` and `outbound_click` come from the public lookup pages, so they are sent only
+when `ODW_PUBLIC_LOOKUP=on` as well; none of them carries the looked-up username.
 
 ## Backups
 

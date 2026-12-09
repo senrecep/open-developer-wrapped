@@ -23,7 +23,7 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 - New environment variables `ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, `ODW_PROCESS_ROLE`, `ODW_OWNER_PROFILE_SLUG`
   and `ODW_ANALYTICS_SINK` are reserved for a later hosted mode. They are validated at startup (an invalid value stops
   the server with an error naming the variable) but not used yet; the defaults keep the current behavior.
-  `ODW_PROCESS_ROLE` and `ODW_ANALYTICS_SINK` are now used, `ODW_PUBLIC_LOOKUP=on` or `ODW_PUBLIC_SIGNUP=on`
+  `ODW_PROCESS_ROLE`, `ODW_ANALYTICS_SINK` and `ODW_PUBLIC_LOOKUP` are now used, `ODW_PUBLIC_LOOKUP=on` or `ODW_PUBLIC_SIGNUP=on`
   turns the audit log on (`ODW_AUDIT`), and `ODW_PUBLIC_SIGNUP=on` lets a first OAuth sign-in create a `user` account,
   see "Added".
 - Re-attributing commits after an alias change (adding, confirming or rejecting an alias) no longer runs as one
@@ -36,6 +36,15 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Added
 
+- Public username lookup, off by default (`ODW_PUBLIC_LOOKUP=on`): `/lookup` and `GET /api/lookup/github/<login>`
+  build a fast report of a GitHub account's year from the totals GitHub publishes (contribution calendar, GitHub's own
+  counts, top public repositories, partial lists marked as such, no rankings), without signing in. It needs an
+  instance token without scopes (`ODW_GITHUB_LOOKUP_TOKEN`) and Cloudflare Turnstile keys (`ODW_TURNSTILE`,
+  `ODW_TURNSTILE_SITE_KEY`, `ODW_TURNSTILE_SECRET_KEY`), and is bounded by per-address and daily limits
+  (`ODW_LOOKUP_DAILY_LIMIT`), a cache and a circuit breaker. `odw lookup block <login>` takes an account out of the
+  lookup and deletes its stored reports; `odw lookup unblock` lifts it. Migration 0015 adds the lookup tables, which
+  stay empty while the flag is off. See [docs/env-reference.md](docs/env-reference.md#public-username-lookup) and
+  [docs/privacy.md](docs/privacy.md#public-username-lookup).
 - Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,
   `ODW_GITLAB_LOGIN_CLIENT_ID`/`_SECRET`), off by default. OAuth accounts get the role `user`, are never linked to an
   existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on` and only after the owner exists and has completed setup (the

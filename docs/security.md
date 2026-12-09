@@ -124,6 +124,7 @@ amendments and also wait for the owner's confirmation.
 | Finished sync history older than 14 days is pruned | Done (P6-A16) | Daily maintenance job (`apps/server/src/jobs/maintenance.ts`), schedule `ODW_MAINTENANCE_CRON` (`apps/server/src/config.ts`) |
 | Expired WebAuthn challenge rows (`verification` table) and expired step-up tokens (`step_up_token` table) are pruned | Done (ACC-A6, ACC-A8) | Daily maintenance job (`apps/server/src/jobs/maintenance.ts`, `pruneExpiredVerifications` and `pruneExpiredStepUpTokens` in `packages/db/src/auth-records.ts`), `apps/server/src/jobs/maintenance.test.ts` |
 | Container logs rotate (`json-file`, 10 MB × 5 files) | Done (P6-A16) | `docker/compose.yaml` |
+| Public lookup reports (`ODW_PUBLIC_LOOKUP`) expire after 24 h (current year) or 30 days (past year), login mappings of unknown accounts and organizations after 1 h, daily counters after their day; expired rows are pruned every 10 minutes and every table is capped | Done (P1) | `packages/db/src/lookup.ts`, `apps/server/src/lookup/service.ts`, `packages/db/src/lookup.test.ts`, `apps/server/src/lookup/service.test.ts` |
 
 ## §11.3 Encryption at rest and key management
 
@@ -233,6 +234,29 @@ Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](e
 - `user` accounts reach only `/api/me/*` (export, sign out other sessions, delete own account); every other route stays
   owner-only.
 
+## Public username lookup
+
+Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no lookup variable is read
+(`apps/server/src/http/access-lookup.test.ts`, `apps/server/src/lookup/bootstrap-lookup.test.ts`).
+
+- **Read-only, server-side token.** One GraphQL query, no mutation, with `ODW_GITHUB_LOOKUP_TOKEN` in the
+  `Authorization` header. The token is never logged, stored or sent to the browser; use one without scopes.
+- **Bot check fails closed.** A lookup that has to ask GitHub needs a Turnstile token in the `x-turnstile-token`
+  header (never in the URL). A missing or rejected token is refused (`403`); when Cloudflare cannot be reached the
+  lookup is refused too (`503`). `ODW_TURNSTILE=off` is refused at startup on an `https` instance. The CSP allows
+  `https://challenges.cloudflare.com` only when a site key is configured.
+- **Abuse limits.** 10 requests per minute per client address (memory), 50 uncached lookups per day per keyed address
+  hash and `ODW_LOOKUP_DAILY_LIMIT` per day for the instance (database, survive restarts), one uncached lookup per
+  login and year per minute, one shared request for concurrent identical lookups, at most 8 GitHub requests at once
+  with a bounded queue, a circuit breaker after 5 failures in a row, and no uncached lookup while less than 20 % of
+  the token's GitHub rate limit is left. When a limit applies, a saved copy is served if there is one, else `429` or
+  `503` with `Retry-After`.
+- **Allow-list projection.** The answer and the stored report contain only the fields of `LookupViewModel`
+  (`packages/reports/src/lookup-types.ts`); the GraphQL response is never stored or forwarded.
+- **No account enumeration through the opt-out.** A blocked account answers byte-for-byte the same `404` as an
+  unknown login (`apps/server/src/http/routes/lookup.test.ts`).
+- **No indexing.** `X-Robots-Tag: noindex` on every lookup answer and on the `/lookup` pages.
+
 ## Known limitations
 
 - **OAuth token AAD does not bind the database row id.** Better Auth's update hook does not pass the row id, so the AAD
@@ -254,6 +278,9 @@ Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](e
 - Treat every backup and replica as private data: it holds plaintext activity metadata.
 - Prefer a read-only fine-grained GitHub token or a GitHub App user token ([auth-setup.md](auth-setup.md)).
 - After "Delete everything", delete your backups as well.
+- Public lookup (`ODW_PUBLIC_LOOKUP=on`): use a GitHub token without any scope for `ODW_GITHUB_LOOKUP_TOKEN`, keep
+  Turnstile on, set `ODW_TRUSTED_PROXIES` so the limits see real client addresses, and handle opt-out requests with
+  `odw lookup block <login> --reason subject_request`.
 - Public pages: `ODW_PUBLIC_URL` must be the origin visitors use (for example `https://wrapped.example.invalid`).
   Public links, embed snippets and link-preview images are built from it, and the `Host` check rejects other names.
 - Public pages: if your reverse proxy caches, cache `/embed/*` for no longer than the `Cache-Control` the app sends
