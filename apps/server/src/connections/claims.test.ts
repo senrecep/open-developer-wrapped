@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { createLookupStore, setupState } from '@odw/db';
 import { LOOKUP_PROVIDER, OWN_TOKEN_SCOPES } from '@odw/provider-github';
+import { lookupCardData } from '@odw/reports';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
@@ -634,6 +635,13 @@ describe('page marker', () => {
     const stored = JSON.parse((w.h.handle.sqlite.prepare('SELECT payload_json AS p FROM lookup_claim_report WHERE user_id = ?').get(alice.userId) as { p: string }).p) as { privateContributions: number };
     expect(stored.privateContributions).toBeGreaterThan(0);
     expect(svgA).not.toMatch(new RegExp(`>${stored.privateContributions}<`));
+    // Also in the card's comma-grouped form, and the count is not a field of the card data at all.
+    expect(svgA).not.toContain(`>${stored.privateContributions.toLocaleString('en-US')}<`);
+    const card = lookupCardData(stored);
+    expect(card).not.toBeNull();
+    expect(Object.keys(card!).sort()).toEqual(
+      ['activeDays', 'caveat', 'complete', 'counts', 'label', 'login', 'longestStreak', 'months', 'partial', 'providerName', 'repositories', 'total', 'year'],
+    );
     expect(svgA).not.toMatch(/percentile|rank/i);
 
     // Every slug that is not live answers the same bytes as an unknown one.
