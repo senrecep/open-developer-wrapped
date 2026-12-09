@@ -79,17 +79,24 @@ describe('page marker, CSP and noindex', () => {
     }
   });
 
-  it('flag on: every page carries the marker with the site key, the CSP allows the widget, /lookup pages are noindex', async () => {
+  it('flag on: every page carries the marker with the site key, /lookup pages are noindex', async () => {
     const h = harness('on');
     for (const path of ['/', '/index.html', '/lookup', `/lookup/${P}/octocat`, '/dashboard']) {
       const res = await h.get(path);
       expect(res.status, path).toBe(200);
       expect(await res.text(), path).toContain('<meta name="odw-lookup" content="on" data-turnstile-sitekey="1x00000000000000000000AA" />');
-      expect(res.headers.get('content-security-policy')).toBe(TURNSTILE_CONTENT_SECURITY_POLICY);
       expect(res.headers.get('x-robots-tag'), path).toBe(path.startsWith('/lookup') ? 'noindex' : null);
     }
-    const api = await h.get('/api/setup/status');
-    expect(api.headers.get('content-security-policy')).toBe(TURNSTILE_CONTENT_SECURITY_POLICY);
+  });
+
+  it('flag on: only the /lookup pages allow the Turnstile widget in the CSP; every other response keeps the v1.2.5 policy', async () => {
+    const h = harness('on');
+    for (const path of ['/lookup', `/lookup/${P}/octocat`]) {
+      expect((await h.get(path)).headers.get('content-security-policy'), path).toBe(TURNSTILE_CONTENT_SECURITY_POLICY);
+    }
+    for (const path of ['/', '/index.html', '/dashboard', '/lookups', '/api/setup/status']) {
+      expect((await h.get(path)).headers.get('content-security-policy'), path).toBe(CONTENT_SECURITY_POLICY);
+    }
   });
 
   it('flag on without a challenge: marker without a site key and the v1.2.5 CSP', async () => {

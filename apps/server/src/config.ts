@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CidrError, parseCidrList } from './client-ip.js';
 import { DEFAULT_BACKUP_RETENTION_DAYS, DEFAULT_DB_SIZE_WARN_MB, DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { assertValidCron, DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
+import { isTestingSecret } from './lookup/turnstile.js';
 import {
   loginProvidersFromEnv,
   MAX_EXTRA_INSTANCES,
@@ -504,6 +505,9 @@ export function loadLookupConfig(env: NodeJS.ProcessEnv, config: Pick<ServerConf
     }
     if (!TURNSTILE_KEY_RE.test(siteKey)) throw new ConfigError('ODW_TURNSTILE_SITE_KEY must be printable ASCII without spaces');
     if (!TURNSTILE_KEY_RE.test(secretKey)) throw new ConfigError('ODW_TURNSTILE_SECRET_KEY must be printable ASCII without spaces');
+    if (config.secure && isTestingSecret(secretKey)) {
+      throw new ConfigError('ODW_TURNSTILE_SECRET_KEY is a Cloudflare testing key (it always passes or always fails); use the secret of a real widget when ODW_PUBLIC_URL is https');
+    }
     turnstile = { siteKey, secretKey };
   }
 

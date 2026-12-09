@@ -38,6 +38,17 @@ describe('loadLookupConfig', () => {
     expect(error({ ...full, ODW_TURNSTILE: 'maybe' }).message).toContain('ODW_TURNSTILE must be');
   });
 
+  it('refuses the Cloudflare testing secret keys on an https instance and accepts them on http', () => {
+    for (const n of ['1', '2', '3']) {
+      const testing = { ...full, ODW_TURNSTILE_SECRET_KEY: `${n}x${'0'.repeat(31)}AA` };
+      const msg = error(testing, true).message;
+      expect(msg).toContain('ODW_TURNSTILE_SECRET_KEY');
+      expect(msg).toContain('testing key');
+      expect(msg).not.toContain(testing.ODW_TURNSTILE_SECRET_KEY);
+      expect(loadLookupConfig(testing, { secure: false }).turnstile?.secretKey).toBe(testing.ODW_TURNSTILE_SECRET_KEY);
+    }
+  });
+
   it('bounds the daily limit', () => {
     for (const bad of ['0', '-1', '1.5', 'many', '100001']) expect(error({ ...full, ODW_LOOKUP_DAILY_LIMIT: bad }).message).toContain('ODW_LOOKUP_DAILY_LIMIT');
   });

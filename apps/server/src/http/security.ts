@@ -1,4 +1,6 @@
 import type { MiddlewareHandler } from 'hono';
+import { TURNSTILE_ORIGIN } from '../lookup/turnstile.js';
+import { LOOKUP_PAGE_PREFIX } from './spa.js';
 
 /**
  * sha256 of the one `<style>` element @number-flow/react (number-flow 0.6.2) appends to each element's shadow root:
@@ -25,12 +27,9 @@ export const CONTENT_SECURITY_POLICY = [
   "form-action 'self'",
 ].join('; ');
 
-/** Origin of the Cloudflare Turnstile widget (lookup/turnstile.ts TURNSTILE_ORIGIN). */
-const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
-
 /**
  * {@link CONTENT_SECURITY_POLICY} with the Turnstile widget allowed (ODW_PUBLIC_LOOKUP=on with a site key): its script
- * and its challenge frame load from {@link TURNSTILE_ORIGIN}. Nothing else changes.
+ * and its challenge frame load from {@link TURNSTILE_ORIGIN}. Nothing else changes. Only the `/lookup` pages get it.
  */
 export const TURNSTILE_CONTENT_SECURITY_POLICY = CONTENT_SECURITY_POLICY.replace("script-src 'self'", `script-src 'self' ${TURNSTILE_ORIGIN}`).replace(
   "object-src 'none'",
@@ -51,15 +50,16 @@ export const EMBED_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestor
 
 /**
  * Adds the security headers to every response, including errors and 404s. HSTS only when served over https.
- * `turnstile` (public lookup with a challenge) allows the Turnstile widget in the CSP; absent or false keeps the
- * v1.2.5 policy byte for byte.
+ * `turnstile` (public lookup with a challenge) allows the Turnstile widget in the CSP of the `/lookup` pages only;
+ * absent or false, and every other path, keeps the v1.2.5 policy byte for byte.
  */
 export function securityHeaders(options: { secure: boolean; turnstile?: boolean }): MiddlewareHandler {
-  const policy = options.turnstile === true ? TURNSTILE_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY;
   return async (c, next) => {
     await next();
     const h = c.res.headers;
     const embed = c.req.path.startsWith(EMBED_PATH_PREFIX);
+    const lookupPage = c.req.path === LOOKUP_PAGE_PREFIX || c.req.path.startsWith(`${LOOKUP_PAGE_PREFIX}/`);
+    const policy = options.turnstile === true && lookupPage ? TURNSTILE_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY;
     h.set('Content-Security-Policy', embed ? EMBED_CONTENT_SECURITY_POLICY : policy);
     h.set('X-Content-Type-Options', 'nosniff');
     h.set('Referrer-Policy', 'no-referrer');

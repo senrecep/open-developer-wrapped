@@ -31,6 +31,11 @@ export const TURNSTILE_ACTION = 'lookup';
  */
 const TESTING_SECRET = /^[123]x0{31}AA$/;
 
+/** True for Cloudflare's always-pass / always-fail dummy secret keys: never valid on a public (secure) instance. */
+export function isTestingSecret(secretKey: string): boolean {
+  return TESTING_SECRET.test(secretKey);
+}
+
 const SiteverifyResponse = z.object({ success: z.boolean(), hostname: z.string().nullish(), action: z.string().nullish() });
 
 export interface TurnstileVerifier {
@@ -50,7 +55,7 @@ export function createTurnstileVerifier(o: {
 }): TurnstileVerifier {
   const url = new URL(TURNSTILE_SITEVERIFY_URL);
   const hostnames = new Set(o.hostnames.map((h) => h.toLowerCase()));
-  const checkHost = !TESTING_SECRET.test(o.secretKey);
+  const checkHost = !isTestingSecret(o.secretKey);
   return {
     async verify(token, signal) {
       const body = new URLSearchParams({ secret: o.secretKey, response: token }).toString();
