@@ -12,7 +12,7 @@ import { createLogger } from '../logger.js';
 import { auditRows, blockAuditInserts } from '../test-support/audit.js';
 import { createTestClock, type TestClock } from '../test-support/clock.js';
 import { fakeLookupHttp, fakeVerifier, lookupUserBody, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN, type FakeLookupHttp, type FakeVerifier } from '../test-support/fixtures/lookup.js';
-import { BoundedGate, createLookupService, LOOKUP_LIMITS, lookupEtag, type LookupServiceDeps } from './service.js';
+import { BoundedGate, createLookupService, LOOKUP_LIMITS, lookupEtag, OWN_BUSY_RETRY_SECONDS, type LookupServiceDeps } from './service.js';
 import type { LookupOutcome, LookupRequest, LookupService } from './types.js';
 
 const HOUR = 3_600_000;
@@ -478,7 +478,7 @@ describe('lookup service: refresh with the own token (fetchOwn)', () => {
     expect((await f.service.fetchOwn(own())).kind).toBe('ok');
   });
 
-  it('runs inside the bounded gate shared with cold lookups: a full gate answers unavailable without a provider call', async () => {
+  it('runs inside the bounded gate shared with cold lookups: a full gate answers busy without a provider call', async () => {
     const e = setup({ limits: { concurrency: 1, queue: 0, cooldownMs: 0 } });
     let release!: () => void;
     const hold = new Promise<void>((r) => (release = r));
@@ -488,15 +488,15 @@ describe('lookup service: refresh with the own token (fetchOwn)', () => {
     });
     const first = e.service.fetchOwn(own());
     await new Promise((r) => setTimeout(r, 10));
-    expect(await e.service.fetchOwn({ ...own(), externalId: '2' })).toEqual({ kind: 'unavailable' });
+    expect(await e.service.fetchOwn({ ...own(), externalId: '2' })).toEqual({ kind: 'busy', retryAfterSeconds: OWN_BUSY_RETRY_SECONDS });
     expect(await e.service.lookup(req({ login: 'e1' }))).toEqual({ kind: 'unavailable', retryAfterSeconds: 5 });
     expect(e.http.sent).toHaveLength(1);
     release();
     expect((await first).kind).toBe('ok');
   });
 
-  it('own-token refreshes use at most a quarter of the gate: a 3rd concurrent one is unavailable while a cold lookup still runs', async () => {
-    const e = setup({ limits: { concurrency: 8, queue: 0, cooldownMs: 0 } });
+  it('own-token refreshes use at most a quarter of the gate: a 3rd concurrent one is busy (5 s, no cooldown) while a cold lookup still runs', async () => {
+    const e = setup({ limits: { concurrency: 8, queue: 0 } });
     let release!: () => void;
     const hold = new Promise<void>((r) => (release = r));
     e.http.answer(async (login) => {
@@ -507,11 +507,13 @@ describe('lookup service: refresh with the own token (fetchOwn)', () => {
     const a = e.service.fetchOwn(own());
     const b = e.service.fetchOwn({ ...own(), externalId: '2' });
     await new Promise((r) => setTimeout(r, 10));
-    expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'unavailable' });
+    expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'busy', retryAfterSeconds: OWN_BUSY_RETRY_SECONDS });
     expect((await e.service.lookup(req({ login: 'cold1' }))).kind).toBe('ok');
     release();
     expect((await a).kind).toBe('ok');
     await b;
+    // The full gate was not the user's doing: no cooldown is left, the retry is served.
+    expect((await e.service.fetchOwn({ ...own(), externalId: '3' })).kind).not.toBe('rate_limited');
   });
 
   it('our own timeout or abort is not counted toward the own breaker', async () => {

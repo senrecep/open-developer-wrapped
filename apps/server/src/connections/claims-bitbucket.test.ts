@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createLookupStore, setupState } from '@odw/db';
-import { ALL_PULL_REQUEST_STATES as ALL_STATES, LOOKUP_PROVIDER as BB, LOOKUP_REPO_CAP, SIGN_IN_ENDPOINTS } from '@odw/provider-bitbucket';
+import { ALL_PULL_REQUEST_STATES as ALL_STATES, LOOKUP_PROVIDER as BB, LOOKUP_REPO_CAP, LOOKUP_REQUEST_CEILING, SIGN_IN_ENDPOINTS } from '@odw/provider-bitbucket';
 import { LOOKUP_PROVIDER as GITHUB } from '@odw/provider-github';
 import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -20,6 +20,7 @@ import { createAuditLog } from '../audit/audit-log.js';
 import { gitlabLookupAdapter } from '../lookup/adapters.js';
 import { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } from '../lookup/bitbucket-adapter.js';
 import { createLookupService } from '../lookup/service.js';
+import { OWN_REPORT_JOB_ROUTES } from '../http/access.js';
 import { GENERATE_LIMIT_PER_MIN } from '../http/report-jobs.js';
 import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, socialProvidersConfig, SYNTHETIC_EMAIL_DOMAIN, type LoginProviderClient } from '../providers.js';
 import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
@@ -269,6 +270,8 @@ describe('own report generation', () => {
 
     // The first report creates the claim of (provider, instance, UUID); the stored copy is the user's own report.
     expect(claimRow(w, alice.userId)).toEqual({ provider: BB.provider, instance: BB.instance, id: BB_EXAMPLE_UUID, login: 'example-user' });
+    // Each row of the claim state says which action it offers: this lane's copy is generated again, never refreshed.
+    expect(((await (await w.h.get('/api/me/claim', alice.jar)).json()) as { reports: unknown[] }).reports).toEqual([expect.objectContaining({ year: YEAR, source: 'own_token', generate: true })]);
     expect(await (await w.h.get(`/api/me/report/${YEAR}`, alice.jar)).json()).toMatchObject({ source: 'own_token', report: { repoCoverage: { partial: false } } });
     expect(w.h.logs.join('\n')).not.toContain(alice.token);
     // Nothing reaches the public lookup cache.
@@ -358,8 +361,13 @@ describe('own report generation', () => {
     w.bb.override(null);
     w.clock.t += 3600_000;
     w.bb.account(alice.token, { uuid: BB_OTHER_UUID, nickname: 'example-other', scopes: BB_SCOPES_HEADER });
+    w.bb.sent.length = 0;
     expect(await generated(w, alice.jar)).toEqual({ status: 'failed', year: YEAR, error: 'account_changed' });
     expect(claimRow(w, alice.userId)).toBeUndefined();
+    // The token's account is read once, as the first request inside the request ceiling: no second GET /2.0/user
+    // (no rename lookup) beyond it.
+    expect(w.bb.sent.filter((r) => r.url.pathname === '/2.0/user')).toHaveLength(1);
+    expect(w.bb.sent.length).toBeLessThanOrEqual(LOOKUP_REQUEST_CEILING);
   });
 
   it('rename-safe: a nickname change keeps the claim of the UUID and updates its login', async () => {
@@ -428,6 +436,21 @@ describe('own report generation', () => {
     release();
     expect(await settle(w, alice.jar, blockJob.jobId)).toEqual({ status: 'failed', year: YEAR, error: 'operator_block' });
     expect(claimRow(w, alice.userId)).toBeUndefined();
+  });
+
+  it('an unlink of the Bitbucket sign-in account while a job runs wins: the job fails and nothing is stored', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const repos = { bodyText: JSON.stringify({ values: [{ full_name: 'example-workspace/alpha', updated_on: '2026-05-01T00:00:00Z' }] }) };
+    w.bb.override((req) => (req.url.pathname === '/2.0/repositories' ? held.then(() => repos) : null));
+    const job = (await (await generate(w, alice.jar)).json()) as { jobId: string };
+    w.h.handle.sqlite.prepare('DELETE FROM account WHERE user_id = ? AND provider_id = ?').run(alice.userId, BB.provider);
+    release();
+    expect(await settle(w, alice.jar, job.jobId)).toEqual({ status: 'failed', year: YEAR, error: 'sign_in_again' });
+    expect(claimRow(w, alice.userId)).toBeUndefined();
+    expect(w.h.handle.sqlite.prepare('SELECT COUNT(*) AS n FROM lookup_claim_report WHERE user_id = ?').get(alice.userId)).toEqual({ n: 0 });
   });
 
   it('generate is audited first (lookup.generate, target the user id) and refused with 503 when the audit log cannot be written', async () => {
@@ -589,6 +612,37 @@ describe('the e2e fixtures are real job answers', () => {
       expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(report);
     });
   }
+});
+
+describe('P4 routes exist only with ODW_BITBUCKET_LOOKUP on', () => {
+  it('adds exactly the own-report job routes; each refuses anonymous, GitHub-only and owner callers', async () => {
+    const keys = (h: LifecycleHarness) => new Set(h.app.routes.map((r) => `${r.method} ${r.path}`));
+    const off = keys((await setup({ bitbucket: false })).h);
+    world!.h.close();
+    world = undefined;
+    const w = await setup();
+    const on = keys(w.h);
+    const added = [...on].filter((k) => !off.has(k) && !k.includes('/api/auth'));
+    expect(added.sort()).toEqual([...OWN_REPORT_JOB_ROUTES].sort());
+    for (const route of OWN_REPORT_JOB_ROUTES) expect(off.has(route), route).toBe(false);
+
+    const gh = await ghSignIn(w.h, Number(OCTOCAT_ID));
+    const ownerJar = await w.h.signInExisting().then((r) => jarFrom(r.headers.getSetCookie()));
+    const call = (route: string, jar?: string) => {
+      const [method, template] = route.split(' ') as [string, string];
+      const path = template.replace(':year', String(YEAR)).replace(':jobId', 'A'.repeat(22));
+      return method === 'GET' ? w.h.get(path, jar) : w.h.post(path, {}, jar);
+    };
+    for (const route of OWN_REPORT_JOB_ROUTES) {
+      expect((await call(route)).status, `${route} anonymous`).toBe(401);
+      const ghRes = await call(route, gh.jar);
+      expect([404, 409], `${route} GitHub-only`).toContain(ghRes.status);
+      const ownerRes = await call(route, ownerJar);
+      expect([403, 404], `${route} owner`).toContain(ownerRes.status);
+      expect(await ownerRes.json(), `${route} owner`).toEqual({ error: route.startsWith('POST') ? 'not_claimed' : 'not_found' });
+    }
+    expect(w.h.handle.sqlite.prepare('SELECT COUNT(*) AS n FROM lookup_claim_report').get()).toEqual({ n: 0 });
+  });
 });
 
 describe('ODW_BITBUCKET_LOOKUP off', () => {

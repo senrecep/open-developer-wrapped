@@ -14,6 +14,7 @@ export type ReportJobFailure =
   | { error: 'claim_conflict' }
   | { error: 'operator_block' }
   | { error: 'unclaimed' }
+  | { error: 'busy'; retryAfterSeconds: number }
   | { error: 'unavailable' };
 
 export type ReportJobOutcome = { kind: 'done' } | ({ kind: 'failed' } & ReportJobFailure);

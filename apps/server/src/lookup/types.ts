@@ -42,6 +42,8 @@ export type OwnFetchOutcome =
   | { kind: 'rate_limited'; retryAfterSeconds: number }
   /** The provider refused the token, or it carries a scope wider than read-only profile access. */
   | { kind: 'refused' }
+  /** The bounded provider gate is full right now: nothing was asked of the provider; retry after a few seconds. */
+  | { kind: 'busy'; retryAfterSeconds: number }
   | { kind: 'unavailable' };
 
 export interface LookupService {

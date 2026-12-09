@@ -57,7 +57,8 @@ export interface ClaimStore {
    * one transaction. `other_subject`: the user's claim is another subject; `taken`: another user claimed `subject`.
    * The report is read long before it is stored, so the same transaction checks again what may have changed meanwhile:
    * `subject_blocked` when `subject` is now under an operator or subject-request block, `unclaimed` when the user (or
-   * their claim, if `hadClaim` says they held one when the read began) is gone. Nothing is stored then.
+   * their claim, if `hadClaim` says they held one when the read began) is gone, `unlinked` when the user's sign-in
+   * account of `subject` is no longer linked. Nothing is stored then.
    */
   putOwnLaneReport(
     userId: string,
@@ -65,7 +66,7 @@ export interface ClaimStore {
     row: { year: number; login: string; payloadJson: string; etag: string; fetchedAt: string },
     now: string,
     hadClaim: boolean,
-  ): 'stored' | 'taken' | 'other_subject' | 'subject_blocked' | 'unclaimed';
+  ): 'stored' | 'taken' | 'other_subject' | 'subject_blocked' | 'unclaimed' | 'unlinked';
   /**
    * Publishes the user's report for `year` under `slug` (kept when already published). Only a copy of the public lookup
    * (`source = 'lookup'`) can be published: a copy fetched with the user's own token may hold activity GitHub does not
@@ -134,6 +135,7 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
   const claimBlocked = sqlite.prepare(`SELECT 1 FROM lookup_claim c WHERE c.user_id = ? AND ${otherBlock}`);
   const blockReason = sqlite.prepare('SELECT reason FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ?');
   const userExists = sqlite.prepare('SELECT 1 FROM "user" WHERE id = ?');
+  const linkedAccount = sqlite.prepare('SELECT 1 FROM account WHERE user_id = ? AND provider_id = ? AND account_id = ?');
   const deleteSelfBlock = sqlite.prepare(`DELETE FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ? AND reason = 'self'`);
 
   const get = (userId: string): ClaimRow | null => (getClaim.get(userId) as ClaimRow | undefined) ?? null;
@@ -191,6 +193,8 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
           }
           const owner = subjectOwner.get(subject.provider, subject.instance, subject.externalId) as { userId: string } | undefined;
           if (owner !== undefined && owner.userId !== userId) return 'taken' as const;
+          // The sign-in account the report was read with was unlinked during the read: nothing is stored.
+          if (linkedAccount.get(userId, subject.provider, subject.externalId) === undefined) return 'unlinked' as const;
           if (existing === null) insertClaim.run(userId, subject.provider, subject.instance, subject.externalId, row.login, now);
           else setLogin.run(row.login, userId);
           upsertReport.run({ userId, year: row.year, source: 'own_token', payloadJson: row.payloadJson, etag: row.etag, fetchedAt: row.fetchedAt, now });

@@ -135,7 +135,11 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     return c.json({
       linked: subjects.length > 0,
       claim: claim === null ? null : { login: claim.login, createdAt: claim.createdAt },
-      reports: claim === null ? [] : claims.reports(id).map(reportView),
+      // With an own-token-only lane on, each row says whether it is that lane's (generated again) or refreshed.
+      reports:
+        claim === null
+          ? []
+          : claims.reports(id).map((r) => ({ ...reportView(r), ...(ownLookups.length > 0 ? { generate: ownLookups.some((l) => l.provider === claim.provider && l.instance === claim.instance) } : {}) })),
       lookupBlock: subjects.length === 0 ? null : blockStateOf(subjects),
       years: laneFor(id).years(),
       // Only with an own-token-only lane on, so the answer is unchanged without it.
@@ -211,6 +215,9 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
         return c.json({ error: 'rate_limited', retryAfterSeconds: out.retryAfterSeconds }, 429);
       case 'refused':
         return c.json({ error: 'sign_in_again' }, 409);
+      case 'busy':
+        c.header('Retry-After', String(out.retryAfterSeconds));
+        return c.json({ error: 'busy', retryAfterSeconds: out.retryAfterSeconds }, 503);
       case 'unavailable':
         return c.json({ error: 'unavailable' }, 503);
     }
@@ -249,6 +256,8 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
                 return { kind: 'failed', error: 'operator_block' };
               case 'unclaimed':
                 return { kind: 'failed', error: 'unclaimed' };
+              case 'unlinked':
+                return { kind: 'failed', error: 'sign_in_again' };
               case 'taken':
               case 'other_subject':
                 return { kind: 'failed', error: 'claim_conflict' };
@@ -260,6 +269,8 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
             return { kind: 'failed', error: 'rate_limited', retryAfterSeconds: out.retryAfterSeconds };
           case 'refused':
             return { kind: 'failed', error: 'sign_in_again' };
+          case 'busy':
+            return { kind: 'failed', error: 'busy', retryAfterSeconds: out.retryAfterSeconds };
           case 'unavailable':
             return { kind: 'failed', error: 'unavailable' };
         }

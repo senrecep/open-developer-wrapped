@@ -31,6 +31,12 @@ const B = { ...KEY, externalId: '9919' };
 const T0 = '2026-06-01T00:00:00.000Z';
 const at = (ms: number): string => new Date(Date.parse(T0) + ms).toISOString();
 const SLUG = 'AAAAAAAAAAAAAAAAAAAAAA';
+/** Links a sign-in account of `externalId` (provider KEY) to `userId`, as an own-token-only lane's sign-in does. */
+function link(h: DatabaseHandle, userId: string, externalId: string): void {
+  h.sqlite
+    .prepare('INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)')
+    .run(`acct-${userId}-${externalId}`, externalId, KEY.provider, userId);
+}
 
 function snapshot(over: Partial<LookupSnapshotRow> = {}): LookupSnapshotRow {
   return {
@@ -129,6 +135,7 @@ describe('claim store', () => {
     const claims = createClaimStore(h.sqlite);
     const U = { ...KEY, externalId: '{00000000-0000-4000-8000-000000000001}' };
     const row = { year: 2026, login: 'example-user', payloadJson: '{"own":1}', etag: '"o"', fetchedAt: T0 };
+    link(h, 'user-a', U.externalId);
     expect(claims.putOwnLaneReport('user-a', U, row, T0, false)).toBe('stored');
     expect(claims.get('user-a')).toMatchObject({ externalId: U.externalId, login: 'example-user' });
     expect(claims.report('user-a', 2026)).toMatchObject({ source: 'own_token', payloadJson: '{"own":1}' });
@@ -144,12 +151,13 @@ describe('claim store', () => {
     expect(claims.published(SLUG)).toBeNull();
   });
 
-  it('an own-token-only lane report read while the user unclaimed, was blocked or was deleted is not stored', () => {
+  it('an own-token-only lane report read while the user unclaimed, was blocked, was deleted or unlinked the account is not stored', () => {
     const h = fresh();
     const lookup = createLookupStore(h.sqlite);
     const claims = createClaimStore(h.sqlite);
     const U = { ...KEY, externalId: '{00000000-0000-4000-8000-000000000001}' };
     const row = { year: 2026, login: 'example-user', payloadJson: '{"own":1}', etag: '"o"', fetchedAt: T0 };
+    link(h, 'user-a', U.externalId);
     expect(claims.putOwnLaneReport('user-a', U, row, T0, false)).toBe('stored');
     // The claim was removed while the next read ran: the claim and the report are not created again.
     expect(claims.unclaim('user-a')).toBe(true);
@@ -166,6 +174,12 @@ describe('claim store', () => {
     lookup.unblock(KEY, U.externalId);
     h.sqlite.prepare(`DELETE FROM "user" WHERE id = 'user-b'`).run();
     expect(claims.putOwnLaneReport('user-b', { ...U, externalId: '{00000000-0000-4000-8000-000000000002}' }, row, at(5000), false)).toBe('unclaimed');
+    // The sign-in account was unlinked while the read ran: nothing stored, the claim and its other years stay as they were.
+    const before = claims.reports('user-a');
+    h.sqlite.prepare(`DELETE FROM account WHERE user_id = 'user-a'`).run();
+    expect(claims.putOwnLaneReport('user-a', U, { ...row, year: 2024 }, at(6000), true)).toBe('unlinked');
+    expect(claims.report('user-a', 2024)).toBeNull();
+    expect(claims.reports('user-a')).toEqual(before);
   });
 
   it('an operator block takes the published page down and refuses a new publish; a self block keeps it', () => {

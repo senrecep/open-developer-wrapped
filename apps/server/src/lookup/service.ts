@@ -140,6 +140,8 @@ export interface LookupServiceDeps {
  * prompt retry after a provider hiccup, long enough that a failure the user can provoke cannot be looped.
  */
 export const OWN_UNAVAILABLE_BACKOFF_MS = 10_000;
+/** Retry-After of an own-token read refused because the bounded provider gate is full (`busy`). */
+export const OWN_BUSY_RETRY_SECONDS = 5;
 
 const NOT_FOUND: LookupOutcome = { kind: 'not_found' };
 const ORGANIZATION: LookupOutcome = { kind: 'organization' };
@@ -339,7 +341,9 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       r = await fetchAs(req.login);
       // The stored login no longer names this account (renamed, or the old name now belongs to someone else): the
       // current login is resolved by the numeric account id, which never changes, and fetched once more.
-      if (r.kind === 'not_found' || r.kind === 'organization' || r.kind === 'blocked' || (r.kind === 'ok' && r.externalId !== req.externalId)) {
+      // An own-token-only lane (Bitbucket) reads the token's own account as the first request inside its request
+      // ceiling, so there is no rename to resolve: another account is a mismatch, with no request beyond the ceiling.
+      if (adapter.ownOnly !== true && (r.kind === 'not_found' || r.kind === 'organization' || r.kind === 'blocked' || (r.kind === 'ok' && r.externalId !== req.externalId))) {
         const byId = await adapter.fetchLoginById({ http, token: req.token, externalId: req.externalId, now: at, signal });
         switch (byId.kind) {
           case 'ok':
@@ -417,7 +421,11 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
         // The same bounded gate as cold lookups: own-token refreshes add no provider requests beyond its bound.
         out = await ownGate.run(() => gate.run(() => (ownBreaker.openUntil > now().getTime() ? Promise.resolve<OwnFetchOutcome>({ kind: 'unavailable' }) : ownUpstream(req, at, http))));
       } catch (err) {
-        if (err instanceof GateFullError) return unavailable();
+        // A full gate is not the user's doing: no cooldown, a short wait (OWN_BUSY_RETRY_SECONDS) and a distinct answer.
+        if (err instanceof GateFullError) {
+          cooldown.delete(key);
+          return { kind: 'busy', retryAfterSeconds: OWN_BUSY_RETRY_SECONDS };
+        }
         throw err;
       }
       if (out.kind === 'unavailable') {
