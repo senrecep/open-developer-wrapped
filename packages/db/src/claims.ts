@@ -107,7 +107,7 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
     `UPDATE lookup_claim_report SET slug = NULL, published_at = NULL, updated_at = ? WHERE user_id = ? AND year = ? AND slug IS NOT NULL`,
   );
   const unpublishOwn = sqlite.prepare(
-    `UPDATE lookup_claim_report SET slug = NULL, published_at = NULL WHERE user_id = ? AND year = ? AND source <> 'lookup' AND slug IS NOT NULL`,
+    `UPDATE lookup_claim_report SET slug = NULL, published_at = NULL, updated_at = ? WHERE user_id = ? AND year = ? AND source <> 'lookup' AND slug IS NOT NULL`,
   );
   // No page while the claimed account is under a block other than the holder's own opt-out (operator takedown).
   const otherBlock = `EXISTS (SELECT 1 FROM lookup_block b WHERE b.provider = c.provider AND b.instance = c.instance
@@ -159,7 +159,7 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
           if (get(userId) === null) return false;
           setLogin.run(row.login, userId);
           upsertReport.run({ userId, year: row.year, source: 'own_token', payloadJson: row.payloadJson, etag: row.etag, fetchedAt: row.fetchedAt, now });
-          unpublishOwn.run(userId, row.year);
+          unpublishOwn.run(now, userId, row.year);
           return true;
         })
         .immediate(),

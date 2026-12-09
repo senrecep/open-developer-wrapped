@@ -343,6 +343,38 @@ describe('export and delete', () => {
     const actions = (w.h.handle.sqlite.prepare('SELECT action FROM audit_events ORDER BY ts').all() as { action: string }[]).map((r) => r.action);
     expect(actions).toEqual(expect.arrayContaining(['lookup.claim', 'lookup.publish', 'lookup.self_block', 'account.export', 'account.delete']));
   });
+  it('leaves no audit row that ties the deleted account to its provider account id', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    expect((await w.h.post('/api/me/claim', {}, alice.jar)).status).toBe(200);
+    expect((await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).status).toBe(200);
+    w.http.answer(() => ({ headers: { 'x-oauth-scopes': 'read:user' }, bodyText: ownBody() }));
+    expect((await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).status).toBe(200);
+    expect((await w.h.post('/api/me/lookup-block', {}, alice.jar)).status).toBe(200);
+    expect((await w.h.post('/api/me/lookup-unblock', {}, alice.jar)).status).toBe(200);
+    expect((await w.h.post('/api/me/lookup-block', {}, alice.jar)).status).toBe(200);
+    expect((await w.h.post('/api/me/delete', { confirm: SELF_DELETE_CONFIRMATION }, alice.jar)).status).toBe(200);
+
+    const rows = w.h.handle.sqlite
+      .prepare('SELECT action, actor_id AS actorId, actor_tombstone AS actorTombstone, target_kind AS kind, target_id AS targetId, detail_json AS detail FROM audit_events')
+      .all() as { action: string; actorId: string | null; actorTombstone: string | null; kind: string | null; targetId: string | null; detail: string | null }[];
+    const own = rows.filter((r) => r.action.startsWith('lookup.') && r.action !== 'lookup.cold');
+    expect(new Set(own.map((r) => r.action))).toEqual(new Set(['lookup.claim', 'lookup.publish', 'lookup.refresh', 'lookup.self_block', 'lookup.self_unblock']));
+    for (const r of rows) {
+      expect(r.actorId, r.action).not.toBe(alice.userId);
+      expect(r.targetId, r.action).not.toBe(alice.userId);
+      // A row done by an account (now a tombstone) never names the provider account id, in its target or its detail.
+      if (r.actorTombstone !== null) {
+        expect(r.targetId, r.action).not.toBe(OCTOCAT_ID);
+        expect(JSON.parse(r.detail ?? '{}') as Record<string, unknown>, r.action).not.toMatchObject({ externalId: OCTOCAT_ID });
+        expect(Object.values(JSON.parse(r.detail ?? '{}') as Record<string, unknown>), r.action).not.toContain(OCTOCAT_ID);
+      }
+    }
+    for (const r of own) expect(r.actorTombstone, r.action).not.toBeNull();
+    // The opt-out itself survives the delete, keyed by the provider account id: that row is the opt-out.
+    expect(count(w, `SELECT count(*) AS n FROM lookup_block WHERE external_id = ? AND reason = 'self'`, OCTOCAT_ID)).toBe(1);
+  });
 });
 
 describe('IDOR walk: every claim route as each account', () => {
@@ -364,8 +396,32 @@ describe('IDOR walk: every claim route as each account', () => {
         expect(res.status, route).not.toBe(500);
       }
     }
+    // The account routes next to the claim routes: each acts on the caller only. The owner's self-delete is refused
+    // (403); Bob's deletes Bob. Alice's published page is public, so it is read and compared instead.
+    const page = await (await w.h.get(`/api/u/${slug}`)).text();
+    for (const jar of [bob.jar, ownerJar]) {
+      for (const [path, body] of [
+        ['/api/me/sessions/revoke-others', {}],
+        ['/api/me/export', {}],
+        ['/api/me/delete', { confirm: SELF_DELETE_CONFIRMATION }],
+      ] as const) {
+        const res = await w.h.post(path, body, jar);
+        const text = await res.text();
+        expect(text, path).not.toContain(slug);
+        expect(text, path).not.toContain('octocat');
+        expect(res.status, path).not.toBe(500);
+      }
+      const pub = await w.h.get(`/api/u/${slug}`, jar);
+      expect(pub.status).toBe(200);
+      expect(await pub.text()).toBe(page);
+    }
     expect(w.h.handle.sqlite.prepare('SELECT * FROM lookup_claim_report').all()).toEqual(before);
     expect(count(w, 'SELECT count(*) AS n FROM lookup_claim WHERE user_id = ?', alice.userId)).toBe(1);
+    expect(count(w, 'SELECT count(*) AS n FROM "user" WHERE id = ?', alice.userId)).toBe(1);
+    expect(count(w, 'SELECT count(*) AS n FROM session WHERE user_id = ?', alice.userId)).toBeGreaterThan(0);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_block WHERE external_id = ?', OCTOCAT_ID)).toBe(0);
+    expect((await w.h.get('/api/me/claim', alice.jar)).status).toBe(200);
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(200);
     // Without a session every claim route is 401.
     for (const route of CLAIM_API_ROUTES) {
       const [method, template] = route.split(' ') as [string, string];
@@ -400,9 +456,10 @@ describe('audit', () => {
       ['lookup.self_unblock', 'ok'],
       ['lookup.unclaim', 'ok'],
     ]);
-    expect(rows[0]).toMatchObject({ kind: 'lookup_subject', id: OCTOCAT_ID });
+    expect(rows[0]).toMatchObject({ kind: 'user', id: alice.userId });
     expect(JSON.parse(rows[1]!.detail ?? '{}')).toEqual({ year: String(YEAR) });
-    expect(rows[3]).toMatchObject({ kind: 'lookup_subject', id: OCTOCAT_ID });
+    expect(rows[3]).toMatchObject({ kind: 'user', id: alice.userId });
+    for (const r of rows) expect(r, r.action).toMatchObject({ kind: 'user', id: alice.userId });
 
     // Every claim route that changes something is refused, with nothing changed and no provider call, while the
     // audit log cannot be written. Alice holds a claim and a published page here, so each route has work to do.

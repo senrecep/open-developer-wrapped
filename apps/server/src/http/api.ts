@@ -735,15 +735,18 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     if (lookup !== undefined) {
       const claims = createClaimStore(handle.sqlite);
       const sessionUser = (c: Context<Env>) => (c.get('session') as AuthSession).user.id;
-      const subjectTarget = (c: Context<Env>) => ({ kind: 'lookup_subject' as const, id: ownSubject(handle, lookup, sessionUser(c))?.externalId ?? null });
+      // Every claim action names the session's own user id, never the provider account id: the subject follows from
+      // the user's own sign-in account on the server, and a self-delete tombstones every `user` target
+      // (anonymiseAuditAccounts), so no audit row keeps the deleted account's provider id.
+      const ownTarget = (c: Context<Env>) => ({ kind: 'user' as const, id: sessionUser(c) });
       const yearDetail = (c: Context<Env>) => ({ year: c.req.param('year') });
-      me.post('/me/claim', auditRoute(audit, (c) => ({ action: 'lookup.claim', target: subjectTarget(c) })));
-      me.post('/me/unclaim', auditRoute(audit, (c) => ({ action: 'lookup.unclaim', target: { kind: 'user', id: sessionUser(c) } })));
-      me.post('/me/report/:year/refresh', auditRoute(audit, (c) => ({ action: 'lookup.refresh', target: subjectTarget(c), detail: yearDetail(c) })));
-      me.post('/me/report/:year/publish', auditRoute(audit, (c) => ({ action: 'lookup.publish', target: { kind: 'user', id: sessionUser(c) }, detail: yearDetail(c) })));
-      me.post('/me/report/:year/unpublish', auditRoute(audit, (c) => ({ action: 'lookup.unpublish', target: { kind: 'user', id: sessionUser(c) }, detail: yearDetail(c) })));
-      me.post('/me/lookup-block', auditRoute(audit, (c) => ({ action: 'lookup.self_block', target: subjectTarget(c) })));
-      me.post('/me/lookup-unblock', auditRoute(audit, (c) => ({ action: 'lookup.self_unblock', target: subjectTarget(c) })));
+      me.post('/me/claim', auditRoute(audit, (c) => ({ action: 'lookup.claim', target: ownTarget(c) })));
+      me.post('/me/unclaim', auditRoute(audit, (c) => ({ action: 'lookup.unclaim', target: ownTarget(c) })));
+      me.post('/me/report/:year/refresh', auditRoute(audit, (c) => ({ action: 'lookup.refresh', target: ownTarget(c), detail: yearDetail(c) })));
+      me.post('/me/report/:year/publish', auditRoute(audit, (c) => ({ action: 'lookup.publish', target: ownTarget(c), detail: yearDetail(c) })));
+      me.post('/me/report/:year/unpublish', auditRoute(audit, (c) => ({ action: 'lookup.unpublish', target: ownTarget(c), detail: yearDetail(c) })));
+      me.post('/me/lookup-block', auditRoute(audit, (c) => ({ action: 'lookup.self_block', target: ownTarget(c) })));
+      me.post('/me/lookup-unblock', auditRoute(audit, (c) => ({ action: 'lookup.self_unblock', target: ownTarget(c) })));
       me.route(
         '/',
         claimRoutes({ handle, claims, lookupStore: createLookupStore(handle.sqlite), lookup, readOwnToken: deps.readOwnToken, logger, now: () => new Date() }),

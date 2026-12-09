@@ -45,7 +45,7 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   them). `/me/settings` shows what is stored, exports it, signs out other sessions and deletes the account (a
   session older than 10 minutes signs in again first; the user repeats the step). New audit actions `lookup.claim`,
   `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`, `lookup.self_block`,
-  `lookup.self_unblock`. Migration `0016` adds `lookup_claim` and `lookup_claim_report` and the `self` block reason.
+  `lookup.self_unblock`, each with the user id as target, so a self-delete tombstones them. Migration `0016` adds `lookup_claim` and `lookup_claim_report` and the `self` block reason.
   Only a copy of the public lookup can be published: a copy refreshed with the user's own token stays private, and
   refreshing a published year unpublishes it. An operator or subject-request block takes the account's pages down
   and replaces a `self` block. Published pages have no card image, embed or link preview yet. A public user's

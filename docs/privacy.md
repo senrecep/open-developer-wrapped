@@ -372,10 +372,14 @@ either, none of the routes or pages below exist.
   the lookup page, `noindex`, and `Cache-Control: public, no-cache` with an ETag: every view asks the server again, so
   unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one. A published page
   is the JSON view model and its page only: it has no share card image, no embed and no link-preview meta yet.
+  Claiming again copies a newer cached public lookup report over the stored copy, so a published page then shows
+  the newer public report under the same slug without a new publish (still only the allow-listed fields).
 - **Operator takedown.** An operator or subject-request block (`odw lookup block <login>`; a login with no recent
   lookup resolves through the login stored with a claim) also takes the account's
   published pages down at once (`404`) and refuses publish and refresh while it stands; it replaces a `self` block,
-  so the account holder cannot lift it. Lifting the block brings the pages back under their slugs.
+  so the account holder cannot lift it. Lifting the block brings the pages back under their slugs. Lifting it
+  (`odw lookup unblock`) removes the block row, so an opt-out the holder chose before the operator's block is gone
+  as well: the account is in the public lookup again until the holder opts out again.
 - **Opt-out.** "Remove me from the public lookup" blocks the own provider account (reason `self`) and deletes its
   cached lookup reports, like `odw lookup block`. Only a `self` block can be lifted by the account holder; an
   operator block cannot. A published page of the claimed report stays published until unpublished. An account that
@@ -383,7 +387,9 @@ either, none of the routes or pages below exist.
   lookup refuses a blocked account): lift the opt-out, look the account up once, claim, then opt out again.
 - **Audit.** `lookup.claim`, `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`,
   `lookup.self_block`, `lookup.self_unblock`, `account.export` and `account.delete` are audited (fail-closed); the
-  target is the provider's numeric account id or the user id, never a login or token.
+  target is the user id, never the provider account id, a login or a token, so deleting the account tombstones
+  every one of these rows. The `self` block row itself keeps the provider's numeric account id after the delete:
+  that row is the opt-out, and it is what keeps the account out of the public lookup.
 
 ## Audit log
 
