@@ -18,7 +18,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   any other account has the role `user` (it was `member`; no release creates one). The session payload
   (`GET /api/auth/get-session`) reports `"role": "owner"` for the account created by the setup wizard or
   `odw admin create`. The upgrade migration renames the stored role in place; sessions, passkeys and the password
-  are kept, so nobody has to sign in again. The CLI command keeps its name `odw admin create`.
+  are kept, so nobody has to sign in again. The CLI command keeps its name `odw admin create`. After the upgrade,
+  v1.2.5 can no longer run on the database: it starts and signs the owner in, but every owner page answers `403`. To go
+  back, restore the pre-upgrade backup with the old image ([docs/self-hosting.md](docs/self-hosting.md), "Rollback").
 - Every API route now requires the owner role unless it is on a short public allow-list (health check, setup status
   and the setup-token account creation, sign-in, session and sign-out, and published public pages and cards).
   `GET /api/me` joins the owner-only routes; it previously answered any signed-in account. A self-hosted instance

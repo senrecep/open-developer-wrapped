@@ -119,7 +119,8 @@ Add connections under **Connections**. Which credential to use, and the permissi
 4. Read the [CHANGELOG](../CHANGELOG.md) for notes about the new version.
 
 **Rollback.** Migrations only move forward; an older image is not guaranteed to work with a database that a newer
-version has migrated. To go back, restore the pre-upgrade backup with the old image:
+version has migrated. For example, v1.2.5 on a database upgraded to the owner role signs the owner in, then answers
+`403` on every owner page. To go back, restore the pre-upgrade backup with the old image:
 
 ```sh
 docker compose -f docker/compose.yaml stop odw
