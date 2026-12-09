@@ -435,10 +435,14 @@ to Bitbucket for sign-in or reports.
   not see, and it names the repositories read. It is therefore always an own-token copy: it can never be published,
   and no `/u/<slug>`, `/api/u/<slug>` or card serves it.
 - **Opt-out.** There is no public lookup of Bitbucket accounts, so there is nothing to opt out of; "Remove me from the
-  public lookup" does not apply to a Bitbucket-only account. An operator block of the account UUID still stops
-  generation (`403 operator_block`), but `odw lookup block` cannot set one yet: it takes GitHub and GitLab accounts
-  only (numeric ids), not Bitbucket UUIDs (a `bitbucket:{uuid}` form is a planned follow-up). To stop Bitbucket
-  generations, turn `ODW_BITBUCKET_LOOKUP` off.
+  public lookup" does not apply to a Bitbucket-only account. The operator can stop an account from generating its
+  report with `odw lookup block bitbucket:{uuid}` (the account UUID, with or without braces, any case; stored braced
+  and lower-case, as the lane keys it). From then on a generation answers `403 operator_block` without any request to
+  Bitbucket, a job already running fails without storing its result, and "Remove me" cannot lift the block.
+  `odw lookup unblock bitbucket:{uuid}` lifts it, `odw lookup list` shows the block list; block and unblock are audited
+  (`lookup.block` / `lookup.unblock`, detail `provider`, target the UUID without braces). The block does not delete a
+  report the account already holds on its claim: the account holder deletes it with "Delete my account" or unclaim.
+  To stop every Bitbucket generation, turn `ODW_BITBUCKET_LOOKUP` off.
 - **Delete and export.** Unclaim, "Delete my account" and the export cover the Bitbucket claim and its copies like any
   other claim. The audit row of a generation is `lookup.generate` (target: the user id, detail: the year).
 - **Sign-in lifetime.** The report is read with the access token of the Bitbucket sign-in, which Bitbucket lets expire
@@ -524,7 +528,13 @@ repositories with the most commits. Organizations are refused.
   "not found" as for an account that does not exist. The block list holds only GitHub's numeric account id and
   survives "Delete everything" (wiping the data must not undo an opt-out). A CDN in front of the instance may keep
   serving a copy of a report for up to 10 minutes after the block (`s-maxage=600`) unless the operator purges it. See
-  [env-reference.md](env-reference.md#public-username-lookup).
+  [env-reference.md](env-reference.md#public-username-lookup). `odw lookup list` prints the block list (provider,
+  account id, reason, time). The page `/privacy/erasure` (linked from the lookup pages) tells people how to do this:
+  with OAuth sign-in on, "Remove me from the public lookup" on `/me` blocks their own account without the operator;
+  otherwise, and for anyone who cannot sign in, it shows the operator's contact from `ODW_OPERATOR_CONTACT` (an email
+  address or a page), or a neutral text when none is set, and links the operator's privacy policy (`ODW_PRIVACY_URL`)
+  when set. ODW does not publish a privacy policy itself: [hosted/](hosted/) holds drafts that need legal review and
+  the operator's own details first.
 - **No rankings.** A report shows the account's own totals, named as GitHub's counts, and marks lists that GitHub cut
   short as partial. It never ranks, compares or scores anyone.
 

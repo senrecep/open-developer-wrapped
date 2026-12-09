@@ -39,6 +39,15 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Added
 
+- `odw lookup block|unblock <provider>:<id>` names the lookup lane and the account id in one argument, and blocks a
+  Bitbucket account by its account UUID (`odw lookup block bitbucket:{uuid}`), which stops its own-token report
+  generation (`403 operator_block`). `odw lookup list [--provider <id>]` prints the block list. Works with the lookup
+  flags off; block and unblock are audited as before.
+- With `ODW_PUBLIC_LOOKUP=on` only: an erasure page at `/privacy/erasure`, linked from the lookup pages, explaining
+  how to opt out (by signing in, or by asking the operator). Optional `ODW_OPERATOR_CONTACT` (email address or https
+  URL) and `ODW_PRIVACY_URL` (link to the operator's published privacy policy) show on it; unset, the page shows a
+  neutral text and the lookup marker is unchanged. Draft privacy policy, subprocessor list and erasure text for
+  hosted operators in `docs/hosted/` (drafts: they need legal review before publication).
 - With `ODW_PUBLIC_LOOKUP=on`, expiring GitLab and Bitbucket sign-in tokens are now refreshed server-side before a
   user's own-token read (the GitLab report refresh, the Bitbucket report job) instead of asking the user to sign in
   again after about two hours. One refresh per account runs at a time across the web and worker processes, the new
