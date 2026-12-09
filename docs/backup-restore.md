@@ -157,6 +157,27 @@ CI runs `scripts/restore-drill.sh` against the built image: it backs up an insta
 names, modes, same-day replacement, retention, damaged files) are covered by `packages/db/src/lifecycle.test.ts`. Run the drill on
 your own setup once after installing, and again after you change volumes or overlays.
 
+### Hosted mode
+
+With the public lookup, OAuth sign-in and the audit log on (`ODW_PUBLIC_LOOKUP=on`, `ODW_PUBLIC_SIGNUP=on`,
+`ODW_AUDIT` on), a backup also holds the claimed and published lookup reports, the audit log and the users' sign-in
+tokens, sealed with the master key like provider credentials. The in-process drill
+`apps/server/src/read-e2e/restore-drill.test.ts` ("hosted mode") checks that after `odw restore` with the same key
+file:
+
+- a user's claimed report and its public `/u/<slug>` page read back unchanged, and the user's session from before
+  the backup still works;
+- the audit log is still append-only (an `UPDATE` or `DELETE` on `audit_events` is refused) while new audited actions
+  are added;
+- a refresh with the user's own token works, so the sealed sign-in token opens with the copied key file;
+- a restore whose key file holds a different key is refused before anything is written, and the message names the
+  missing key id (`odw backup verify` lists the key ids a backup needs as `credential key ids`).
+
+To run the same drill on your own hosted setup, restore the latest backup into a scratch data directory with a copy
+of the key file (and any rotation files), start an instance on it that is not reachable from outside, sign in as a
+test user, and check that `/me` shows the claimed report, that a published page opens, and that a refresh succeeds.
+Then delete the scratch directory: it holds the same private data as the original.
+
 ## Backing up the key
 
 The key changes rarely: back it up at first start (the setup wizard asks you to confirm this), and again whenever you
