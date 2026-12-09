@@ -1,7 +1,7 @@
 // Optional worker_threads pool for card PNG rendering (P1.5-e, ODW_RENDER_WORKERS > 0; default 0 renders inline as
 // before). Bounded: at most `size` workers and `maxQueue` waiting jobs (beyond that a render is refused at once);
 // each job has a deadline, after which its worker is terminated and replaced; a crashed worker fails only its own job
-// and is replaced. Repeated losses back off: the first replacement is immediate, then each consecutive loss without a
+// and is replaced (once any render has completed, a crash with a job in flight is not counted below). Repeated losses back off: the first replacement is immediate, then each consecutive loss without a
 // completed render in between waits twice as long (100 ms up to 30 s). After `maxFailures` consecutive losses (a worker
 // that cannot start, e.g. a missing module) the circuit opens: queued and new renders are refused with 'busy' (503)
 // and a single probe worker is started every `maxBackoffMs`; its first completed render closes the circuit. The server
@@ -73,6 +73,8 @@ export function createRenderPool(o: RenderPoolOptions): RenderPool {
   let spawned = 0;
   /** Worker losses since the last completed render. */
   let failures = 0;
+  /** Set by the first completed render: from then on the worker code is known to load, so a crash while a job runs is the input's doing. */
+  let proven = false;
   let circuitOpen = false;
 
   const spawn = (): Slot => {
@@ -85,6 +87,7 @@ export function createRenderPool(o: RenderPoolOptions): RenderPool {
       if (job === null || m.id !== job.id) return;
       finish(slot);
       // A completed render (even a reported failure) proves the worker runs: the loss streak and the circuit reset.
+      proven = true;
       healthy();
       if (m.png !== undefined) job.resolve(Buffer.from(m.png));
       else job.reject(new RenderPoolError('failed'));
@@ -100,7 +103,9 @@ export function createRenderPool(o: RenderPoolOptions): RenderPool {
       slot.timer = null;
       slot.job = null;
       job?.reject(new RenderPoolError('crashed'));
-      failures += 1;
+      // A crash while rendering after the pool has completed a render is down to that input (anonymous callers can
+      // choose it): it fails the job and respawns, but must not feed the backoff or open the circuit for everyone.
+      if (job === null || !proven) failures += 1;
       replace();
     };
     worker.on('error', lost);

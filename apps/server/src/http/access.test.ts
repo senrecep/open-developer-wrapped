@@ -317,6 +317,8 @@ describe('route access with OAuth sign-in configured', () => {
         const cb = await probe(h, 'GET', `/api/auth/callback/${id}?code=fake-code&state=bogus-state`, cookie);
         expect(cb.status).toBe(302);
         expect(cb.headers.getSetCookie().some((c) => /session_token=[^;]/.test(c))).toBe(false);
+        // Only GET is a callback: a POST is not routed.
+        expect((await probe(h, 'POST', `/api/auth/callback/${id}`, cookie)).status).toBe(404);
       }
     }
     expect((h.handle.sqlite.prepare('SELECT count(*) AS n FROM session').get() as { n: number }).n).toBe(sessionsBefore);

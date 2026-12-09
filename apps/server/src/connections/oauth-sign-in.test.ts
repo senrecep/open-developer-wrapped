@@ -492,7 +492,9 @@ describe('OAuth sign-in: audit rows of the provider callback', () => {
       expect(r.status).toBeLessThan(500);
       expect(r.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(false);
     }
-    expect(loginRows(hh).length).toBeLessThanOrEqual(1);
+    const rows = loginRows(hh);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'denied' });
     expect(stateRows(hh)).toBe(0);
     expect(countOf(hh, 'session')).toBe(0);
   });

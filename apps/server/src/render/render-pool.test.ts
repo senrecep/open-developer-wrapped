@@ -62,6 +62,27 @@ describe('render pool', () => {
     await expect(p.render('throw', {})).rejects.toMatchObject({ kind: 'failed' });
   });
 
+  it('does not open the circuit for repeated job-time crashes once a render has completed', async () => {
+    const opened: number[] = [];
+    const p = pool({ size: 1, maxQueue: 4, maxFailures: 3, baseBackoffMs: 10, onCircuitOpen: (n) => opened.push(n) });
+    expect(text(await p.render('first', {}))).toBe('png:first');
+    for (let i = 0; i < 8; i++) await expect(p.render('crash', {})).rejects.toMatchObject({ kind: 'crashed' });
+    expect(opened).toEqual([]);
+    expect(p.stats().circuitOpen).toBe(false);
+    expect(text(await p.render('after', {}))).toBe('png:after');
+  });
+
+  it('close() while a respawn is scheduled starts no worker afterwards', async () => {
+    const missing = new URL('../test-support/fixtures/no-such-render-worker.mjs', import.meta.url);
+    const p = pool({ workerUrl: missing, size: 1, maxFailures: 10, baseBackoffMs: 300, maxBackoffMs: 300 });
+    // Two losses: the first replacement is immediate, the second is scheduled 300 ms out.
+    await until(() => p.stats().spawned === 2 && p.stats().workers === 0);
+    await p.close();
+    const spawned = p.stats().spawned;
+    await pause(700);
+    expect(p.stats()).toMatchObject({ spawned, workers: 0 });
+  });
+
   it('rejects pending and new jobs once closed', async () => {
     const p = createRenderPool({ workerUrl: FAKE, size: 1, maxQueue: 2, timeoutMs: 2000 });
     const running = expect(p.render('hang', {})).rejects.toMatchObject({ kind: 'closed' });
