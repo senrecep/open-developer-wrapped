@@ -64,7 +64,8 @@ Commands:
       Public lookup opt-out: delete every stored snapshot of the account and refuse future lookups of it (they
       answer "not found"). <login> works while the server still maps it to an account id (as long as a stored
       report of that login is kept: up to 24 hours after a lookup of the current year, up to 30 days for a past
-      year); otherwise give the numeric account id with --id. The default reason is subject_request.
+      year) and, for block, only when it was resolved in the last 10 minutes; otherwise give the numeric account
+      id with --id. The default reason is subject_request.
   lookup unblock <login> | --id <id>
       Lift a block set with lookup block.
   restore <file> [--yes]
@@ -293,6 +294,12 @@ function lookupSubjectId(
   return { id: row.externalId, resolvedAt: row.resolvedAt };
 }
 
+/**
+ * `odw lookup block <login>` blocks through a login mapping only this young: an older one may name an account that has
+ * since renamed (and its login been taken), so the operator confirms the id with --id.
+ */
+const LOOKUP_BLOCK_LOGIN_MAX_AGE_MS = 10 * 60_000;
+
 /** `odw lookup block|unblock`: the public lookup's opt-out, audited (lookup.block / lookup.unblock). */
 function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): number {
   const { values, positionals } = parseArgs({
@@ -316,6 +323,11 @@ function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): numbe
       ).map((r) => r.id);
     const subject = lookupSubjectId(store, positionals[0], values.id, now, claimedIds);
     const externalId = subject.id;
+    if (sub === 'block' && subject.resolvedAt !== undefined && Date.parse(now) - Date.parse(subject.resolvedAt) > LOOKUP_BLOCK_LOGIN_MAX_AGE_MS) {
+      throw new CliError(
+        `this login was resolved to account ${externalId} at ${subject.resolvedAt}, more than 10 minutes ago; check the account, then block it with --id ${externalId}`,
+      );
+    }
     if (subject.resolvedAt !== undefined) write(io.stdout, `Login resolved to account ${externalId} at ${subject.resolvedAt}.\n`);
     const logger = createLogger({ level: 'error', destination: { write: (s: string) => write(io.stderr, s) } });
     const audit = createAuditLog({ sqlite: handle.sqlite, logger, enabled: loadConfig(io.env, io.cwd).config.capabilities.audit });

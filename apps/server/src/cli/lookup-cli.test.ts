@@ -85,6 +85,27 @@ describe('odw lookup block / unblock', () => {
     withDb((h) => expect(count(h, 'lookup_block')).toBe(0));
   });
 
+  it('a login mapping resolved more than 10 minutes ago does not block: it asks for --id and prints the id as a hint', async () => {
+    withDb((h) => {
+      seed(h);
+      createLookupStore(h.sqlite).putLogin({ ...LOOKUP_PROVIDER, login: 'octocat', kind: 'user', externalId: OCTOCAT_ID, resolvedAt: iso(-10 * 60_000 - 1), expiresAt: iso(3600_000) });
+    });
+    const refused = await run(['lookup', 'block', 'octocat']);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain('--id');
+    expect(refused.stderr).toContain(OCTOCAT_ID);
+    expect(refused.stderr).toContain(iso(-10 * 60_000 - 1));
+    withDb((h) => {
+      expect(count(h, 'lookup_block')).toBe(0);
+      expect(count(h, 'lookup_snapshot')).toBe(1);
+    });
+    // Exactly 10 minutes old still blocks by login.
+    withDb((h) =>
+      createLookupStore(h.sqlite).putLogin({ ...LOOKUP_PROVIDER, login: 'octocat', kind: 'user', externalId: OCTOCAT_ID, resolvedAt: iso(-10 * 60_000), expiresAt: iso(3600_000) }),
+    );
+    expect((await run(['lookup', 'block', 'octocat'])).code).toBe(0);
+  });
+
   it('blocks by account id with a reason, without any stored login', async () => {
     const res = await run(['lookup', 'block', '--id', '42', '--reason', 'operator']);
     expect(res.code).toBe(0);
