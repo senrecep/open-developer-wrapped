@@ -52,3 +52,16 @@ export function createGithubProvider(app: GithubAppOptions = {}): ProviderFactor
 export const githubProvider: ProviderFactory = createGithubProvider();
 
 export default githubProvider;
+export {
+  LOOKUP_MIN_YEAR,
+  LOOKUP_PROVIDER,
+  LOOKUP_TOP_REPOSITORIES,
+  canonicalLogin,
+  fetchPublicContributions,
+  lookupRange,
+  publicProfileUrl,
+  type LookupBudget,
+  type PublicContributionAggregate,
+  type PublicLookupRequest,
+  type PublicLookupResult,
+} from './lookup.js';
