@@ -15,6 +15,10 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
 });
 
+// The child runs server sources that need a TypeScript transform (parameter properties), not just type stripping.
+// Node 26 removed --experimental-transform-types; there tsx does the transform.
+const TS_TRANSFORM = process.allowedNodeEnvironmentFlags.has('--experimental-transform-types') ? ['--experimental-transform-types'] : ['--import', 'tsx'];
+
 interface Ready {
   dbPath: string;
   jobId: string;
@@ -26,7 +30,7 @@ describe('worker process: graceful SIGTERM', () => {
   it('hands the running job back, keeps its cursor, spends no attempt and exits within the shutdown timeout', async () => {
     const child = spawn(
       process.execPath,
-      ['--conditions=@odw/source', '--experimental-transform-types', '--no-warnings', '--import', './src/test-support/child/register.mjs', './src/test-support/child/sigterm-worker.ts'],
+      ['--conditions=@odw/source', ...TS_TRANSFORM, '--no-warnings', '--import', './src/test-support/child/register.mjs', './src/test-support/child/sigterm-worker.ts'],
       { cwd: SERVER_DIR, env: { PATH: process.env.PATH ?? '' }, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     cleanups.push(() => child.kill('SIGKILL'));
