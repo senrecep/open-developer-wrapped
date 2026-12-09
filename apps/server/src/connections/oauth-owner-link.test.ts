@@ -23,7 +23,7 @@ vi.mock('better-auth', async (importOriginal) => {
   return { ...mod, betterAuth };
 });
 
-const [GH] = LOGIN_PROVIDER_IDS;
+const [GH, GL] = LOGIN_PROVIDER_IDS;
 const clients: LoginProviderClient[] = [{ id: GH, clientId: 'gh-client-id', clientSecret: 'gh-client-secret' }];
 
 let h: LifecycleHarness | undefined;
@@ -64,5 +64,20 @@ describe('OAuth account create hook', () => {
       .run('public-user', 'octocat', 'octocat@example.com', now, now, 'user');
     await ctx.internalAdapter.createAccount({ userId: 'public-user', providerId: GH, accountId: '6' });
     expect(accounts()).toEqual([...before, { userId: 'public-user', providerId: GH }]);
+  });
+
+  it('refuses a GitLab account on the owner user with OWNER_OAUTH_REFUSED too (P3)', async () => {
+    const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
+    captured.instances.length = 0;
+    const gl: LoginProviderClient[] = [{ id: GL, clientId: 'gl-client-id', clientSecret: 'gl-client-secret' }];
+    h = createLifecycleHarness({ secure: true, auth: { socialProviders: socialProvidersConfig(gl, { signUp: true }), tokenCipher: oauthTokenCipher(keyring) } });
+    await h.signIn();
+    setupState.complete(h.handle.db, 'UTC');
+    const ownerId = (h.handle.sqlite.prepare(`SELECT id FROM "user" WHERE role = 'owner'`).get() as { id: string }).id;
+    const accounts = () => h!.handle.sqlite.prepare('SELECT user_id AS userId, provider_id AS providerId FROM account ORDER BY created_at').all();
+    const before = accounts();
+    const ctx = await captured.instances.at(-1)!.$context;
+    expect(await codeOf(ctx.internalAdapter.createAccount({ userId: ownerId, providerId: GL, accountId: '5' }))).toBe('OWNER_OAUTH_REFUSED');
+    expect(accounts()).toEqual(before);
   });
 });

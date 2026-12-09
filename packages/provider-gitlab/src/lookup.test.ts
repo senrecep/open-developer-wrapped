@@ -178,6 +178,31 @@ describe('fetchPublicEvents', () => {
     expect(http.sent.filter((s) => s.url.pathname.endsWith('/events'))).toHaveLength(3);
   });
 
+  it('bounds an in-flight page by the time budget: a page that hangs ends the read as partial (or unavailable when nothing was read)', async () => {
+    // A page that answers only when its signal aborts, as a stalled connection would.
+    const hanging = (firstPageHangs: boolean): HttpClient => {
+      const base = fake({ events: (p) => ({ bodyText: JSON.stringify([push('2026-01-05T00:00:00Z', 1)]), headers: { 'x-next-page': String(p + 1) } }) });
+      return {
+        send(req, signal) {
+          const page = Number(req.url.searchParams.get('page'));
+          if (req.url.pathname.endsWith('/events') && (firstPageHangs || page >= 2)) {
+            return new Promise<HttpResponse>((_resolve, reject) => {
+              if (signal?.aborted) reject(signal.reason as Error);
+              signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+            });
+          }
+          return base.send(req, signal);
+        },
+      };
+    };
+    const t0 = Date.now();
+    const r = ok(await run(hanging(false), { timeBudgetMs: 200 }));
+    expect(r.aggregate.coverage.partial).toBe(true);
+    expect(r.aggregate.totals.commits).toBe(1);
+    expect(await run(hanging(true), { timeBudgetMs: 200 })).toEqual({ kind: 'unavailable' });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
   it('treats a next page that does not move forward as cut short (no loop)', async () => {
     const http = fake({ events: () => ({ bodyText: '[]', headers: { 'x-next-page': '1' } }) });
     expect(ok(await run(http)).aggregate.coverage.partial).toBe(true);

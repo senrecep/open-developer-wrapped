@@ -505,3 +505,62 @@ describe('OAuth sign-in: audit rows of the provider callback', () => {
     expect(countOf(hh, 'session')).toBe(0);
   });
 });
+
+// P3: the GitLab sign-in gets every guard the GitHub one has; the paths are provider-neutral, these pin it.
+describe('OAuth sign-in: the same guards for GitLab (P3)', () => {
+  it('sets the state cookie as __Host- with PKCE S256 and asks for exactly read_user openid profile, never read_api', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GL, callbackURL: '/' });
+    expect(start.status).toBe(200);
+    const cookies = start.headers.getSetCookie();
+    const stateCookie = cookies.find((c) => c.startsWith('__Host-odw.state='));
+    expect(stateCookie).toBeDefined();
+    expect(stateCookie).toMatch(/;\s*Secure/i);
+    expect(stateCookie).toMatch(/;\s*Path=\//i);
+    expect(stateCookie).toMatch(/;\s*HttpOnly/i);
+    expect(stateCookie).not.toMatch(/Domain=/i);
+    for (const c of cookies) expect(c.startsWith('__Host-odw.')).toBe(true);
+    const u = new URL(((await start.json()) as { url: string }).url);
+    expect(u.origin).toBe('https://gitlab.com');
+    expect(u.searchParams.get('scope')).toBe('read_user openid profile');
+    expect(u.searchParams.get('scope')).not.toContain('read_api');
+    expect(u.searchParams.get('code_challenge_method')).toBe('S256');
+  });
+
+  it('refuses the start before setup is complete: 403 OWNER_SETUP_PENDING, no cookie, no state row', async () => {
+    const { h: hh } = harness({ signUp: true, owner: false });
+    seedOwner(hh, { complete: false });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GL, callbackURL: '/' });
+    expect(start.status).toBe(403);
+    expect(((await start.json()) as { code?: string }).code).toBe('OWNER_SETUP_PENDING');
+    expect(start.headers.getSetCookie()).toEqual([]);
+    expect(countOf(hh, 'verification')).toBe(0);
+  });
+
+  it('never links to the owner by email: a GitLab profile with the owner email becomes a separate user', async () => {
+    const { h: hh } = harness({ signUp: true, owner: false });
+    await hh.signIn();
+    completeSetup(hh);
+    state.identity = { id: 31, login: 'octocat', email: ADMIN.email, accessToken: 'glpat-owner-lookalike' };
+    const { callback } = await signInWith(hh, GL);
+    expect(callback.status).toBe(302);
+    const accounts = accountsOf(hh);
+    const owner = accounts.find((a) => a.providerId === 'credential');
+    const oauth = accounts.find((a) => a.providerId === GL);
+    expect(oauth).toBeDefined();
+    expect(oauth!.userId).not.toBe(owner!.userId);
+    expect(oauth!.role).toBe('user');
+    expect(accounts.filter((a) => a.userId === owner!.userId).map((a) => a.providerId)).toEqual(['credential']);
+  });
+
+  it('fails closed with 503 audit_unavailable when the state row cannot be looked up', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GL, callbackURL: '/' });
+    const st = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    hh.handle.sqlite.exec('ALTER TABLE verification RENAME TO verification_unavailable');
+    const cb = await hh.get(`/api/auth/callback/${GL}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(start.headers.getSetCookie()));
+    expect(cb.status).toBe(503);
+    expect(await cb.json()).toEqual({ error: 'audit_unavailable' });
+    expect(countOf(hh, 'session')).toBe(0);
+  });
+});

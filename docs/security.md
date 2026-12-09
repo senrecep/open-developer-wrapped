@@ -315,7 +315,7 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
 - **GitLab lane (`ODW_GITLAB_LOOKUP=on`).** gitlab.com only, read with no `Authorization`, `Private-Token` or cookie
   header, so only public events can be counted (`apps/server/src/lookup/service-gitlab.test.ts`). It has its own
   service (gate, breaker, cooldowns) and shares the store, the bot check and every daily quota with the GitHub lane,
-  so it adds no capacity. A read is bounded by 20 pages of 100 events and 12 seconds; a capped read is stored as
+  so it adds no capacity. A read is bounded by 20 pages of 100 events and 12 seconds, a page in flight included; a capped read is stored as
   `partial` and kept fresh for 1 hour. A `429` opens that lane's breaker for `Retry-After`, else until `RateLimit-Reset`, else 60 seconds. A
   GitLab own-token refresh first checks the token with `GET /oauth/token/info` and uses it only when every scope is
   in `read_user openid profile`, sends it only as `Authorization: Bearer` to gitlab.com, resolves a rename with

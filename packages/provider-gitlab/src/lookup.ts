@@ -185,9 +185,9 @@ function authHeaders(token: string | null): Record<string, string> {
 
 type Sent = { res: HttpResponse } | { failed: true };
 
-async function get(req: PublicEventsRequest, url: URL): Promise<Sent> {
+async function get(req: PublicEventsRequest, url: URL, signal: AbortSignal = req.signal): Promise<Sent> {
   try {
-    return { res: await req.http.send({ method: 'GET', url, headers: authHeaders(req.token) }, req.signal) };
+    return { res: await req.http.send({ method: 'GET', url, headers: authHeaders(req.token) }, signal) };
   } catch (err) {
     if (req.signal.aborted) throw err;
     return { failed: true };
@@ -304,7 +304,17 @@ export async function fetchPublicEvents(req: PublicEventsRequest): Promise<Publi
       url.searchParams.set('sort', 'asc');
       url.searchParams.set('per_page', String(EVENTS_PER_PAGE));
       url.searchParams.set('page', String(page));
-      const sent = await get(req, url);
+      // The time budget also bounds the page in flight: a stalled page ends the read at the budget, not at the
+      // caller's (longer) request timeout.
+      const remainingMs = Math.max(1, timeBudgetMs - (clock() - started));
+      const budgetSignal = AbortSignal.timeout(remainingMs);
+      const sent = await get(req, url, AbortSignal.any([req.signal, budgetSignal]));
+      if ('failed' in sent && budgetSignal.aborted) {
+        // What was read so far is a lower bound; with nothing read there is no report to show.
+        if (pages === 0) return { kind: 'unavailable' };
+        coverage.partial = true;
+        break;
+      }
       pages += 1;
       if ('failed' in sent) return { kind: 'unavailable' };
       budget = headerBudget(sent.res) ?? budget;

@@ -164,7 +164,7 @@ the GitHub route above (same statuses, headers, caches, limits and bot check), w
   counted from events (pushed commits, merge requests opened, approvals, issues opened), not GitLab's own totals.
   There is no private-contribution count and no repository list; both are listed in `unavailable`, never shown as 0.
   Nothing is ranked.
-- **Budget.** One lookup reads at most 20 pages within 12 seconds. A feed cut short by either limit is stored with
+- **Budget.** One lookup reads at most 20 pages within 12 seconds of event reading; a page still loading when the 12 seconds run out is abandoned. A feed cut short by either limit is stored with
   `basis.partial: true` (every figure is a lower bound, labelled "at least") and kept fresh for 1 hour only. An empty
   page does not end the read; the next page from `x-next-page` (or the `Link` header) does.
 - **Retention.** GitLab keeps events for about three years. A period that starts earlier carries
