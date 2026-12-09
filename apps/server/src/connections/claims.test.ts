@@ -351,3 +351,28 @@ describe('audit', () => {
     expect(count(w, `SELECT count(*) AS n FROM lookup_block WHERE reason = 'self'`)).toBe(0);
   });
 });
+
+describe('page marker', () => {
+  it('lists the configured providers by server label and the claims flag; noindex on /me and /u', async () => {
+    const w = setup();
+    const page = await w.h.get('/login');
+    const html = await page.text();
+    expect(html).toMatch(/<meta name="odw-sign-in" content="on" data-providers="[^"]+" data-claims="on" \/>/);
+    expect(html).not.toContain('gh-client');
+    for (const path of ['/me', '/me/settings', '/u/AAAAAAAAAAAAAAAAAAAAAA']) expect((await w.h.get(path)).headers.get('x-robots-tag'), path).toBe('noindex');
+    w.h.close();
+    world = undefined;
+    const off = setup({ lookup: false });
+    expect(await (await off.h.get('/login')).text()).toContain('data-claims="off"');
+  });
+
+  it('is absent without OAuth sign-in (the self-host default)', async () => {
+    const h = createLifecycleHarness({});
+    try {
+      expect(await (await h.get('/login')).text()).not.toContain('odw-sign-in');
+      expect((await h.get('/me')).headers.get('x-robots-tag')).toBeNull();
+    } finally {
+      h.close();
+    }
+  });
+});

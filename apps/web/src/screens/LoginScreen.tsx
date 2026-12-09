@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { Navigate, useNavigate } from "react-router";
+import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { track } from "../analytics";
 import { api, authClient, SIGN_IN_UNREACHABLE, signInErrorMessage } from "../api-client";
 import { useAsync } from "../components/useAsync";
+import { startSocialSignIn } from "../me/api";
+import { readSignInMarker, safeCallbackPath, signInErrorText } from "../me/model";
 import { ErrorText, Field, onSubmit } from "../ui";
 
 export function LoginScreen() {
@@ -12,6 +14,10 @@ export function LoginScreen() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // OAuth sign-in (the server's odw-sign-in marker lists the configured providers; absent, nothing below renders).
+  const [params] = useSearchParams();
+  const signInMarker = readSignInMarker();
+  const oauthError = signInMarker.enabled ? signInErrorText(params.get("error")) : null;
 
   if (status.status === "ok" && !status.value.setupComplete) return <Navigate to="/setup" replace />;
   // Offered only once a passkey is enrolled (GET /api/setup/status says so; a one-bit disclosure, docs/security.md).
@@ -32,6 +38,18 @@ export function LoginScreen() {
       // A network failure rejects instead of answering: never leave the buttons disabled without a message.
       setError(SIGN_IN_UNREACHABLE);
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function social(provider: string) {
+    setBusy(true);
+    setError(null);
+    track("login_start");
+    try {
+      await startSocialSignIn(provider, safeCallbackPath(params.get("next") ?? "/me"));
+    } catch {
+      setError("Sign-in with this provider is not available right now. Try again in a moment.");
       setBusy(false);
     }
   }
@@ -57,6 +75,21 @@ export function LoginScreen() {
   return (
     <div className="stack">
       <h1>Log in</h1>
+      {oauthError !== null && (
+        <p role="alert" className="error" data-sign-in-error="">
+          {oauthError}
+        </p>
+      )}
+      {signInMarker.enabled && (
+        <section className="stack auth-step" aria-label="Sign in with a provider account">
+          {signInMarker.providers.map((p) => (
+            <button key={p.id} type="button" className="btn" disabled={busy} onClick={() => void social(p.id)}>
+              Sign in with {p.name}
+            </button>
+          ))}
+          <p className="muted">Read-only: this instance can read your public profile, never write to your account.</p>
+        </section>
+      )}
       <section className="stack auth-step">
         <form className="stack" onSubmit={onSubmit(signIn)}>
           <Field label="Email" type="email" autoComplete="username webauthn" required value={email} onChange={(e) => setEmail(e.target.value)} />

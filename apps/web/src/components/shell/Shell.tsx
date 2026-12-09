@@ -13,6 +13,11 @@ const PublicPage = lazy(() => import("../../public/PublicPage").then((m) => ({ d
 // The public lookup pages (ODW_PUBLIC_LOOKUP) load only on /lookup routes, which exist only when the server marks the page.
 const LookupFormPage = lazy(() => import("../../lookup/LookupScreens").then((m) => ({ default: m.LookupFormPage })));
 const LookupReportPage = lazy(() => import("../../lookup/LookupScreens").then((m) => ({ default: m.LookupReportPage })));
+const MeHomePage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeHomePage })));
+const MeReportPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeReportPage })));
+const MeSettingsPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeSettingsPage })));
+const UserPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.UserPage })));
+const ME_PAGES = { home: MeHomePage, report: MeReportPage, settings: MeSettingsPage, user: UserPage } as const;
 
 /** Keeps the layout chrome on screen while a route chunk loads: a quiet status line, no spinner. */
 function RouteSuspense({ children }: { children: ReactNode }) {
@@ -269,6 +274,21 @@ export function LookupLayout({ page }: { page: "form" | "report" }) {
   return (
     <main id="main" tabIndex={-1} className="public-main">
       <RouteSuspense>{page === "form" ? <LookupFormPage /> : <LookupReportPage />}</RouteSuspense>
+    </main>
+  );
+}
+
+/**
+ * A signed-in public user's pages and published reports (OAuth sign-in on, P2): /me, /me/report/:year, /me/settings
+ * and /u/:slug. No app chrome, like the lookup.
+ */
+export function MeLayout({ page }: { page: keyof typeof ME_PAGES }) {
+  const Page = ME_PAGES[page];
+  return (
+    <main id="main" tabIndex={-1} className="public-main">
+      <RouteSuspense>
+        <Page />
+      </RouteSuspense>
     </main>
   );
 }

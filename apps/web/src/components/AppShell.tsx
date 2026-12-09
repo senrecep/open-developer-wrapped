@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 import { Navigate } from "react-router";
 import { api, ApiError, type Me } from "../api-client";
 import { LoadingState } from "../ui/primitives";
+import { readSignInMarker } from "../me/model";
 import { useAsync } from "./useAsync";
 
 /** The signed-in user, provided by the outermost SessionGate so nested gates do not fetch /api/me again. */
@@ -30,6 +31,8 @@ function SessionLoader({ children }: { children: (me: Me) => ReactNode }) {
       return { me: await api.me() };
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return { redirect: "/login" as const };
+      // A signed-in public user (OAuth sign-in on) is not the owner: their home is /me, not the owner's screens.
+      if (e instanceof ApiError && e.status === 403 && readSignInMarker().enabled) return { redirect: "/me" as const };
       throw e;
     }
   }, []);

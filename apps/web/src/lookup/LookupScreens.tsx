@@ -332,7 +332,7 @@ export function LookupReportPage() {
   );
 }
 
-function LookupReport({ report, stale }: { report: LookupViewModel; stale: boolean }) {
+export function LookupReport({ report, stale }: { report: LookupViewModel; stale: boolean }) {
   const c = report.contributions;
   const p = report.providerCounts;
   const name = report.providerName;
