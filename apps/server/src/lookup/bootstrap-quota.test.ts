@@ -81,13 +81,25 @@ describe('lookup quota alarm wiring', () => {
     expect(lines.join('\n')).not.toContain(SYNTHETIC_LOOKUP_TOKEN);
   });
 
-  it('unset uses the 30 % default; ODW_LOOKUP_QUOTA_ALARM=off logs nothing', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(
-      async () => new Response(lookupUserBody('octocat', Number(OCTOCAT_ID), { limit: 5000, remaining: 1200, resetAt: '2099-01-01T00:00:00Z' }), { status: 200 }),
-    );
+  it('unset uses the 30 % default, without a sink sends nothing but the provider request; ODW_LOOKUP_QUOTA_ALARM=off logs nothing', async () => {
+    // 1500 of 5000 is exactly 30 % (not below it): no warning; 1450 (29 %) warns. That pins the default to 30 %, not
+    // 25 % or 31 %. Both stay above the 20 % floor, so both lookups reach the provider.
+    let remaining = 1500;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(lookupUserBody('octocat', Number(OCTOCAT_ID), { limit: 5000, remaining, resetAt: '2099-01-01T00:00:00Z' }), { status: 200 }));
     const s = await boot(LOOKUP_ENV);
-    expect((await httpSend(s.port, 'GET', `/api/lookup/${P}/octocat`)).status).toBe(200);
+    const thisYear = new Date().getUTCFullYear();
+    expect((await httpSend(s.port, 'GET', `/api/lookup/${P}/octocat?year=${thisYear}`)).status).toBe(200);
+    expect(events('lookup.quota_low')).toHaveLength(0);
+    remaining = 1450;
+    expect((await httpSend(s.port, 'GET', `/api/lookup/${P}/octocat?year=${thisYear - 1}`)).status).toBe(200);
     expect(events('lookup.quota_low')).toHaveLength(1);
+    // ODW_ANALYTICS_SINK unset: the alarm fired, yet every request the server sent went to the provider's API (no
+    // analytics forward to any other host).
+    const hosts = fetchSpy.mock.calls.map(([input]) => new URL(input instanceof Request ? input.url : String(input)).origin);
+    expect(hosts.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(hosts)).toEqual(new Set([new URL(LOOKUP_PROVIDER.instance).origin]));
 
     await s.close();
     servers.splice(servers.indexOf(s), 1);

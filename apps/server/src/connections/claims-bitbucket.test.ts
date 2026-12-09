@@ -19,14 +19,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
 import { gitlabLookupAdapter } from '../lookup/adapters.js';
 import { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } from '../lookup/bitbucket-adapter.js';
-import { createLookupService } from '../lookup/service.js';
+import { createLookupService, OWN_BUSY_RETRY_SECONDS } from '../lookup/service.js';
 import { OWN_REPORT_JOB_ROUTES } from '../http/access.js';
 import { GENERATE_LIMIT_PER_MIN, ReportJobs } from '../http/report-jobs.js';
 import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, socialProvidersConfig, SYNTHETIC_EMAIL_DOMAIN, type LoginProviderClient } from '../providers.js';
 import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
 import { BB_EXAMPLE_UUID, BB_OTHER_UUID, BB_SCOPES_HEADER, fakeBitbucketHttp, type FakeBitbucketHttp } from '../test-support/fixtures/bitbucket-lookup.js';
 import { fakeGitlabHttp } from '../test-support/fixtures/gitlab-lookup.js';
-import { fakeLookupHttp, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN } from '../test-support/fixtures/lookup.js';
+import { fakeLookupHttp, lookupUserBody, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN, type FakeLookupHttp } from '../test-support/fixtures/lookup.js';
 import { oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
 import { createLifecycleHarness, jarFrom, type LifecycleHarness } from '../test-support/lifecycle.js';
 import { createLoginTokenReader } from './login-tokens.js';
@@ -57,6 +57,8 @@ const clients: LoginProviderClient[] = [
 interface World {
   h: LifecycleHarness;
   bb: FakeBitbucketHttp;
+  /** The GitHub lane's fake provider (cold lookups and claim refreshes). */
+  gh: FakeLookupHttp;
   clock: { t: number };
 }
 let world: World | undefined;
@@ -65,10 +67,13 @@ afterEach(() => {
   world = undefined;
 });
 
-async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: ReportJobs } = {}): Promise<World> {
+/** `concurrency`: the lanes' shared gate size; own-token reads get a quarter of it (4: one own-token read at a time). */
+async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: ReportJobs; concurrency?: number } = {}): Promise<World> {
   const on = o.bitbucket !== false;
   const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
   const bb = fakeBitbucketHttp();
+  const gh = fakeLookupHttp();
+  const gate = o.concurrency !== undefined ? { concurrency: o.concurrency } : {};
   const clock = { t: Date.parse('2026-06-01T00:00:00.000Z') };
   const bitbucketLogin = on ? await bitbucketSignInConfig({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, signUp: true, http: bb }) : undefined;
   const h = createLifecycleHarness({
@@ -90,10 +95,10 @@ async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: Report
         now: () => new Date(clock.t),
       };
       const lookup = [
-        createLookupService({ ...base, http: fakeLookupHttp(), token: SYNTHETIC_LOOKUP_TOKEN }),
+        createLookupService({ ...base, http: gh, token: SYNTHETIC_LOOKUP_TOKEN, limits: gate }),
         createLookupService({ ...base, adapter: gitlabLookupAdapter, http: fakeGitlabHttp(), token: null }),
       ];
-      const ownLookup = on ? [createLookupService({ ...base, adapter: bitbucketLookupAdapter, http: bb, token: null, limits: { providerTimeoutMs: BITBUCKET_PROVIDER_TIMEOUT_MS } })] : [];
+      const ownLookup = on ? [createLookupService({ ...base, adapter: bitbucketLookupAdapter, http: bb, token: null, limits: { providerTimeoutMs: BITBUCKET_PROVIDER_TIMEOUT_MS, ...gate } })] : [];
       return {
         lookup,
         ...(ownLookup.length > 0 ? { ownLookup } : {}),
@@ -104,7 +109,7 @@ async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: Report
   });
   await h.signIn();
   if (o.complete !== false) setupState.complete(h.handle.db, 'UTC');
-  world = { h, bb, clock };
+  world = { h, bb, gh, clock };
   return world;
 }
 
@@ -481,6 +486,82 @@ describe('own report generation', () => {
     expect((await generate(w, alice.jar)).status).toBe(503);
     expect(w.bb.sent.length).toBe(n);
     expect(w.h.handle.sqlite.prepare('SELECT year, fetched_at FROM lookup_claim_report ORDER BY year').all()).toEqual(before);
+  });
+});
+
+/** Polls until `cond` holds (a request reached a fake provider); fails after about a second. */
+async function until(cond: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
+  expect(cond()).toBe(true);
+}
+
+const storedReports = (w: World, userId: string) =>
+  (w.h.handle.sqlite.prepare('SELECT count(*) AS n FROM lookup_claim_report WHERE user_id = ?').get(userId) as { n: number }).n;
+
+describe('a full own-token gate answers busy over HTTP', () => {
+  it(`refresh: 503 {"error":"busy"} with Retry-After ${OWN_BUSY_RETRY_SECONDS}, no provider request, nothing stored`, async () => {
+    expect(OWN_BUSY_RETRY_SECONDS).toBe(5);
+    const w = await setup({ concurrency: 4 });
+    const claimFor = (userId: string, id: number) =>
+      w.h.handle.sqlite
+        .prepare('INSERT INTO lookup_claim (user_id, provider, instance, external_id, login, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(userId, GITHUB.provider, GITHUB.instance, String(id), 'octocat', new Date().toISOString());
+    const first = await ghSignIn(w.h, 4101);
+    claimFor(first.userId, 4101);
+    const second = await ghSignIn(w.h, 4102);
+    claimFor(second.userId, 4102);
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    w.gh.answer(async () => {
+      await hold;
+      return { bodyText: lookupUserBody('octocat', 4101) };
+    });
+    const sentBefore = w.gh.sent.length;
+    const inFlight = w.h.post(`/api/me/report/${YEAR}/refresh`, {}, first.jar);
+    try {
+      // The first refresh holds the lane's only own-token slot.
+      await until(() => w.gh.sent.length === sentBefore + 1);
+      const busy = await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, second.jar);
+      expect(busy.status).toBe(503);
+      expect(busy.headers.get('retry-after')).toBe('5');
+      expect(await busy.json()).toEqual({ error: 'busy', retryAfterSeconds: 5 });
+      expect(w.gh.sent.length).toBe(sentBefore + 1);
+      expect(storedReports(w, second.userId)).toBe(0);
+    } finally {
+      release();
+    }
+    expect((await inFlight).status).toBe(200);
+    expect(storedReports(w, first.userId)).toBe(1);
+  });
+
+  it(`generate: the job fails busy with retryAfterSeconds ${OWN_BUSY_RETRY_SECONDS}, no provider request, nothing stored`, async () => {
+    const w = await setup({ concurrency: 4 });
+    // Both sign in before the hold: the sign-in reads the same fake provider.
+    const alice = await bbSignIn(w);
+    const bob = await bbSignIn(w, BB_OTHER_UUID, 'example-user-2');
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    w.bb.override(() => hold.then(() => ({ status: 503 })));
+    const sentBefore = w.bb.sent.length;
+    let aliceJob = '';
+    try {
+      const a = await generate(w, alice.jar);
+      expect(a.status).toBe(202);
+      aliceJob = ((await a.json()) as { jobId: string }).jobId;
+      // Alice's job holds the lane's only own-token slot.
+      await until(() => w.bb.sent.length > sentBefore);
+      const held = w.bb.sent.length;
+      const b = await generate(w, bob.jar);
+      expect(b.status).toBe(202);
+      const failed = await settle(w, bob.jar, ((await b.json()) as { jobId: string }).jobId);
+      expect(failed).toEqual({ status: 'failed', year: YEAR, error: 'busy', retryAfterSeconds: 5 });
+      expect(w.bb.sent.length).toBe(held);
+      expect(storedReports(w, bob.userId)).toBe(0);
+    } finally {
+      release();
+      w.bb.override(null);
+    }
+    expect((await settle(w, alice.jar, aliceJob))['status']).toBe('failed');
   });
 });
 

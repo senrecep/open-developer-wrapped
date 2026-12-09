@@ -62,7 +62,8 @@ export interface LookupLaneStatus {
   /**
    * The last budget the provider reported for this lane's cold lookups (the instance token, or anonymous reads), kept
    * after its reset; null before the first. Own-token refreshes never change it. `low`: below the quota alarm
-   * threshold (false when the alarm is off).
+   * threshold and the reported reset not yet passed (false when the alarm is off; without a usable reset time, as
+   * observed).
    */
   quota: { remaining: number; limit: number; resetAt: string | null; observedAt: string; low: boolean } | null;
   /** Breaker of cold lookups. */

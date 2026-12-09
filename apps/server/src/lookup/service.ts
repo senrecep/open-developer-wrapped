@@ -40,6 +40,7 @@ export interface LookupLimits {
   unauthorizedOpenMs: number;
   partialFreshMs: number;
   pruneEveryMs: number;
+  quotaAlarmMinGapMs: number;
 }
 
 const MINUTE = 60_000;
@@ -74,6 +75,11 @@ export const LOOKUP_LIMITS: Readonly<LookupLimits> = {
   /** A report cut short by the request or time budget (labelled partial) is fetched again sooner. */
   partialFreshMs: HOUR,
   pruneEveryMs: 10 * MINUTE,
+  /**
+   * Shortest time between two quota alarms of one lane (ODW_LOOKUP_QUOTA_ALARM): a provider whose rate-limit window
+   * is short (gitlab.com resets every minute) would otherwise warn, and send `provider_quota`, once a window.
+   */
+  quotaAlarmMinGapMs: 15 * MINUTE,
 };
 
 /** Async semaphore with a bounded queue and a bounded wait (GateFullError either way). */
@@ -194,6 +200,8 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   let lastQuota: { budget: LookupBudget; observedAt: string } | null = null;
   const seenOpen = { breaker: false, own: false };
   let alarmFired: { resetAt: number | null } | null = null;
+  // When the alarm last fired (warning and analytics event together), for limits.quotaAlarmMinGapMs.
+  let lastAlarmAt: number | null = null;
   const quotaAlarm = deps.quotaAlarm ?? null;
   const closing = new AbortController();
 
@@ -238,10 +246,18 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   const belowAlarm = (b: LookupBudget): boolean =>
     quotaAlarm !== null && b.limit > 0 && b.remaining < ('percent' in quotaAlarm ? (b.limit * quotaAlarm.percent) / 100 : quotaAlarm.remaining);
 
+  /** A reset time the provider reported that was still ahead when `observedAt` was seen, else null (no usable reset). */
+  const usableReset = (b: LookupBudget, observedAt: number): number | null => {
+    const reset = b.resetAt === null ? Number.NaN : Date.parse(b.resetAt);
+    return Number.isFinite(reset) && reset > observedAt ? reset : null;
+  };
+
   /**
    * A budget the provider reported for a cold lookup. The alarm fires once when it is below the threshold, then stays
    * quiet until the reset it reported has passed (a late answer of the same window that reports more never re-arms
-   * it), or, without a usable reset time, until a budget above the threshold is seen.
+   * it), or, without a usable reset time, until a budget above the threshold is seen. Two alarms of this lane are at
+   * least limits.quotaAlarmMinGapMs apart: a low budget seen sooner leaves the alarm armed, so the first one seen
+   * after the gap fires.
    */
   function observeBudget(b: LookupBudget): void {
     const at = now();
@@ -252,8 +268,9 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     const low = belowAlarm(b);
     if (alarmFired !== null && (alarmFired.resetAt !== null ? t >= alarmFired.resetAt : !low)) alarmFired = null;
     if (!low || alarmFired !== null) return;
-    const reset = b.resetAt === null ? Number.NaN : Date.parse(b.resetAt);
-    alarmFired = { resetAt: Number.isFinite(reset) && reset > t ? reset : null };
+    if (lastAlarmAt !== null && t - lastAlarmAt < limits.quotaAlarmMinGapMs) return;
+    alarmFired = { resetAt: usableReset(b, t) };
+    lastAlarmAt = t;
     logger.warn(
       { event: 'lookup.quota_low', provider: adapter.provider, remaining: b.remaining, limit: b.limit, resetAt: b.resetAt },
       adapter.tokenName === null ? 'the anonymous lookup quota is running low' : `the lookup quota of ${adapter.tokenName} is running low`,
@@ -264,6 +281,16 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       // Best-effort: analytics never affects a lookup.
     }
   }
+
+  /**
+   * Whether the last budget seen is still below the alarm threshold at `t`: no longer once the reset it reported has
+   * passed (the provider has refilled it since; it is only stale). Without a usable reset time it stays as observed.
+   */
+  const lowNow = (q: { budget: LookupBudget; observedAt: string }, t: number): boolean => {
+    if (!belowAlarm(q.budget)) return false;
+    const reset = usableReset(q.budget, Date.parse(q.observedAt));
+    return reset === null || t < reset;
+  };
 
   const breakerStatus = (openUntil: number, t: number): LookupBreakerStatus =>
     openUntil > t ? { state: 'open', openUntil: iso(openUntil) } : { state: 'closed', openUntil: null };
@@ -601,7 +628,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       return {
         provider: adapter.provider,
         instance: adapter.instance,
-        quota: q === null ? null : { remaining: q.budget.remaining, limit: q.budget.limit, resetAt: q.budget.resetAt, observedAt: q.observedAt, low: belowAlarm(q.budget) },
+        quota: q === null ? null : { remaining: q.budget.remaining, limit: q.budget.limit, resetAt: q.budget.resetAt, observedAt: q.observedAt, low: lowNow(q, t) },
         breaker: breakerStatus(breaker.openUntil, t),
         ownBreaker: breakerStatus(ownBreaker.openUntil, t),
       };

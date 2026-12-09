@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, DEFAULT_FILTERED_MODE_THRESHOLD, loadConfig } from './config.js';
+import { ConfigError, DEFAULT_FILTERED_MODE_THRESHOLD, loadConfig, loadLookupConfig } from './config.js';
 import { DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
 import { DEFAULT_PROVIDER_IDS, providerEnvName, SELF_MANAGED_CAPABLE } from './providers.js';
@@ -421,5 +422,27 @@ describe('loadConfig', () => {
       expect(() => loadConfig({ ODW_OWNER_PROFILE_SLUG: 'Secret-Value' }, '/')).not.toThrow(/Secret-Value/);
       expect(() => loadConfig({ ODW_PROCESS_ROLE: 'Secret-Value' }, '/')).not.toThrow(/Secret-Value/);
     });
+  });
+});
+
+describe('docker compose passes unset variables as empty strings (F1)', () => {
+  // Every `NAME: ${NAME:-}` entry of docker/compose.yaml: compose sets each of them, empty when the shell has no value.
+  const compose = readFileSync(new URL('../../../docker/compose.yaml', import.meta.url), 'utf8');
+  const names = [...compose.matchAll(/^\s+((?:ODW|APP)_[A-Z0-9_]+): \$\{\1:-\}$/gm)].map((m) => m[1] as string);
+  const empty = Object.fromEntries(names.map((n) => [n, '']));
+
+  it('passes the hosted-mode variables through', () => {
+    expect(names).toEqual(expect.arrayContaining(['ODW_PUBLIC_LOOKUP', 'ODW_PUBLIC_SIGNUP', 'ODW_GITHUB_LOOKUP_TOKEN', 'ODW_LOOKUP_QUOTA_ALARM', 'ODW_ANALYTICS_SINK', 'ODW_AUDIT']));
+    expect(names).not.toContain('ODW_PROCESS_ROLE');
+  });
+
+  it('every empty value reads exactly as unset: same configuration, secrets and warnings as an empty environment', () => {
+    expect(loadConfig(empty, '/srv/odw')).toEqual(loadConfig({}, '/srv/odw'));
+  });
+
+  it('the lookup configuration too: empty optional lookup variables are their defaults', () => {
+    const required = { ODW_GITHUB_LOOKUP_TOKEN: 'synthetic-lookup-token', ODW_TURNSTILE: 'off' };
+    const secure = { secure: false };
+    expect(loadLookupConfig({ ...empty, ...required }, secure)).toEqual(loadLookupConfig(required, secure));
   });
 });

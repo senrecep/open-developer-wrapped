@@ -166,7 +166,9 @@ describe('restore drill (real server)', () => {
     tmp = tempDir('odw-restore-hosted-');
     const root = tmp.dir;
     const [GH] = LOGIN_PROVIDER_IDS;
-    const YEAR = 2026;
+    // A completed year by the server's own (system) clock: always within the lookup's year range, whatever day the
+    // drill runs, and its report no longer changes, so every step reads the same year's copy.
+    const YEAR = new Date().getUTCFullYear() - 1;
     const P = LOOKUP_PROVIDER.provider;
     const userToken = `synthetic-oauth-${randomBytes(8).toString('hex')}`;
     const oauth: FakeOAuthState = { identity: { id: Number(OCTOCAT_ID), login: 'octocat', email: null, accessToken: userToken }, tokenRequests: [] };

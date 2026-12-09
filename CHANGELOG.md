@@ -11,6 +11,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Changed
 
+- `docker/compose.yaml` now passes the hosted-mode variables (`ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, the sign-in
+  apps, Turnstile, analytics, audit and their tuning) from `docker/.env` to the server, and the split overlay's worker
+  now gets `ODW_DB_BUSY_TIMEOUT_MS` too. Left unset, each reaches the server empty, which means unset: features stay off.
 - **Behavior change:** the account role is renamed: the instance owner's role is now `owner` (it was `admin`), and
   any other account has the role `user` (it was `member`; no release creates one). The session payload
   (`GET /api/auth/get-session`) reports `"role": "owner"` for the account created by the setup wizard or
@@ -37,10 +40,11 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 ### Added
 
 - Lookup quota alarm and breaker logs, only with `ODW_PUBLIC_LOOKUP=on`: `ODW_LOOKUP_QUOTA_ALARM` (default `30%`,
-  `off`, a percentage or a count) logs one `lookup.quota_low` warning per rate-limit window when a lookup lane's
-  remaining provider budget drops below it, and with the Umami sink also sends the server event `provider_quota`. Each
+  `off`, a percentage or a count) logs one `lookup.quota_low` warning per rate-limit window, and at most one per lane every 15 minutes, when a lookup
+  lane's remaining provider budget drops below it, and with the Umami sink also sends the server event `provider_quota`. Each
   lookup breaker opening and closing is logged once. `GET /api/owner/health` adds a `lookup` key with each lane's
-  last-seen quota and breaker states; with the public lookup off the answer is unchanged.
+  last-seen quota (`low` turns `false` once the reported reset time has passed) and breaker states; with the public
+  lookup off the answer is unchanged.
 - Sign-in for public users and claimed reports (P2), only with OAuth sign-in and, for claims, the public lookup
   configured: `/login` shows a "Sign in with ..." button per configured provider (from the server's page marker, no
   provider list in the bundle) and honest texts for `?error=` codes. A signed-in user's home `/me` claims the

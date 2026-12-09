@@ -120,21 +120,58 @@ describe('lookup quota alarm', () => {
     expect(lines(e, 'lookup.quota_low')).toHaveLength(1);
     budget(e, 4000, 'not-a-date');
     await e.service.lookup(req('n2'));
+    // Re-armed, but the last alarm is less than the minimum gap ago: quiet, and still armed afterwards.
     budget(e, 1400, 'not-a-date');
     await e.service.lookup(req('n3'));
+    expect(lines(e, 'lookup.quota_low')).toHaveLength(1);
+    e.clock.advance(LOOKUP_LIMITS.quotaAlarmMinGapMs);
+    await e.service.lookup(req('n4'));
     expect(lines(e, 'lookup.quota_low')).toHaveLength(2);
+    expect(e.events).toHaveLength(2);
   });
 
-  it('an absolute threshold counts remaining requests; off logs nothing; no sink means no analytics call', async () => {
+  it('a short rate-limit window (one minute, as on gitlab.com) warns at most once per minimum gap', async () => {
+    expect(LOOKUP_LIMITS.quotaAlarmMinGapMs).toBe(15 * 60_000);
+    const e = setup();
+    const start = e.clock.now().getTime();
+    // A fresh one-minute window every minute, each reporting 1400 of 5000 (below 30 %, above the 20 % floor).
+    for (let minute = 0; minute <= 30; minute++) {
+      e.clock.advance(minute === 0 ? 0 : 60_000);
+      budget(e, 1400, new Date(e.clock.now().getTime() + 60_000).toISOString());
+      expect((await e.service.lookup(req(`w${minute}`))).kind).toBe('ok');
+    }
+    const warned = lines(e, 'lookup.quota_low');
+    // Minutes 0, 15 and 30: never two alarms (warning and analytics event) less than 15 minutes apart.
+    // Each warning names its window's reset (window start + 1 minute).
+    expect(warned.map((w) => Date.parse(String(w['resetAt'])) - 60_000 - start)).toEqual([0, 15 * 60_000, 30 * 60_000]);
+    expect(e.events).toHaveLength(3);
+  });
+
+  it('an absolute threshold at or above the limit the provider reports warns on every window (still once per gap)', async () => {
+    const e = setup({ quotaAlarm: { remaining: 5000 } });
+    budget(e, 4999);
+    await e.service.lookup(req('octocat'));
+    expect(lines(e, 'lookup.quota_low')).toHaveLength(1);
+    expect(e.service.status?.().quota).toMatchObject({ remaining: 4999, limit: 5000, low: true });
+  });
+
+  it('an absolute threshold counts remaining requests; off logs nothing; only a lane with a sink forwards the alarm', async () => {
     const abs = setup({ quotaAlarm: { remaining: 100 } }, false);
     budget(abs, 1150);
     await abs.service.lookup(req('octocat'));
     expect(lines(abs, 'lookup.quota_low')).toHaveLength(0);
     // A lane whose limit is 500: 99 remaining is below 100.
     abs.http.answer((login) => ({ bodyText: lookupUserBody(login, Number(OCTOCAT_ID), { limit: 500, remaining: 99, resetAt: '2026-06-01T01:00:00Z' }) }));
-    await abs.service.lookup(req('a1'));
+    expect((await abs.service.lookup(req('a1'))).kind).toBe('ok');
+    // Without a sink the warning is still logged and the lookup still answers. The control: the same alarm on a lane
+    // with a sink forwards exactly one provider_quota. (That no request leaves the server without a sink is checked
+    // end to end in bootstrap-quota.test.ts.)
     expect(lines(abs, 'lookup.quota_low')).toHaveLength(1);
-    expect(abs.events).toEqual([]);
+    const sunk = setup({ quotaAlarm: { remaining: 100 } });
+    sunk.http.answer((login) => ({ bodyText: lookupUserBody(login, Number(OCTOCAT_ID), { limit: 500, remaining: 99, resetAt: '2026-06-01T01:00:00Z' }) }));
+    expect((await sunk.service.lookup(req('a1'))).kind).toBe('ok');
+    expect(lines(sunk, 'lookup.quota_low')).toHaveLength(1);
+    expect(sunk.events).toEqual([{ name: 'provider_quota', provider: LOOKUP_PROVIDER.provider, remaining: 99 }]);
 
     const off = setup({ quotaAlarm: null });
     budget(off, 10);
@@ -156,6 +193,28 @@ describe('lookup quota alarm', () => {
 });
 
 describe('lookup breaker transitions and status', () => {
+  it('status: quota.low turns false once the reported reset has passed; without a usable reset it stays as observed', async () => {
+    const e = setup();
+    const resetAt = new Date(e.clock.now().getTime() + 10 * 60_000).toISOString();
+    budget(e, 1400, resetAt);
+    await e.service.lookup(req('octocat'));
+    expect(e.service.status?.().quota).toMatchObject({ remaining: 1400, resetAt, low: true });
+    e.clock.advance(10 * 60_000 - 1);
+    expect(e.service.status?.().quota?.low).toBe(true);
+    e.clock.advance(1);
+    // The provider has refilled the budget since: the snapshot is kept (remaining as last seen), but no longer low.
+    expect(e.service.status?.().quota).toMatchObject({ remaining: 1400, resetAt, low: false });
+
+    // No reset time, or one already past when the budget was seen (the alarm treats both as unknown, too).
+    for (const unusable of [() => 'not-a-date', (t: number) => new Date(t - 1).toISOString()]) {
+      const n = setup();
+      budget(n, 1400, unusable(n.clock.now().getTime()));
+      await n.service.lookup(req('octocat'));
+      n.clock.advance(24 * 60 * 60_000);
+      expect(n.service.status?.().quota?.low).toBe(true);
+    }
+  });
+
   it('logs open and close once each, with the reason; the status shows the breaker and the last-seen quota', async () => {
     const e = setup({ limits: { cooldownMs: 0, breakerFailures: 2 } });
     budget(e, 4200);
