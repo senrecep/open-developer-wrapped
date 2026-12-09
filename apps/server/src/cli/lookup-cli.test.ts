@@ -72,6 +72,7 @@ describe('odw lookup block / unblock', () => {
     withDb(seed);
     const blocked = await run(['lookup', 'block', 'OctoCat']);
     expect(blocked).toMatchObject({ code: 0, stderr: '' });
+    expect(blocked.stdout).toContain(`Login resolved to account ${OCTOCAT_ID} at ${iso(0)}.`);
     expect(blocked.stdout).toContain(`Blocked account ${OCTOCAT_ID}`);
     withDb((h) => {
       expect(count(h, 'lookup_snapshot')).toBe(0);

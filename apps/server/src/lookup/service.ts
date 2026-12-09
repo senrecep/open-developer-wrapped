@@ -3,10 +3,10 @@
 //
 // Order of the checks (cheap and local first, the provider last):
 //   validate (route) -> login resolution, block, cache -> challenge token shape -> per-client quota already used up
-//   (read only, so an over-quota client causes no siteverify call) -> Turnstile siteverify (fail-closed) -> join a
-//   lookup already in flight -> per-client DB quota (counted) -> per-login cooldown -> circuit breaker and upstream
-//   budget -> global DB quota (counted only for a lookup that can start) -> bounded gate -> audit row (fail-closed)
-//   -> one provider request.
+//   (read only, so an over-quota client causes no siteverify call) -> Turnstile siteverify (fail-closed) -> per-client
+//   DB quota (counted, also for a request that joins a lookup already in flight) -> join a lookup in flight ->
+//   per-login cooldown -> circuit breaker and upstream budget -> bounded gate -> circuit breaker again -> global DB
+//   quota (counted only for a lookup that reaches the provider) -> audit row (fail-closed) -> one provider request.
 // Whenever a cold lookup cannot run and a stale snapshot exists, the stale snapshot is served instead.
 import { createHash } from 'node:crypto';
 import type { LookupSnapshotRow, LookupStore, LookupSubjectKey } from '@odw/db';
@@ -236,11 +236,10 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     const etag = lookupEtag(payloadJson);
     const current = year >= at.getUTCFullYear();
     const staleUntil = plus(at, current ? limits.currentStaleMs : limits.pastYearMs);
-    // The login -> account mapping lives as long as the longest snapshot it leads to, so a cached year stays
-    // reachable (the payload names the login as it was at fetchedAt). A later cold lookup re-resolves it.
-    const previous = store.getLogin(KEY, login, fetchedAt);
-    const keep = previous !== null && previous.externalId === r.externalId && previous.expiresAt > staleUntil ? previous.expiresAt : staleUntil;
-    store.putLogin({ ...KEY, login, kind: 'user', externalId: r.externalId, resolvedAt: fetchedAt, expiresAt: keep });
+    // The login -> account mapping lives only as long as a current-year snapshot is fresh: a login can be renamed
+    // or reused, and an expired mapping is re-resolved by a cold lookup instead of serving the old account's report
+    // under the new holder's login.
+    store.putLogin({ ...KEY, login, kind: 'user', externalId: r.externalId, resolvedAt: fetchedAt, expiresAt: plus(at, limits.currentFreshMs) });
     store.putSnapshot({
       ...KEY,
       externalId: r.externalId,
@@ -265,6 +264,9 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
         // A breaker opened while this lookup waited in the gate.
         const blocked = upstreamBlocked(at);
         if (blocked !== null) return blocked as ColdOutcome;
+        // The instance's daily quota counts only a lookup that reaches the provider (not gate or breaker refusals).
+        const global = store.hit('global', at.toISOString(), DAY);
+        if (global.count > deps.dailyLimit) return { kind: 'unavailable', retryAfterSeconds: secondsUntil(at, global.resetAt, 3600) };
         const entry: AuditEntry = deps.audit.begin({ action: 'lookup.cold', target: { kind: 'lookup_subject' } });
         let r: PublicLookupResult;
         try {
@@ -381,12 +383,13 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
 
       const flightKey = `${login}\u0000${year}`;
       const settle = (out: ColdOutcome): LookupOutcome => (out.kind === 'unavailable' ? orStale(out) : out);
-      const inFlight = flights.get(flightKey);
-      if (inFlight !== undefined) return settle(await inFlight);
 
-      // Quota in the database per client address (keyed hash), per day.
+      // Quota in the database per client address (keyed hash), per day; a request joining a lookup in flight counts too.
       const client = store.hit(clientKey, iso, DAY);
       if (client.count > limits.perClientPerDay) return orStale({ kind: 'rate_limited', retryAfterSeconds: secondsUntil(at, client.resetAt, 3600) });
+
+      const inFlight = flights.get(flightKey);
+      if (inFlight !== undefined) return settle(await inFlight);
 
       const last = cooldown.get(flightKey);
       if (last !== undefined && at.getTime() - last < limits.cooldownMs) {
@@ -394,10 +397,6 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       }
       const blocked = upstreamBlocked(at);
       if (blocked !== null) return orStale(blocked);
-
-      // The instance's daily quota counts only lookups that would start now (not those refused above).
-      const global = store.hit('global', iso, DAY);
-      if (global.count > deps.dailyLimit) return orStale({ kind: 'unavailable', retryAfterSeconds: secondsUntil(at, global.resetAt, 3600) });
 
       cooldown.set(flightKey, at.getTime());
       const flight = cold(login, year).finally(() => flights.delete(flightKey));

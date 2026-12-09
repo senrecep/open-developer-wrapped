@@ -103,10 +103,13 @@ describe('lookup service: cold path and cache', () => {
     expect(await e.service.lookup(req({ login: 'nobody-here', challenge: undefined }))).toEqual({ kind: 'challenge_required' });
   });
 
-  it('serves the current year fresh for 6 h, then refreshes; while a refresh cannot run it serves the stale copy', async () => {
+  it('serves the current year fresh for 6 h; a stale copy is served only while the login mapping is still valid', async () => {
     const e = setup();
     const first = await e.service.lookup(req());
-    e.clock.advance(LOOKUP_LIMITS.currentFreshMs + 1);
+    // A lookup of another year 5 h later renews the login mapping (a fresh resolution).
+    e.clock.advance(5 * HOUR);
+    await e.service.lookup(req({ year: 2025 }));
+    e.clock.advance(LOOKUP_LIMITS.currentFreshMs - 5 * HOUR + 1);
     // No challenge: the stale copy is served, marked stale, without a provider call.
     expect(await e.service.lookup(req({ challenge: undefined }))).toMatchObject({ kind: 'ok', stale: true, etag: first.kind === 'ok' ? first.etag : '' });
     // Provider down: still the stale copy.
@@ -117,12 +120,32 @@ describe('lookup service: cold path and cache', () => {
     expect(await e.service.lookup(req({ challenge: undefined }))).toEqual({ kind: 'challenge_required' });
   });
 
-  it('keeps a past year for 30 days', async () => {
+  it('keeps a past year snapshot for 30 days, but its login mapping only for the fresh window', async () => {
     const e = setup();
     await e.service.lookup(req({ year: 2025 }));
-    e.clock.advance(29 * 24 * HOUR);
+    e.clock.advance(LOOKUP_LIMITS.currentFreshMs - 1);
     expect(await e.service.lookup(req({ year: 2025, challenge: undefined }))).toMatchObject({ kind: 'ok', stale: false });
     expect(e.http.sent).toHaveLength(1);
+    e.clock.advance(2);
+    expect(await e.service.lookup(req({ year: 2025, challenge: undefined }))).toEqual({ kind: 'challenge_required' });
+    expect(e.handle.sqlite.prepare('SELECT COUNT(*) AS n FROM lookup_snapshot').get()).toEqual({ n: 1 });
+  });
+
+  it('re-resolves an expired login mapping: a login now held by another account does not serve the old snapshot', async () => {
+    const e = setup();
+    const first = await e.service.lookup(req());
+    expect(first.kind).toBe('ok');
+    // The login was renamed away and reused by another account.
+    e.http.answer((login) => ({ bodyText: lookupUserBody(login, 999_001) }));
+    e.clock.advance(LOOKUP_LIMITS.currentFreshMs + 1);
+    // Mapping expired: no cache hit, not even the stale copy of the old account.
+    expect(await e.service.lookup(req({ challenge: undefined }))).toEqual({ kind: 'challenge_required' });
+    const second = await e.service.lookup(req());
+    expect(second).toMatchObject({ kind: 'ok', stale: false });
+    expect(report(second)).toMatchObject({ account: { login: 'octocat' } });
+    expect(first.kind === 'ok' && second.kind === 'ok' && second.etag).not.toBe(first.kind === 'ok' ? first.etag : '');
+    expect(e.http.sent).toHaveLength(2);
+    expect(createLookupStore(e.handle.sqlite).getLogin(LOOKUP_PROVIDER, 'octocat', e.clock.now().toISOString())?.externalId).toBe('999001');
   });
 });
 
@@ -167,6 +190,47 @@ describe('lookup service: abuse controls', () => {
     const out = await e.service.lookup(req({ login: 'a2', clientKey: '192.0.2.9' }));
     expect(out.kind).toBe('unavailable');
     expect(out.kind === 'unavailable' && out.retryAfterSeconds).toBeGreaterThan(3000);
+  });
+
+  it('a request joining a lookup in flight still counts against its client quota', async () => {
+    const e = setup({ limits: { perClientPerDay: 2 } });
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    e.http.answer(async () => {
+      await hold;
+      return { bodyText: lookupUserBody() };
+    });
+    const leader = e.service.lookup(req({ clientKey: '192.0.2.50' }));
+    await new Promise((r) => setTimeout(r, 10));
+    const joiners = [1, 2, 3].map(() => e.service.lookup(req({ clientKey: '192.0.2.51' })));
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    expect((await leader).kind).toBe('ok');
+    expect((await Promise.all(joiners)).map((o) => o.kind)).toEqual(['ok', 'ok', 'rate_limited']);
+    expect(e.http.sent).toHaveLength(1);
+    expect(e.handle.sqlite.prepare("SELECT count FROM lookup_quota WHERE key = 'client:h-192.0.2.51'").get()).toEqual({ count: 3 });
+  });
+
+  it('the global quota counts only lookups that reach the provider, not gate or breaker refusals', async () => {
+    const e = setup({ dailyLimit: 100, limits: { concurrency: 1, queue: 0, cooldownMs: 0, breakerFailures: 1 } });
+    const global = () => e.handle.sqlite.prepare("SELECT count FROM lookup_quota WHERE key = 'global'").get();
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    e.http.answer(async () => {
+      await hold;
+      return { status: 502 };
+    });
+    const first = e.service.lookup(req({ login: 'q1' }));
+    await new Promise((r) => setTimeout(r, 10));
+    // Gate full: refused without touching the provider or the global counter.
+    expect(await e.service.lookup(req({ login: 'q2' }))).toEqual({ kind: 'unavailable', retryAfterSeconds: 5 });
+    expect(global()).toEqual({ count: 1 });
+    release();
+    expect((await first).kind).toBe('unavailable');
+    // The breaker is open now: refused without counting.
+    expect((await e.service.lookup(req({ login: 'q3' }))).kind).toBe('unavailable');
+    expect(global()).toEqual({ count: 1 });
+    expect(e.http.sent).toHaveLength(1);
   });
 
   it('per-login cooldown: one cold lookup per login and year per minute, whoever asks', async () => {

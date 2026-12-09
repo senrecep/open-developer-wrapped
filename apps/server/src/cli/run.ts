@@ -263,12 +263,21 @@ export function purgeCredentials(handle: DatabaseHandle): { deleted: number; con
   return { ...result, walCheckpoint: walCheckpointStatus(checkpointTruncate(sqlite)) };
 }
 
-/** Account id of a lookup subject: `--id` as given, or the login the server resolved recently (no network call). */
-function lookupSubjectId(store: ReturnType<typeof createLookupStore>, login: string | undefined, id: string | undefined, now: string): string {
+/**
+ * Account id of a lookup subject: `--id` as given, or the login the server resolved recently (no network call; a
+ * mapping expires with the 6 h fresh window because logins can be renamed or reused). `resolvedAt` is set only for a
+ * login, so the operator sees how old the mapping is before blocking.
+ */
+function lookupSubjectId(
+  store: ReturnType<typeof createLookupStore>,
+  login: string | undefined,
+  id: string | undefined,
+  now: string,
+): { id: string; resolvedAt?: string } {
   if ((login === undefined) === (id === undefined)) throw new CliError('give either <login> or --id <id>', 64);
   if (id !== undefined) {
     if (!/^[1-9][0-9]{0,19}$/.test(id)) throw new CliError('--id must be a numeric account id', 64);
-    return id;
+    return { id };
   }
   const canonical = canonicalLogin(login as string);
   if (canonical === null) throw new CliError('invalid login', 64);
@@ -276,7 +285,7 @@ function lookupSubjectId(store: ReturnType<typeof createLookupStore>, login: str
   if (row === null || row.externalId === null) {
     throw new CliError('this login has no known account id; give the numeric account id with --id');
   }
-  return row.externalId;
+  return { id: row.externalId, resolvedAt: row.resolvedAt };
 }
 
 /** `odw lookup block|unblock`: the public lookup's opt-out, audited (lookup.block / lookup.unblock). */
@@ -294,7 +303,9 @@ function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): numbe
   try {
     const store = createLookupStore(handle.sqlite);
     const now = (io.now ?? (() => new Date()))().toISOString();
-    const externalId = lookupSubjectId(store, positionals[0], values.id, now);
+    const subject = lookupSubjectId(store, positionals[0], values.id, now);
+    const externalId = subject.id;
+    if (subject.resolvedAt !== undefined) write(io.stdout, `Login resolved to account ${externalId} at ${subject.resolvedAt}.\n`);
     const logger = createLogger({ level: 'error', destination: { write: (s: string) => write(io.stderr, s) } });
     const audit = createAuditLog({ sqlite: handle.sqlite, logger, enabled: loadConfig(io.env, io.cwd).config.capabilities.audit });
     let entry: AuditEntry;
