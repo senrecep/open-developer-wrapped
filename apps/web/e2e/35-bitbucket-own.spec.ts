@@ -171,13 +171,21 @@ test("/me: generate runs in the background (202, then polling) and the private r
   await audit(page);
 });
 
-test("/me: a Bitbucket-only claim never offers the lookup opt-out, even if the state says linked", async ({ page }) => {
+test("/me: a Bitbucket-only claim (server says not linked) offers no lookup opt-out", async ({ page }) => {
   await injectBitbucketSignInMarker(page);
-  await routeApi(page, "GET", "/api/me/claim", { body: { ...OWN_CLAIMED, linked: true } });
+  await routeApi(page, "GET", "/api/me/claim", { body: { ...OWN_CLAIMED, linked: false } });
   await page.goto("/me");
   await expect(page.locator(`[data-year="${BB_YEAR}"]`)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Public lookup of your account" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Remove me from the public lookup" })).toHaveCount(0);
+});
+
+test("/me: a user with GitHub and Bitbucket keeps the lookup opt-out even when every row is a Bitbucket copy", async ({ page }) => {
+  await injectBitbucketSignInMarker(page);
+  await routeApi(page, "GET", "/api/me/claim", { body: { ...OWN_CLAIMED, linked: true } });
+  await page.goto("/me");
+  await expect(page.locator(`[data-year="${BB_YEAR}"]`)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Public lookup of your account" })).toBeVisible();
 });
 
 test("/me: a complete read shows N/N repos; a failed job says what to do and nothing is stored", async ({ page }) => {

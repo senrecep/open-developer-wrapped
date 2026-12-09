@@ -124,8 +124,6 @@ export function MeHomePage() {
   } else {
     const s = state.value;
     const ownLane = s.ownLane != null;
-    // A Bitbucket-only user (every stored copy is the own-token lane's) has no public lookup entry to opt out of.
-    const ownLaneOnly = ownLane && s.claim !== null && s.reports.length > 0 && s.reports.every((r) => r.generate === true);
     body = (
       <>
         {ownLane && <GenerateSection years={s.years} busy={busy} onGenerate={(y) => void generate(y)} />}
@@ -216,7 +214,7 @@ export function MeHomePage() {
             </div>
           </section>
         )}
-        {s.linked && !ownLaneOnly && (
+        {s.linked && (
           <section className="stack me-section" aria-labelledby="me-lookup">
             <h2 id="me-lookup">Public lookup of your account</h2>
             {s.lookupBlock === null && (

@@ -120,8 +120,13 @@ export class ReportJobs {
     void Promise.resolve()
       .then(task)
       .then(finish, (err: unknown) => {
-        this.#onError(err);
+        // Release the slots first: a throwing error hook must not leave this user and account busy until restart.
         finish({ kind: 'failed', error: 'unavailable' });
+        try {
+          this.#onError(err);
+        } catch {
+          // The hook only logs; nothing else to do.
+        }
       });
     return { kind: 'started', jobId };
   }

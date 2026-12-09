@@ -134,4 +134,16 @@ describe('ReportJobs', () => {
     expect(errors).toHaveLength(1);
     expect(jobs.running).toBe(0);
   });
+  it('a throwing error hook still releases the user and account slots', async () => {
+    const jobs = new ReportJobs({
+      onError: () => {
+        throw new Error('hook failed');
+      },
+    });
+    jobs.start('alice', 'k1', 2026, () => Promise.reject(new Error('boom')));
+    await tick();
+    await tick();
+    expect(jobs.running).toBe(0);
+    expect(jobs.start('alice', 'k1', 2027, () => Promise.resolve({ kind: 'done' } as ReportJobOutcome)).kind).toBe('started');
+  });
 });
