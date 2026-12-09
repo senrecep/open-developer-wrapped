@@ -140,6 +140,12 @@ export interface LookupServiceDeps {
   limits?: Partial<LookupLimits>;
 }
 
+/**
+ * Backoff after a refresh with the user's own token ended `unavailable` (capped by `cooldownMs`): short enough for a
+ * prompt retry after a provider hiccup, long enough that a failure the user can provoke cannot be looped.
+ */
+export const OWN_UNAVAILABLE_BACKOFF_MS = 10_000;
+
 const KEY: LookupSubjectKey = { provider: LOOKUP_PROVIDER.provider, instance: LOOKUP_PROVIDER.instance };
 const NOT_FOUND: LookupOutcome = { kind: 'not_found' };
 const ORGANIZATION: LookupOutcome = { kind: 'organization' };
@@ -183,6 +189,15 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   const openBreaker = (ms: number) => {
     breaker.openUntil = Math.max(breaker.openUntil, now().getTime() + ms);
     breaker.failures = 0;
+  };
+
+  /** One more consecutive upstream failure (cold lookups and own-token refreshes alike); opens the breaker at the limit. */
+  const countFailure = () => {
+    breaker.failures += 1;
+    if (breaker.failures >= limits.breakerFailures) {
+      openBreaker(limits.breakerOpenMs);
+      logger.warn({ event: 'lookup.breaker_open' }, 'provider lookups keep failing; cold lookups pause for a minute');
+    }
   };
 
   /** The reason a cold lookup may not start now, or null. */
@@ -322,11 +337,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: Math.ceil(limits.unauthorizedOpenMs / 1000) };
             case 'unavailable':
-              breaker.failures += 1;
-              if (breaker.failures >= limits.breakerFailures) {
-                openBreaker(limits.breakerOpenMs);
-                logger.warn({ event: 'lookup.breaker_open' }, 'provider lookups keep failing; cold lookups pause for a minute');
-              }
+              countFailure();
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: 30 };
           }
@@ -338,6 +349,55 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     } catch (err) {
       if (err instanceof GateFullError) return { kind: 'unavailable', retryAfterSeconds: 5 };
       throw err;
+    }
+  }
+
+  /** The provider requests of an own-token refresh; 'upstream_unavailable' is a provider failure (counted by the caller). */
+  async function ownUpstream(req: OwnFetchRequest, at: Date): Promise<OwnFetchOutcome | 'upstream_unavailable'> {
+    const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
+    // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
+    // lookup, so nothing their token can see beyond the public profile reaches the report.
+    const fetchAs = (login: string) =>
+      fetchPublicContributions({ http: deps.http, token: req.token, login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+    let r: PublicLookupResult;
+    try {
+      r = await fetchAs(req.login);
+      // The stored login no longer names this account (renamed, or the old name now belongs to someone else): the
+      // current login is resolved by the numeric account id, which never changes, and fetched once more.
+      if (r.kind === 'not_found' || r.kind === 'organization' || (r.kind === 'ok' && r.externalId !== req.externalId)) {
+        const byId = await fetchLoginById({ http: deps.http, token: req.token, externalId: req.externalId, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+        switch (byId.kind) {
+          case 'ok':
+            if (byId.login === req.login) return { kind: 'mismatch' };
+            r = await fetchAs(byId.login);
+            break;
+          case 'not_found':
+            return { kind: 'mismatch' };
+          case 'rate_limited':
+            return { kind: 'rate_limited', retryAfterSeconds: byId.retryAfterSeconds };
+          case 'unauthorized':
+            return { kind: 'refused' };
+          default:
+            return 'upstream_unavailable';
+        }
+      }
+    } catch {
+      return 'upstream_unavailable';
+    }
+    switch (r.kind) {
+      case 'ok':
+        // Same account id as the claim, checked again after a rename lookup.
+        if (r.externalId !== req.externalId) return { kind: 'mismatch' };
+        return { kind: 'ok', login: r.login, ...project(r, req.year, at) };
+      case 'not_found':
+      case 'organization':
+        return { kind: 'mismatch' };
+      case 'rate_limited':
+        return { kind: 'rate_limited', retryAfterSeconds: r.retryAfterSeconds };
+      case 'unauthorized':
+        return { kind: 'refused' };
+      default:
+        return 'upstream_unavailable';
     }
   }
 
@@ -353,57 +413,30 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       const key = `own:${req.externalId}`;
       const until = cooldown.get(key);
       if (until !== undefined && until > at.getTime()) return { kind: 'rate_limited', retryAfterSeconds: Math.ceil((until - at.getTime()) / 1000) };
+      // The breaker shared with cold lookups: no provider call while it is open.
+      if (breaker.openUntil > at.getTime()) return { kind: 'unavailable' };
       cooldown.set(key, at.getTime() + limits.cooldownMs);
-      const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
-      // A provider failure is not the user's doing: the cooldown is lifted so they can try again at once.
+      // A provider failure is not necessarily the user's doing, so the full cooldown becomes a short backoff; it still
+      // throttles a failure the user can provoke (and each one counts toward the shared breaker).
       const unavailable = (): OwnFetchOutcome => {
-        cooldown.delete(key);
+        cooldown.set(key, now().getTime() + Math.min(limits.cooldownMs, OWN_UNAVAILABLE_BACKOFF_MS));
         return { kind: 'unavailable' };
       };
-      // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
-      // lookup, so nothing their token can see beyond the public profile reaches the report.
-      const fetchAs = (login: string) =>
-        fetchPublicContributions({ http: deps.http, token: req.token, login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
-      let r: PublicLookupResult;
+      let out: OwnFetchOutcome | 'upstream_unavailable';
       try {
-        r = await fetchAs(req.login);
-        // The stored login no longer names this account (renamed, or the old name now belongs to someone else): the
-        // current login is resolved by the numeric account id, which never changes, and fetched once more.
-        if (r.kind === 'not_found' || r.kind === 'organization' || (r.kind === 'ok' && r.externalId !== req.externalId)) {
-          const byId = await fetchLoginById({ http: deps.http, token: req.token, externalId: req.externalId, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
-          switch (byId.kind) {
-            case 'ok':
-              if (byId.login === req.login) return { kind: 'mismatch' };
-              r = await fetchAs(byId.login);
-              break;
-            case 'not_found':
-              return { kind: 'mismatch' };
-            case 'rate_limited':
-              return { kind: 'rate_limited', retryAfterSeconds: byId.retryAfterSeconds };
-            case 'unauthorized':
-              return { kind: 'refused' };
-            default:
-              return unavailable();
-          }
-        }
-      } catch {
+        // The same bounded gate as cold lookups: own-token refreshes add no provider requests beyond its bound.
+        out = await gate.run(() => (breaker.openUntil > now().getTime() ? Promise.resolve<OwnFetchOutcome>({ kind: 'unavailable' }) : ownUpstream(req, at)));
+      } catch (err) {
+        if (err instanceof GateFullError) return unavailable();
+        throw err;
+      }
+      if (out === 'upstream_unavailable') {
+        countFailure();
         return unavailable();
       }
-      switch (r.kind) {
-        case 'ok':
-          // Same account id as the claim, checked again after a rename lookup.
-          if (r.externalId !== req.externalId) return { kind: 'mismatch' };
-          return { kind: 'ok', login: r.login, ...project(r, req.year, at) };
-        case 'not_found':
-        case 'organization':
-          return { kind: 'mismatch' };
-        case 'rate_limited':
-          return { kind: 'rate_limited', retryAfterSeconds: r.retryAfterSeconds };
-        case 'unauthorized':
-          return { kind: 'refused' };
-        default:
-          return unavailable();
-      }
+      if (out.kind === 'unavailable') return unavailable();
+      if (out.kind === 'ok') breaker.failures = 0;
+      return out;
     },
 
     async lookup(req: LookupRequest): Promise<LookupOutcome> {

@@ -404,16 +404,60 @@ describe('lookup service: opt-out and audit', () => {
 describe('lookup service: refresh with the own token (fetchOwn)', () => {
   const own = (login = 'octocat') => ({ token: 'own-token', login, year: 2026, externalId: OCTOCAT_ID });
 
-  it('an unavailable provider answer clears the per-account cooldown, so the user can retry at once', async () => {
+  it('an unavailable provider answer leaves a short backoff instead of the full cooldown', async () => {
     const e = setup();
     e.http.answer(() => ({ status: 502, bodyText: '' }));
     expect(await e.service.fetchOwn(own())).toEqual({ kind: 'unavailable' });
+    // A second refresh right after is throttled by the short backoff, without a provider call.
+    expect(await e.service.fetchOwn(own())).toEqual({ kind: 'rate_limited', retryAfterSeconds: 10 });
+    expect(e.http.sent).toHaveLength(1);
+    e.clock.advance(10_000);
     e.http.answer(() => new Error('socket hang up'));
     expect(await e.service.fetchOwn(own())).toEqual({ kind: 'unavailable' });
+    expect((await e.service.fetchOwn(own())).kind).toBe('rate_limited');
+    e.clock.advance(10_000);
     e.http.answer(() => ({ bodyText: lookupUserBody() }));
     expect((await e.service.fetchOwn(own())).kind).toBe('ok');
-    // A served refresh keeps the cooldown: the next one is rate limited.
-    expect((await e.service.fetchOwn(own())).kind).toBe('rate_limited');
+    // A served refresh keeps the full cooldown.
+    expect(await e.service.fetchOwn(own())).toEqual({ kind: 'rate_limited', retryAfterSeconds: LOOKUP_LIMITS.cooldownMs / 1000 });
+    expect(e.http.sent).toHaveLength(3);
+  });
+
+  it('shares the circuit breaker with cold lookups: own failures open it, and an open breaker makes no provider call', async () => {
+    const e = setup({ limits: { breakerFailures: 2 } });
+    e.http.answer(() => ({ status: 502, bodyText: '' }));
+    // Different accounts, so no per-account backoff applies.
+    expect(await e.service.fetchOwn({ ...own(), externalId: '1' })).toEqual({ kind: 'unavailable' });
+    expect(await e.service.fetchOwn({ ...own(), externalId: '2' })).toEqual({ kind: 'unavailable' });
+    const sent = e.http.sent.length;
+    expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'unavailable' });
+    expect(await e.service.lookup(req())).toEqual({ kind: 'unavailable', retryAfterSeconds: 60 });
+    expect(e.http.sent).toHaveLength(sent);
+
+    // Cold-lookup failures open it for fetchOwn too.
+    const f = setup({ limits: { cooldownMs: 0, breakerFailures: 2 } });
+    f.http.answer(() => ({ status: 502 }));
+    for (const login of ['b1', 'b2']) expect((await f.service.lookup(req({ login }))).kind).toBe('unavailable');
+    const coldSent = f.http.sent.length;
+    expect(await f.service.fetchOwn(own())).toEqual({ kind: 'unavailable' });
+    expect(f.http.sent).toHaveLength(coldSent);
+  });
+
+  it('runs inside the bounded gate shared with cold lookups: a full gate answers unavailable without a provider call', async () => {
+    const e = setup({ limits: { concurrency: 1, queue: 0, cooldownMs: 0 } });
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    e.http.answer(async () => {
+      await hold;
+      return { bodyText: lookupUserBody() };
+    });
+    const first = e.service.fetchOwn(own());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(await e.service.fetchOwn({ ...own(), externalId: '2' })).toEqual({ kind: 'unavailable' });
+    expect(await e.service.lookup(req({ login: 'e1' }))).toEqual({ kind: 'unavailable', retryAfterSeconds: 5 });
+    expect(e.http.sent).toHaveLength(1);
+    release();
+    expect((await first).kind).toBe('ok');
   });
 
   it('after a provider rename it resolves the current login by the numeric account id and refreshes under it', async () => {

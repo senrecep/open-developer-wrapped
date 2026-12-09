@@ -250,8 +250,12 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
   and the answer's account id equals the claimed one; otherwise nothing is stored. Refreshed data goes to the claim,
   never to the shared lookup cache. When the stored login no longer answers for the claimed account (a provider
   rename), the current login is resolved once by the numeric account id (`GET /user/{id}`, same token and scope
-  check) and the answer's account id is checked again. Per-account cooldown as for cold lookups; a provider failure
-  (`unavailable`) lifts it so the holder can retry at once. A refreshed copy is never published
+  check) and the answer's account id is checked again. A served refresh starts the same one-minute per-account
+  cooldown as a cold lookup; a provider failure (`unavailable`) leaves a 10-second backoff instead
+  (`OWN_UNAVAILABLE_BACKOFF_MS`, capped by the cooldown). Refreshes also share the cold path's circuit breaker (each
+  provider failure counts toward it, and none starts while it is open) and its bounded concurrency gate (a full gate
+  answers 503), so many accounts cannot fan out unbounded provider requests. They do not use the per-client or global
+  daily quotas: each refresh spends the holder's own token budget, not the instance token's. A refreshed copy is never published
   (the store refuses it and the public read requires `source = 'lookup'`), and a refresh of a published year
   unpublishes it in the same transaction: what the provider counts for the holder's own token is not measured.
 - **Published pages.** `/api/u/<slug>`: a 128-bit random slug, the stored allow-listed view model only, rate limited
