@@ -12,7 +12,7 @@ import { EmbedTabs } from "../public/EmbedTabs";
 import { embedAlt } from "../public/snippets";
 import { downloadBlob } from "../share/export";
 import { Banner, Button, EmptyState, ErrorState, InstrumentPanel, LoadingState } from "../ui/primitives";
-import { fetchUserPage, generateOwnReport, meApi, meErrorText, startSocialSignIn, type ClaimedReport, type ClaimState, type UserPageAnswer } from "./api";
+import { fetchUserPage, generateOwnReport, meApi, meErrorText, rowAction, startSocialSignIn, type ClaimedReport, type ClaimState, type UserPageAnswer } from "./api";
 import { readSignInMarker, SELF_DELETE_PHRASE } from "./model";
 
 const dateText = (iso: string | null) => (iso === null ? "" : new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }));
@@ -105,7 +105,7 @@ export function MeHomePage() {
       reload();
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return reload();
-      setMessage({ tone: "error", text: meErrorText(e) });
+      setMessage({ tone: "error", text: meErrorText(e, "generate") });
     } finally {
       setBusy(false);
     }
@@ -182,7 +182,7 @@ export function MeHomePage() {
                       <Link className="btn secondary" to={`/me/report/${r.year}`}>
                         View
                       </Link>
-                      {ownLane ? (
+                      {rowAction(r) === "generate" ? (
                         <Button variant="secondary" disabled={busy} onClick={() => void generate(r.year)}>
                           Generate again
                         </Button>

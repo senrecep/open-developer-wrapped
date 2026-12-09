@@ -17,6 +17,13 @@ export interface ClaimedReportSummary {
   source: "lookup" | "own_token";
   fetchedAt: string;
   publication: Publication | null;
+  /** Present only with an own-token-only lane on (P4): true when this copy is that lane's, generated again instead of refreshed. */
+  generate?: boolean;
+}
+
+/** The action a report row offers: an own-token-only lane's copy is generated again, any other copy is refreshed. */
+export function rowAction(r: Pick<ClaimedReportSummary, "generate">): "generate" | "refresh" {
+  return r.generate === true ? "generate" : "refresh";
 }
 
 export interface ClaimState {
@@ -103,9 +110,16 @@ export async function generateOwnReport(
   const { jobId } = await meApi.generate(year);
   for (let i = 0; i < REPORT_JOB_MAX_POLLS; i++) {
     await sleep(REPORT_JOB_POLL_MS);
-    const job = await meApi.reportJob(jobId);
+    let job: ReportJob;
+    try {
+      job = await meApi.reportJob(jobId);
+    } catch (e) {
+      // A job this page started is gone (the server restarted, or it expired): it will never answer, so say to start again.
+      if (e instanceof ApiError && e.status === 404) throw new ApiError(404, "report_job_lost");
+      throw e;
+    }
     if (job.status === "done") return job;
-    if (job.status === "failed") throw new ApiError(job.error === "rate_limited" ? 429 : 409, job.error, job.retryAfterSeconds ?? null);
+    if (job.status === "failed") throw new ApiError(job.error === "rate_limited" ? 429 : job.error === "busy" ? 503 : 409, job.error, job.retryAfterSeconds ?? null);
     opts.onPoll?.();
   }
   // The job may still finish on the server and store the copy: this is no failure, the page says to come back.
@@ -139,6 +153,8 @@ const ERRORS: Readonly<Record<string, string>> = Object.freeze({
   account_changed: "The provider no longer knows your account under the name stored with your claim. If you renamed it, lift your opt-out from the public lookup if you set one, look yourself up under the new name once, then claim again.",
   rate_limited: "Too many refreshes. Wait a little and try again.",
   unavailable: "The provider cannot be reached right now. Try again later.",
+  busy: "Busy, try again in a few seconds.",
+  report_job_lost: "The server lost track of this report while reading it. Start it again.",
   report_still_running: "Your report is still being read. Reload this page in a minute to see it.",
   operator_block: "Your account was removed from the public lookup by the administrator. Only they can lift it.",
   own_token_report: "This copy was read with your own sign-in and can count activity your public profile does not show, so it cannot be published.",
@@ -147,9 +163,13 @@ const ERRORS: Readonly<Record<string, string>> = Object.freeze({
   audit_unavailable: "This instance cannot record the change right now, so nothing changed. Try again later.",
 });
 
-export function meErrorText(e: unknown): string {
-  // A refusal that says how long to wait (Retry-After, or the failed job's `retryAfterSeconds`) names the wait.
-  if (e instanceof ApiError && e.code === "rate_limited" && e.retryAfterSeconds !== null && e.retryAfterSeconds > 0) {
+/**
+ * `lane`: `generate` for an own-token-only lane's background report (P4), whose refusal names the wait; the GitHub and
+ * GitLab refresh keeps its general rate-limit text.
+ */
+export function meErrorText(e: unknown, lane: "refresh" | "generate" = "refresh"): string {
+  // A generate refusal that says how long to wait (Retry-After, or the failed job's `retryAfterSeconds`) names the wait.
+  if (lane === "generate" && e instanceof ApiError && e.code === "rate_limited" && e.retryAfterSeconds !== null && e.retryAfterSeconds > 0) {
     return `Too many refreshes. Wait ${waitText(e.retryAfterSeconds)} and try again.`;
   }
   if (e instanceof ApiError) return ERRORS[e.code] ?? (e.status === 429 ? (ERRORS["rate_limited"] as string) : "Something went wrong. Nothing changed. Try again.");

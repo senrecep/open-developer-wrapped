@@ -55,7 +55,7 @@ const YEARS = { min: 2008, max: BB_YEAR };
 // A Bitbucket-only account: no sign-in account of a lookup provider (`linked: false`), an own-token lane to generate.
 const OWN_UNCLAIMED = { linked: false, claim: null, reports: [], lookupBlock: null, years: YEARS, ownLane: { generate: true } };
 const ownCopy = { year: BB_YEAR, source: "own_token", fetchedAt: "2026-06-01T10:00:00.000Z", publication: null };
-const OWN_CLAIMED = { ...OWN_UNCLAIMED, claim: { login: BB_LOGIN, createdAt: "2026-06-01T10:00:00.000Z" }, reports: [ownCopy] };
+const OWN_CLAIMED = { ...OWN_UNCLAIMED, claim: { login: BB_LOGIN, createdAt: "2026-06-01T10:00:00.000Z" }, reports: [{ ...ownCopy, generate: true }] };
 const JOB = "AbCdEfGhIjKlMnOpQrStUv";
 
 test("sign-in: the Bitbucket button comes from the server marker and starts the mocked OAuth round trip", async ({ page }) => {
@@ -206,4 +206,15 @@ test("/me: a complete read shows N/N repos; a failed job says what to do and not
   // Commits stay a lower bound even when every repository was read.
   await expect(reading(page, "Commits")).toHaveAttribute("data-state", "partial");
   await audit(page);
+});
+
+test("/me: a job the page started that the server no longer knows (404) stops polling and says to start again", async ({ page }) => {
+  await injectBitbucketSignInMarker(page);
+  await routeApi(page, "GET", "/api/me/claim", { body: OWN_UNCLAIMED });
+  await routeApi(page, "POST", `/api/me/report/${BB_YEAR}/generate`, { status: 202, body: { jobId: JOB } });
+  const polls = await routeApi(page, "GET", `/api/me/report-jobs/${JOB}`, { status: 404, body: { error: "not_found" } });
+  await page.goto("/me");
+  await page.getByRole("button", { name: "Generate report" }).click();
+  await expect(page.getByRole("alert")).toContainText("Start it again", { timeout: 15_000 });
+  expect(polls).toHaveLength(1);
 });

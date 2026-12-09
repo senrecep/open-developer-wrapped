@@ -431,7 +431,8 @@ to Bitbucket for sign-in or reports.
 - **Opt-out.** There is no public lookup of Bitbucket accounts, so there is nothing to opt out of; "Remove me from the
   public lookup" does not apply to a Bitbucket-only account. An operator block of the account UUID still stops
   generation (`403 operator_block`), but `odw lookup block` cannot set one yet: it takes GitHub and GitLab accounts
-  only (numeric ids), not Bitbucket UUIDs. To stop Bitbucket generations, turn `ODW_BITBUCKET_LOOKUP` off.
+  only (numeric ids), not Bitbucket UUIDs (a `bitbucket:{uuid}` form is a planned follow-up). To stop Bitbucket
+  generations, turn `ODW_BITBUCKET_LOOKUP` off.
 - **Delete and export.** Unclaim, "Delete my account" and the export cover the Bitbucket claim and its copies like any
   other claim. The audit row of a generation is `lookup.generate` (target: the user id, detail: the year).
 - **Sign-in lifetime.** The report is read with the access token of the Bitbucket sign-in, which Bitbucket lets expire
