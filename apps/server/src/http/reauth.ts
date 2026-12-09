@@ -25,6 +25,8 @@ const FRESH_SIGN_IN_REQUIRED: ReauthFailure = { status: 401, body: { error: 'fre
 /**
  * How recent a session must be to stand in for the password of a public user who has none (signed up with OAuth,
  * P1.5-e): signing in again, with the provider or with a passkey, starts a new session and so passes the step-up.
+ * The passkey path is not reachable yet (a `user` account cannot register a passkey) and so has no test; add one
+ * when passkey registration opens to `user` accounts.
  */
 export const FRESH_SESSION_MS = 10 * 60 * 1000;
 

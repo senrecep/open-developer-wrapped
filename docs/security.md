@@ -141,7 +141,7 @@ amendments and also wait for the owner's confirmation.
 | `APP_ENCRYPTION_KEY` environment fallback; `odw keygen` prints a key | Done | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/master-key.ts`, `apps/server/src/cli/run.ts` |
 | Rotation files: the newest encrypts, all decrypt | Done (P1-A9: files are `odw.<label>.key`, newest by modification time) | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/secrets.test.ts` |
 | Restoring a database needs the matching key file; restore refuses a backup whose key ids are not loaded | Done (P6-A17) | `apps/server/src/cli/lifecycle.ts`, `packages/db/src/backup.ts`, `scripts/restore-drill.sh`, [backup-restore.md](backup-restore.md) |
-| OAuth sign-in tokens (access and refresh) are sealed as `odw$v1$<keyId>$<nonce>$<ct>` with AES-256-GCM under the newest key, AAD = a fixed OAuth-sign-in context ‖ column (access or refresh token) ‖ keyId; ID tokens are not stored. A value that cannot be opened is treated as absent, never returned | Done | `apps/server/src/secrets/oauth-token.ts`, `apps/server/src/connections/oauth-sign-in.test.ts` |
+| OAuth sign-in tokens (access and refresh) are sealed as `odw$v1$<keyId>$<nonce>$<ct>` with AES-256-GCM under the newest key, AAD = a fixed OAuth-sign-in context ‖ column (access or refresh token) ‖ keyId; ID tokens are not stored. A value that cannot be opened (unknown key, tampered, wrong column) is an error that stops the read, never returned | Done | `apps/server/src/secrets/oauth-token.ts`, `apps/server/src/connections/oauth-sign-in.test.ts` |
 | The nightly maintenance run re-encrypts OAuth sign-in tokens that use an older key (the row's `updated_at` is not changed) | Done | `apps/server/src/connections/login-tokens.ts`, `apps/server/src/connections/token-upkeep.test.ts` |
 | A `secrets.rotate` job re-encrypts every row with the newest key and reports when an old key can be removed | Deferred (P6-A32) | Manual rotation: a credential moves to the newest key when it is written again; keep old rotation files until then |
 
@@ -208,8 +208,9 @@ Details and the full redaction table: [sharing.md](sharing.md).
 
 Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](env-reference.md), "OAuth sign-in").
 
-- The OAuth state and PKCE verifier travel in a `__Host-` cookie (Secure, path `/`, no Domain) over HTTPS, like the
-  session cookie.
+- The OAuth state and PKCE verifier are kept in a short-lived `verification` row in the database (Better Auth's
+  database state strategy); the browser holds only the state, in a `__Host-` cookie (Secure, path `/`, no Domain) over
+  HTTPS, like the session cookie.
 - Scopes are minimal: GitHub `read:user` (the default scopes are not requested), GitLab `read_user openid profile`.
 - No implicit account linking: an OAuth identity is never attached to an existing account by email. An OAuth sign-in
   never yields the owner role; new accounts get the role `user` and exist only with `ODW_PUBLIC_SIGNUP=on`.

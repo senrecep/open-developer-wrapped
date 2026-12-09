@@ -65,8 +65,10 @@ export interface MaintenanceOptions {
 
 /** Stored OAuth sign-in tokens of public users are deleted after this many days without use (plan decision #14). */
 export const UNUSED_TOKEN_DAYS = 90;
-/** `app_settings` key of the last finished maintenance run (read by GET /api/owner/health). */
-/** Under the operational prefix, so the owner's export leaves it out (packages/db/src/export.ts). */
+/**
+ * `app_settings` key of the last finished maintenance run (read by GET /api/owner/health). Under the operational
+ * prefix, so the owner's export leaves it out (packages/db/src/export.ts).
+ */
 export const MAINTENANCE_LAST_RUN_KEY = `${OPERATIONAL_SETTING_PREFIX}last_run`;
 
 export interface MaintenanceRunResult {

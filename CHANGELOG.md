@@ -43,6 +43,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   delete their own account under `/api/me/*`. Their provider tokens are stored encrypted and deleted after 90 days
   without use (audit action `connection.token_revoked`). See docs/env-reference.md, "OAuth sign-in".
 - `GET /api/owner/health` (owner only): database, migration, worker heartbeat, queue and last maintenance run status.
+  To report it, the daily maintenance run now records when it last finished in the database (`app_settings`, left
+  out of the data export) on every instance, flags on or off.
 - `POST /api/account/delete-everything` takes `scope: "data"` to delete the synced data but keep accounts and settings.
   With accounts besides the owner, the default `"instance"` scope also needs `confirmInstance: "DELETE ALL ACCOUNTS"`.
 - `ODW_RENDER_WORKERS` (0-8, default 0): render card PNGs in a bounded worker thread pool; a full queue answers
