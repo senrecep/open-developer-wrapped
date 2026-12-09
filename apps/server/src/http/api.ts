@@ -3,7 +3,6 @@ import { getConnInfo } from '@hono/node-server/conninfo';
 import { anyPasskeyEnrolled, deleteVerifications, ping, setupState, users, verificationLive, type DatabaseHandle } from '@odw/db';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import type { AuditSetting } from '../audit/actions.js';
@@ -243,9 +242,6 @@ function sessionCookieFrom(res: Response): string | undefined {
   return undefined;
 }
 
-/** Names the OAuth state cookie can have (`__Host-` over https, unprefixed over http). */
-const OAUTH_STATE_COOKIE_NAMES = [authCookieNames(true).state.name, authCookieNames(false).state.name];
-
 /** How often at most the "unaudited OAuth callback" warning is logged; suppressed events are counted in the next one. */
 const UNAUDITED_CALLBACK_WARN_MS = 60_000;
 
@@ -277,6 +273,15 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   // write audit rows at will); a warning summarizes them at most once a minute, without the state or the address.
   let unauditedCallbacks = 0;
   let unauditedWarnedAt = Number.NEGATIVE_INFINITY;
+  /** The audit actor of the session a sign-in response set (read back through Better Auth), or null. */
+  const sessionActor = async (sessionCookie: string): Promise<AuditActor | null> => {
+    try {
+      const s = await auth.getSession(new Headers({ cookie: sessionCookie }));
+      return actorOf(s?.user.id);
+    } catch {
+      return null;
+    }
+  };
   const noteUnauditedCallback = () => {
     unauditedCallbacks += 1;
     const now = Date.now();
@@ -427,13 +432,13 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       const lockedFor = loginThrottle.lockedFor(client);
       if (lockedFor > 0) return tooMany(lockedFor);
       if (!audit.enabled) return authHandler(request);
-      // Only a callback for a sign-in this server started is audited: a `state` parameter, a state cookie, and an
-      // unexpired `auth-state:<state>` row in `verification` (Better Auth's database state strategy). Anything else is
-      // passed to Better Auth unaudited, which refuses it with the same redirect as before.
-      const stateParam = c.req.query('state') ?? '';
-      const stateCookie = OAUTH_STATE_COOKIE_NAMES.some((name) => (getCookie(c, name) ?? '') !== '');
+      // Only a callback for a sign-in this server started is audited: its `state` parameter names an unexpired
+      // `auth-state:<state>` row in `verification` (Better Auth's database state strategy). The Cookie header is not
+      // consulted: parsing it differently from Better Auth could make a real sign-in look unissued. Anything else is
+      // passed to Better Auth, which refuses it with the same redirect as before.
+      const stateParam = new URL(request.url).searchParams.get('state') ?? '';
       let identifier: string | undefined;
-      if (stateParam !== '' && stateCookie) {
+      if (stateParam !== '') {
         const candidate = oauthStateIdentifier(stateParam);
         try {
           // Real time, as Better Auth checks the row's expiry.
@@ -445,7 +450,19 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       }
       if (identifier === undefined) {
         noteUnauditedCallback();
-        return authHandler(request);
+        const res = await authHandler(request);
+        // Backstop: should a callback the gate took for unissued still sign someone in, it is recorded after the
+        // fact (outcome ok, the new session's user). If that row cannot be written, the response is a 503 without
+        // the session cookie: no sign-in completes unrecorded.
+        const sessionCookie = sessionCookieFrom(res);
+        if (sessionCookie === undefined) return res;
+        try {
+          audit.begin({ action: 'auth.login', detail: { method: 'oauth' } }).finish('ok', { actor: await sessionActor(sessionCookie) });
+        } catch (err) {
+          if (err instanceof AuditUnavailableError) return auditUnavailableResponse(c);
+          throw err;
+        }
+        return res;
       }
       // A second callback for a state still being audited is refused (Better Auth's state error code): passing it on
       // could sign in without a row, auditing it would write a second one.
@@ -469,15 +486,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
           throw err;
         }
         const sessionCookie = sessionCookieFrom(res);
-        let actor: ReturnType<typeof actorOf> = null;
-        if (sessionCookie !== undefined) {
-          try {
-            const s = await auth.getSession(new Headers({ cookie: sessionCookie }));
-            actor = actorOf(s?.user.id);
-          } catch {
-            actor = null;
-          }
-        }
+        const actor = sessionCookie === undefined ? null : await sessionActor(sessionCookie);
         entry.finish(res.status >= 500 ? 'error' : sessionCookie !== undefined ? 'ok' : 'denied', { actor });
         return res;
       } finally {

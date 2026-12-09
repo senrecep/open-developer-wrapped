@@ -435,6 +435,24 @@ describe('OAuth sign-in: audit rows of the provider callback', () => {
     expect(stateRows(hh)).toBe(0);
   });
 
+  it('audits a real sign-in whose state cookie only Better Auth can parse (cookie parser differential)', async () => {
+    const { h: hh } = harness({ signUp: true });
+    state.identity = { id: 23, login: 'octocat', email: null, accessToken: 'gho_malformed' };
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', errorCallbackURL: '/login' });
+    const st = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    // `"<value>x`: Better Auth's cookie parser drops the first and the last character of a value that starts with a
+    // quote and so reads the real value; Hono's parser rejects it (a lone quote is not a valid cookie value).
+    const jar = jarFrom(start.headers.getSetCookie());
+    const malformed = jar.replace(/__Host-odw\.state=([^;]*)/, (_m, v: string) => `__Host-odw.state="${v}x`);
+    expect(malformed).not.toBe(jar);
+    const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, malformed);
+    expect(cb.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(true);
+    const rows = loginRows(hh);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'ok', actorKind: 'user' });
+    expect(stateRows(hh)).toBe(0);
+  });
+
   it('writes exactly one denied row when sign-up is off and the identity is unknown', async () => {
     const { h: hh } = harness({ signUp: false });
     state.identity = { id: 22, login: 'octocat', email: null, accessToken: 'gho_denied' };
