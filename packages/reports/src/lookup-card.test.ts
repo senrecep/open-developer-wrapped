@@ -55,6 +55,19 @@ describe('lookupCardData', () => {
     (p['contributions'] as Record<string, unknown>)['total'] = -1;
     expect(lookupCardData(p)).toBeNull();
   });
+
+  it('accepts every valid shape: the provider\'s full caveat, a year without activity and the longest login', () => {
+    // A null here would leave a live page without its card, so valid stored copies must always draw.
+    const p = payload();
+    const c = p['contributions'] as Record<string, unknown>;
+    c['caveat'] = 'x'.repeat(400);
+    Object.assign(c, { total: 0, activeDays: 0, longestStreak: 0, byMonth: [] });
+    p['topRepositories'] = { items: [], lowerBound: false, repositoriesWithCommits: 0 };
+    (p['account'] as Record<string, unknown>)['login'] = 'a'.repeat(39);
+    const d = lookupCardData(p);
+    expect(d).not.toBeNull();
+    expect(renderLookupCardSvg(d!, { size: 'landscape', theme: 'paper' })).toContain(`@${'a'.repeat(39)}`);
+  });
 });
 
 describe('renderLookupCardSvg', () => {

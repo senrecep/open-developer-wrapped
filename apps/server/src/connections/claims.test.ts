@@ -611,6 +611,7 @@ describe('page marker', () => {
     expect(png.headers.get('cache-control')).toBe('public, no-cache');
     expect(png.headers.get('x-content-type-options')).toBe('nosniff');
     // CSP and CORP unchanged: the `/embed/` image policy, exactly as the share card's embed answers.
+    expect(embed.headers.get('content-security-policy')).toMatch(/default-src 'none'/);
     expect(png.headers.get('content-security-policy')).toBe(embed.headers.get('content-security-policy'));
     expect(png.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
     const bytes = Buffer.from(await png.arrayBuffer());

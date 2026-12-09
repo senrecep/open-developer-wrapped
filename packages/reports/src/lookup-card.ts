@@ -3,7 +3,7 @@
 // lookupCardData, an allow-list: never the private contribution count, never a rank or percentile, and the provider's
 // own label and caveat verbatim, so the card says exactly what the page says and no more.
 import { LOOKUP_VIEW_VERSION } from './lookup-types.js';
-import { clipText, fitSize, type CardNode, type CardWeight } from './share/card/layout.js';
+import { clipText, fitSize, textWidth, type CardNode, type CardWeight } from './share/card/layout.js';
 import { cardToSvg } from './share/card/svg.js';
 import { cardPalette, type CardTheme } from './share/card/themes.js';
 import { SHARE_SIZES, type ShareSize } from './share/types.js';
@@ -157,7 +157,7 @@ export function layoutLookupCard(d: LookupCardData, opts: { size: ShareSize; the
     for (const r of d.repositories) {
       y += 34 * s;
       const n = `${fmt(r.commits)} ${plural(r.commits, 'commit', 'commits')}`;
-      const nW = 150 * s;
+      const nW = textWidth(n, 18 * s, 400, 'mono') + 28 * s;
       text(x1, y, 20 * s, 500, p.text, clipText(r.name, 20 * s, colW - nW, 500));
       text(x1 + colW, y, 18 * s, 400, p.muted, n, { anchor: 'end', font: 'mono' });
     }
