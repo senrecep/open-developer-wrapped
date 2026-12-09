@@ -93,14 +93,13 @@ describe('render pool', () => {
     await expect(p.render('b', {})).rejects.toMatchObject({ kind: 'closed' });
   });
 
-  it('bounds respawns of a worker that cannot start, opens the circuit and answers busy', async () => {
+  it('bounds respawns of a worker that cannot start and opens the circuit', async () => {
     const opened: number[] = [];
     const missing = new URL('../test-support/fixtures/no-such-render-worker.mjs', import.meta.url);
     const p = pool({ workerUrl: missing, size: 2, maxQueue: 4, maxFailures: 5, baseBackoffMs: 10, maxBackoffMs: 200, onCircuitOpen: (n) => opened.push(n) });
     const queued = p.render('a', {}).catch((e: unknown) => e);
     await until(() => p.stats().circuitOpen);
     expect(await queued).toMatchObject({ kind: expect.stringMatching(/^(busy|crashed)$/) });
-    await expect(p.render('b', {})).rejects.toMatchObject({ kind: 'busy' });
     // Five losses open it: the two first workers plus at most four replacements started before it opened.
     expect(p.stats().spawned).toBeLessThanOrEqual(6);
     const before = p.stats().spawned;
@@ -109,6 +108,17 @@ describe('render pool', () => {
     expect(p.stats().spawned - before).toBeLessThanOrEqual(4);
     expect(opened).toEqual([5]);
     expect(p.stats().circuitOpen).toBe(true);
+  });
+
+  it('answers busy while the circuit is open and no probe worker is idle', async () => {
+    const missing = new URL('../test-support/fixtures/no-such-render-worker.mjs', import.meta.url);
+    // A probe starts only every maxBackoffMs: with a long one none exists between the last loss and the assertion. (With a
+    // short one an idle, still-starting probe may legitimately take the job, which then fails as `crashed`.)
+    const p = pool({ workerUrl: missing, size: 2, maxQueue: 4, maxFailures: 5, baseBackoffMs: 10, maxBackoffMs: 30_000 });
+    p.render('a', {}).catch(() => undefined);
+    await until(() => p.stats().circuitOpen && p.stats().workers === 0);
+    await expect(p.render('b', {})).rejects.toMatchObject({ kind: 'busy' });
+    expect(p.stats()).toMatchObject({ circuitOpen: true, workers: 0, busy: 0 });
   });
 
   it('closes the circuit when a probe worker completes a render', async () => {
