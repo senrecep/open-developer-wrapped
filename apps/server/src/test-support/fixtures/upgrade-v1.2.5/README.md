@@ -16,7 +16,8 @@ The generator boots the v1.2.5 server with every hosted feature off and with `Da
 `2026-12-15T12:00:00.000Z`. The provider is the fake test provider, served through MSW, so no network is used. It then
 creates:
 
-- the owner account (`admin@example.com`, role `admin`) with its session, a passkey and a pending step-up token;
+- the owner account (`admin@example.com`, role `admin`) with its session, a passkey and a pending step-up token,
+  and setup finished: key backup confirmed, timezone `Europe/Berlin`;
 - one connection made through the API, as `octocat`. Its token is sealed with the fixture key;
 - the standard read-model dataset from `test-support/seed.ts`. This includes repositories, commits, pull requests,
   reviews, languages, contribution days, a finished sync and an open sync issue;

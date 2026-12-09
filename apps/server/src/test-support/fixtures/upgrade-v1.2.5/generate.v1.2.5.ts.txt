@@ -4,7 +4,8 @@
 //   ODW_UPGRADE_FIXTURE_MODE=generate ODW_UPGRADE_FIXTURE_DIR=<this directory> TZ=UTC vitest run <that file>
 //   ODW_UPGRADE_FIXTURE_MODE=verify   ODW_UPGRADE_FIXTURE_DIR=<this directory> TZ=UTC vitest run <that file>
 //
-// `generate` boots the v1.2.5 server (flags off, the fake provider over MSW, the clock frozen), creates the admin, a
+// `generate` boots the v1.2.5 server (flags off, the fake provider over MSW, the clock frozen), creates the admin and
+// finishes setup (key backup confirmed, timezone Europe/Berlin), a
 // connection with an encrypted token, the standard read-model dataset, two Wrapped snapshots, a public page, repository
 // settings and a group, then records every read request in REQUESTS with its status and body (golden.json) and dumps
 // the data of every table (data.sql). `verify` rebuilds a database from migrations/ + data.sql, boots v1.2.5 on it and
@@ -97,6 +98,10 @@ describe.runIf(MODE === 'generate')('generate the v1.2.5 upgrade fixture', () =>
     try {
       const jar = await setupAdminOverHttp(a.port, dataDir);
       const send = (method: string, path: string, body?: unknown) => httpSend(a.port, method, path, { cookie: jar, ...(body !== undefined ? { body } : {}) });
+      // Setup finished as the wizard does: key backup confirmed, then a timezone (not UTC, so day bucketing shows).
+      expect((await send('POST', '/api/setup/key/confirm-backup', {})).status).toBe(200);
+      const done = await send('POST', '/api/setup/complete', { timezone: 'Europe/Berlin' });
+      expect(done.status, done.text).toBe(200);
 
       // A connection made over the API: its token is sealed with the fixture key (provider_credential).
       const token = fakeToken.fineGrained();
