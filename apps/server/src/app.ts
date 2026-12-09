@@ -18,7 +18,7 @@ import { embedRoutes } from './http/routes/embed.js';
 import { mountSpa, USER_PAGE_PREFIX } from './http/spa.js';
 import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
 import type { Logger } from './logger.js';
-import { lookupLanes, type LookupLanes } from './lookup/types.js';
+import { lookupLanes, type LookupLanes, type LookupService } from './lookup/types.js';
 import { providerDisplayLabel } from './providers.js';
 import type { SetupToken } from './setup-token.js';
 
@@ -52,6 +52,11 @@ export interface AppDeps {
    * and the v1.2.5 Content-Security-Policy. One service per provider lane (the first is the default lane).
    */
   lookup?: LookupLanes;
+  /**
+   * Own-token-only lanes (P4, ODW_BITBUCKET_LOOKUP=on), used only beside `lookup`: never a lookup route or marker
+   * entry; the signed-in user's own report is generated in the background (access.ts OWN_REPORT_JOB_ROUTES).
+   */
+  ownLookup?: readonly LookupService[];
   /**
    * Reads a public user's own sealed sign-in access token for a provider (connections/login-tokens.ts), for the P2
    * refresh of their claimed report. Server-side only: the token goes to the provider request and nowhere else.

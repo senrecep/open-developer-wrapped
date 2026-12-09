@@ -478,6 +478,12 @@ export interface LookupConfig {
    * token (default off: the lookup stays GitHub-only, exactly as before). Present only when on.
    */
   gitlab?: true;
+  /**
+   * ODW_BITBUCKET_LOOKUP=on: Bitbucket Cloud sign-in and an own-account report made with the signed-in user's own
+   * read-only token (no username lookup). Its OAuth consumer is ODW_BITBUCKET_LOGIN_CLIENT_ID and
+   * ODW_BITBUCKET_LOGIN_CLIENT_SECRET (both required when on; never logged). Present only when on.
+   */
+  bitbucket?: { clientId: string; clientSecret: string };
 }
 
 function blank(v: string | undefined): string | undefined {
@@ -527,5 +533,18 @@ export function loadLookupConfig(env: NodeJS.ProcessEnv, config: Pick<ServerConf
   }
   const gitlabMode = (blank(env['ODW_GITLAB_LOOKUP']) ?? 'off').toLowerCase();
   if (gitlabMode !== 'on' && gitlabMode !== 'off') throw new ConfigError('ODW_GITLAB_LOOKUP must be one of on, off');
-  return { token, turnstile, dailyLimit, ...(gitlabMode === 'on' ? { gitlab: true as const } : {}) };
+  const bitbucketMode = (blank(env['ODW_BITBUCKET_LOOKUP']) ?? 'off').toLowerCase();
+  if (bitbucketMode !== 'on' && bitbucketMode !== 'off') throw new ConfigError('ODW_BITBUCKET_LOOKUP must be one of on, off');
+  let bitbucket: { clientId: string; clientSecret: string } | undefined;
+  if (bitbucketMode === 'on') {
+    const clientId = blank(env['ODW_BITBUCKET_LOGIN_CLIENT_ID']);
+    const clientSecret = blank(env['ODW_BITBUCKET_LOGIN_CLIENT_SECRET']);
+    if (clientId === undefined || clientSecret === undefined) {
+      throw new ConfigError('ODW_BITBUCKET_LOOKUP=on needs ODW_BITBUCKET_LOGIN_CLIENT_ID and ODW_BITBUCKET_LOGIN_CLIENT_SECRET (a Bitbucket OAuth consumer with the Account, Repositories and Pull requests read permissions only)');
+    }
+    if (!TOKEN_RE.test(clientId)) throw new ConfigError('ODW_BITBUCKET_LOGIN_CLIENT_ID must be printable ASCII without spaces');
+    if (!TOKEN_RE.test(clientSecret)) throw new ConfigError('ODW_BITBUCKET_LOGIN_CLIENT_SECRET must be printable ASCII without spaces');
+    bitbucket = { clientId, clientSecret };
+  }
+  return { token, turnstile, dailyLimit, ...(gitlabMode === 'on' ? { gitlab: true as const } : {}), ...(bitbucket !== undefined ? { bitbucket } : {}) };
 }

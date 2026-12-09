@@ -26,12 +26,12 @@ export interface LifecycleHarnessOptions {
   withBackupDir?: boolean;
   secure?: boolean;
   /** OAuth sign-in providers and the token cipher (P1.5-e); none by default. */
-  auth?: Pick<CreateAuthOptions, 'socialProviders' | 'tokenCipher'>;
+  auth?: Pick<CreateAuthOptions, 'socialProviders' | 'genericOAuthProviders' | 'tokenCipher'>;
   /** Clock of the login throttle (ms). */
   clock?: () => number;
   now?: () => Date;
   /** Extra application dependencies built per database (the P2 lookup service and own-token reader). */
-  appDeps?: (handle: DatabaseHandle, logger: Logger) => Pick<AppDeps, 'lookup' | 'readOwnToken'>;
+  appDeps?: (handle: DatabaseHandle, logger: Logger) => Pick<AppDeps, 'lookup' | 'ownLookup' | 'readOwnToken'>;
 }
 
 export interface LifecycleHarness {

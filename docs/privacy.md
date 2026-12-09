@@ -327,9 +327,9 @@ What it does **not** delete:
 ## Accounts that sign in with OAuth
 
 These exist only when an OAuth sign-in provider is configured (`ODW_GITHUB_LOGIN_CLIENT_ID`,
-`ODW_GITLAB_LOGIN_CLIENT_ID`). Such an account stores the provider account id, the display name and the provider's
+`ODW_GITLAB_LOGIN_CLIENT_ID`, or `ODW_BITBUCKET_LOGIN_CLIENT_ID` with `ODW_BITBUCKET_LOOKUP=on`). Such an account stores the provider account id, the display name and the provider's
 access and refresh tokens, encrypted with the master key. It does not store the provider's email address, avatar or ID
-token; its email is a synthetic `<provider>-<id>@oauth.odw.invalid`.
+token; its email is a synthetic `<provider>-<id>@oauth.odw.invalid` (for Bitbucket the account UUID without braces).
 
 - **Unused tokens.** The nightly maintenance run deletes the stored tokens of a `user` account that have not been used
   for 90 days, and writes an audit row `connection.token_revoked` for each (the account id and the provider; no token).
@@ -405,6 +405,34 @@ GitHub one: an account of one provider never reaches a report of another, even w
   target is the user id, never the provider account id, a login or a token, so deleting the account tombstones
   every one of these rows. The `self` block row itself keeps the provider's numeric account id after the delete:
   that row is the opt-out, and it is what keeps the account out of the public lookup.
+
+### Bitbucket own-token reports
+
+Off by default; only with `ODW_PUBLIC_LOOKUP=on` and `ODW_BITBUCKET_LOOKUP=on`. With it off the server sends nothing
+to Bitbucket for sign-in or reports.
+
+- **No lookup by username.** Nobody can ask for a report of someone else's Bitbucket account: there is no `/lookup`
+  choice, no `/api/lookup/bitbucket/...` route and no CLI path for it. A user signed in with Bitbucket can generate a
+  report of their own account only, on `/me`; the account comes from the server's own sign-in record (the Bitbucket
+  account UUID), never from the request.
+- **What is read.** With the user's own sign-in token, whose permissions must be at most Account, Repositories and
+  Pull requests, all read-only (checked before anything else is read): the account (`GET /2.0/user`), the list of
+  repositories the user is a member of, and for at most 20 of them the user's pull requests (all four states) and the
+  commits of the year. Only `GET` requests are sent; the token goes in the `Authorization` header only.
+- **What is stored.** The same allow-listed report fields as a lookup copy, counted per repository: commits (a lower
+  bound) and pull requests opened per day and in total, the commit count of each repository read (its
+  `workspace/name`), and how many repositories were read of how many ("partial: N/M repos"). No commit message,
+  pull request title, file, diff or comment is kept or shown. It is stored on the claim only (created by the first
+  successful report), never in the public lookup cache. The token stays on the server and is never sent to the
+  browser or logged; the background job holds it in memory only while it runs.
+- **Never published.** The token can read private repositories, so the report can count activity the public does
+  not see, and it names the repositories read. It is therefore always an own-token copy: it can never be published,
+  and no `/u/<slug>`, `/api/u/<slug>` or card serves it.
+- **Opt-out.** There is no public lookup of Bitbucket accounts, so there is nothing to opt out of; "Remove me from the
+  public lookup" does not apply to a Bitbucket-only account. An operator block of the account UUID still stops
+  generation (`403 operator_block`).
+- **Delete and export.** Unclaim, "Delete my account" and the export cover the Bitbucket claim and its copies like any
+  other claim. The audit row of a generation is `lookup.refresh` (target: the user id).
 
 ## Audit log
 

@@ -1,0 +1,452 @@
+// P4: the Bitbucket Cloud own-token lane end to end through the application (MSW fake token endpoint, fake Bitbucket
+// API client). Bitbucket sign-in is authorization code + PKCE with Basic client authentication and no `scope` param
+// (the consumer's permissions); a token whose permissions are wider than account, repository and pullrequest (or not
+// reported) creates no account. There is no lookup by username: the signed-in user's own report is generated in the
+// background (202 + job id, polled), readable only by them, one job per account at a time, with every figure marked
+// partial when the repository cap is hit, all four pull request states asked for, and 429 with or without Retry-After
+// keeping nothing. Subjects are (provider, instance, account UUID): rename-safe, and a GitHub or GitLab id never
+// resolves to a Bitbucket subject or the reverse. An own-token copy is never published (409), so no page or card.
+import { randomBytes } from 'node:crypto';
+import { createLookupStore, setupState } from '@odw/db';
+import { LOOKUP_PROVIDER as BB, LOOKUP_REPO_CAP, SIGN_IN_ENDPOINTS } from '@odw/provider-bitbucket';
+import { LOOKUP_PROVIDER as GITHUB } from '@odw/provider-github';
+import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { createAuditLog } from '../audit/audit-log.js';
+import { gitlabLookupAdapter } from '../lookup/adapters.js';
+import { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } from '../lookup/bitbucket-adapter.js';
+import { createLookupService } from '../lookup/service.js';
+import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, socialProvidersConfig, SYNTHETIC_EMAIL_DOMAIN, type LoginProviderClient } from '../providers.js';
+import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
+import { BB_EXAMPLE_UUID, BB_OTHER_UUID, BB_SCOPES_HEADER, fakeBitbucketHttp, type FakeBitbucketHttp } from '../test-support/fixtures/bitbucket-lookup.js';
+import { fakeGitlabHttp } from '../test-support/fixtures/gitlab-lookup.js';
+import { fakeLookupHttp, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN } from '../test-support/fixtures/lookup.js';
+import { oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
+import { createLifecycleHarness, jarFrom, type LifecycleHarness } from '../test-support/lifecycle.js';
+import { createLoginTokenReader } from './login-tokens.js';
+
+const [GH, GL] = LOGIN_PROVIDER_IDS;
+const YEAR = 2026;
+const CLIENT_ID = 'bb-consumer-key';
+const CLIENT_SECRET = ['bb', randomBytes(12).toString('hex')].join('-');
+
+const oauth: FakeOAuthState = { identity: { id: 1, login: 'octocat', email: null, accessToken: 'x' }, tokenRequests: [] };
+/** What the Bitbucket token endpoint answers next, and what it was sent. */
+const bbToken = { next: 'unset', requests: [] as { authorization: string | null; body: URLSearchParams }[] };
+const server = setupServer(
+  ...oauthProviderHandlers(oauth),
+  mswHttp.post(SIGN_IN_ENDPOINTS.tokenUrl, async ({ request }) => {
+    bbToken.requests.push({ authorization: request.headers.get('authorization'), body: new URLSearchParams(await request.text()) });
+    return MswResponse.json({ access_token: bbToken.next, token_type: 'bearer', scopes: 'account repository pullrequest', expires_in: 7200, refresh_token: `${bbToken.next}-refresh` });
+  }),
+);
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterAll(() => server.close());
+
+const clients: LoginProviderClient[] = [
+  { id: GH, clientId: 'gh-client-id', clientSecret: 'gh-client-secret' },
+  { id: GL, clientId: 'gl-client-id', clientSecret: 'gl-client-secret' },
+];
+
+interface World {
+  h: LifecycleHarness;
+  bb: FakeBitbucketHttp;
+  clock: { t: number };
+}
+let world: World | undefined;
+afterEach(() => {
+  world?.h.close();
+  world = undefined;
+});
+
+async function setup(o: { bitbucket?: boolean; complete?: boolean } = {}): Promise<World> {
+  const on = o.bitbucket !== false;
+  const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
+  const bb = fakeBitbucketHttp();
+  const clock = { t: Date.parse('2026-06-01T00:00:00.000Z') };
+  const bitbucketLogin = on ? await bitbucketSignInConfig({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, signUp: true, http: bb }) : undefined;
+  const h = createLifecycleHarness({
+    secure: true,
+    auth: {
+      socialProviders: socialProvidersConfig(clients, { signUp: true }),
+      ...(bitbucketLogin !== undefined ? { genericOAuthProviders: [bitbucketLogin] } : {}),
+      tokenCipher: oauthTokenCipher(keyring),
+    },
+    appDeps: (handle, logger) => {
+      const reader = createLoginTokenReader({ sqlite: handle.sqlite, keyring, now: () => new Date() });
+      const base = {
+        store: createLookupStore(handle.sqlite),
+        turnstile: null,
+        dailyLimit: 1000,
+        clientHash: (k: string) => k,
+        audit: createAuditLog({ sqlite: handle.sqlite, logger }),
+        logger,
+        now: () => new Date(clock.t),
+      };
+      const lookup = [
+        createLookupService({ ...base, http: fakeLookupHttp(), token: SYNTHETIC_LOOKUP_TOKEN }),
+        createLookupService({ ...base, adapter: gitlabLookupAdapter, http: fakeGitlabHttp(), token: null }),
+      ];
+      const ownLookup = on ? [createLookupService({ ...base, adapter: bitbucketLookupAdapter, http: bb, token: null, limits: { providerTimeoutMs: BITBUCKET_PROVIDER_TIMEOUT_MS } })] : [];
+      return {
+        lookup,
+        ...(ownLookup.length > 0 ? { ownLookup } : {}),
+        readOwnToken: (userId: string, providerId: string) => reader.read(userId, providerId)?.accessToken ?? null,
+      };
+    },
+  });
+  await h.signIn();
+  if (o.complete !== false) setupState.complete(h.handle.db, 'UTC');
+  world = { h, bb, clock };
+  return world;
+}
+
+/** Starts a Bitbucket sign-in and follows the callback; the token endpoint answers `token`. */
+async function bbCallback(h: LifecycleHarness, token: string) {
+  bbToken.next = token;
+  const start = await h.post('/api/auth/sign-in/social', { provider: BB.provider, callbackURL: '/me', errorCallbackURL: '/login' });
+  if (start.status !== 200) return { start, authorize: null, cb: null };
+  const authorize = new URL(((await start.json()) as { url: string }).url);
+  const cb = await h.get(`/api/auth/callback/${BB.provider}?code=c&state=${encodeURIComponent(authorize.searchParams.get('state')!)}`, jarFrom(start.headers.getSetCookie()));
+  return { start, authorize, cb };
+}
+
+/** Signs in to Bitbucket as account `uuid`; returns the session cookie, the user id and the authorize URL. */
+async function bbSignIn(w: World, uuid = BB_EXAMPLE_UUID, nickname = 'example-user', token = `bb-token-${randomBytes(6).toString('hex')}`) {
+  w.bb.account(token, { uuid, nickname, scopes: BB_SCOPES_HEADER });
+  const { authorize, cb } = await bbCallback(w.h, token);
+  expect(cb!.status).toBe(302);
+  expect(cb!.headers.get('location')).toBe('/me');
+  const jar = jarFrom(cb!.headers.getSetCookie());
+  const me = await w.h.get('/api/auth/get-session', jar);
+  return { jar, token, userId: ((await me.json()) as { user: { id: string } }).user.id, authorize: authorize! };
+}
+
+async function ghSignIn(h: LifecycleHarness, id: number) {
+  oauth.identity = { id, login: 'octocat', email: null, accessToken: `token-${GH}-${id}` };
+  const start = await h.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/me', errorCallbackURL: '/login' });
+  const authorize = new URL(((await start.json()) as { url: string }).url);
+  const cb = await h.get(`/api/auth/callback/${GH}?code=c&state=${encodeURIComponent(authorize.searchParams.get('state')!)}`, jarFrom(start.headers.getSetCookie()));
+  const jar = jarFrom(cb.headers.getSetCookie());
+  return { jar, userId: ((await (await h.get('/api/auth/get-session', jar)).json()) as { user: { id: string } }).user.id };
+}
+
+const generate = (w: World, jar: string, year = YEAR) => w.h.post(`/api/me/report/${year}/generate`, {}, jar);
+
+/** Polls a job until it is no longer running. */
+async function settle(w: World, jar: string, jobId: string): Promise<Record<string, any>> {
+  for (let i = 0; i < 200; i++) {
+    const res = await w.h.get(`/api/me/report-jobs/${jobId}`, jar);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, any>;
+    if (body['status'] !== 'running') return body;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error('job did not settle');
+}
+
+async function generated(w: World, jar: string, year = YEAR): Promise<Record<string, any>> {
+  const res = await generate(w, jar, year);
+  expect(res.status).toBe(202);
+  const { jobId } = (await res.json()) as { jobId: string };
+  return settle(w, jar, jobId);
+}
+
+const claimRow = (w: World, userId: string) => w.h.handle.sqlite.prepare('SELECT provider, instance, external_id AS id, login FROM lookup_claim WHERE user_id = ?').get(userId);
+const accounts = (w: World) => w.h.handle.sqlite.prepare('SELECT provider_id AS p, account_id AS id FROM account WHERE provider_id = ?').all(BB.provider);
+function linkAccount(w: World, userId: string, provider: string, accountId: string): void {
+  const now = Date.now();
+  w.h.handle.sqlite
+    .prepare('INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(`linked-${provider}-${accountId}`, accountId, provider, userId, now, now);
+}
+
+describe('Bitbucket sign-in', () => {
+  it('authorization code + PKCE, no scope param, Basic client auth; the account is keyed by UUID with a synthetic email; the token is sealed', async () => {
+    const w = await setup();
+    bbToken.requests.length = 0;
+    const alice = await bbSignIn(w);
+    expect(`${alice.authorize.origin}${alice.authorize.pathname}`).toBe(SIGN_IN_ENDPOINTS.authorizationUrl);
+    expect(alice.authorize.searchParams.get('scope') ?? '').toBe('');
+    expect(alice.authorize.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(alice.authorize.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const tokenReq = bbToken.requests.at(-1)!;
+    expect(tokenReq.authorization).toBe(`Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`);
+    expect(tokenReq.body.get('code_verifier')).toMatch(/^[A-Za-z0-9._~-]{43,128}$/);
+    expect(tokenReq.body.get('client_secret')).toBeNull();
+
+    expect(accounts(w)).toEqual([{ p: BB.provider, id: BB_EXAMPLE_UUID }]);
+    const user = w.h.handle.sqlite.prepare('SELECT email, email_verified AS v, role FROM "user" WHERE id = ?').get(alice.userId) as { email: string; v: number; role: string };
+    expect(user.email.endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`)).toBe(true);
+    expect(user).toMatchObject({ v: 0, role: 'user' });
+    const stored = w.h.handle.sqlite.prepare('SELECT access_token AS a FROM account WHERE provider_id = ?').get(BB.provider) as { a: string };
+    expect(stored.a).not.toContain(alice.token);
+    // The profile read used the issued token as a Bearer header only.
+    expect(w.bb.sent.map((r) => r.url.pathname)).toEqual(['/2.0/user']);
+    expect(w.bb.sent[0]!.headers['authorization']).toBe(`Bearer ${alice.token}`);
+    expect(w.h.logs.join('\n')).not.toContain(alice.token);
+
+    // The sign-in marker lists Bitbucket; the lookup marker (lanes by username) does not.
+    const html = await (await w.h.get('/login')).text();
+    expect(html).toContain(`{&quot;id&quot;:&quot;${BB.provider}&quot;,&quot;name&quot;:&quot;Bitbucket&quot;}`);
+    expect(html).toContain(`<meta name="odw-lookup" content="on" data-providers="${JSON.stringify([GITHUB.provider, GL]).replaceAll('"', '&quot;')}" />`);
+  });
+
+  it('a token with wider permissions, or none reported, creates no account; neither does a sign-in before setup', async () => {
+    const w = await setup();
+    for (const scopes of [`${BB_SCOPES_HEADER}, email`, 'account, repository:write, pullrequest', null]) {
+      const token = `bb-wide-${randomBytes(4).toString('hex')}`;
+      w.bb.account(token, { uuid: BB_EXAMPLE_UUID, nickname: 'example-user', scopes });
+      const { cb } = await bbCallback(w.h, token);
+      expect(cb!.status, String(scopes)).toBe(302);
+      expect(cb!.headers.get('location'), String(scopes)).toMatch(/^(https?:\/\/[^/]+)?\/login\?error=/);
+      expect(accounts(w)).toEqual([]);
+      expect(w.h.logs.join('\n')).not.toContain(token);
+    }
+    w.h.close();
+    world = undefined;
+    const fresh = await setup({ complete: false });
+    const { start } = await bbCallback(fresh.h, 'bb-early');
+    expect(start.status).toBe(403);
+    expect(fresh.bb.sent).toHaveLength(0);
+  });
+
+  it('signing in again after a nickname change is the same user (keyed by UUID, never by name)', async () => {
+    const w = await setup();
+    const a = await bbSignIn(w, BB_EXAMPLE_UUID, 'example-user');
+    const b = await bbSignIn(w, BB_EXAMPLE_UUID, 'example-user-renamed');
+    expect(b.userId).toBe(a.userId);
+    expect(accounts(w)).toEqual([{ p: BB.provider, id: BB_EXAMPLE_UUID }]);
+  });
+});
+
+describe('own report generation', () => {
+  it('202 + job id, polled to a stored own-token report with repository coverage; all four pull request states asked for', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    expect(await (await w.h.get('/api/me/claim', alice.jar)).json()).toMatchObject({ linked: false, claim: null, reports: [], ownLane: { generate: true }, years: { min: 2008, max: YEAR } });
+    w.bb.sent.length = 0;
+    const res = await generate(w, alice.jar);
+    expect(res.status).toBe(202);
+    const body = await res.text();
+    expect(body).not.toContain(alice.token);
+    const done = await settle(w, alice.jar, (JSON.parse(body) as { jobId: string }).jobId);
+    expect(done).toMatchObject({ status: 'done', year: YEAR, source: 'own_token', publication: null });
+    const report = done['report'] as Record<string, any>;
+    expect(report).toMatchObject({
+      providerName: 'Bitbucket',
+      account: { login: 'example-user' },
+      repoCoverage: { kind: 'repos', partial: false, repositoriesRead: 2, repositoriesTotal: 2, commitsLowerBound: true },
+      // 2 of the 4 fixture commits per repository are this account's in 2026; one pull request per state per repository.
+      providerCounts: { commits: { value: 4 }, pullRequests: { value: 8 } },
+    });
+    expect(report['unavailable']).toEqual(expect.arrayContaining(['contribution_calendar', 'reviews', 'issues']));
+    expect(JSON.stringify(done)).not.toMatch(/percentile|rank|"token"|accessToken|refreshToken|secret/i);
+    const pulls = w.bb.sent.filter((r) => r.url.pathname.endsWith('/pullrequests'));
+    expect(pulls).toHaveLength(2);
+    for (const p of pulls) expect(p.url.searchParams.getAll('state')).toEqual(['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED']);
+    expect(w.bb.sent.every((r) => r.method === 'GET' && r.headers['authorization'] === `Bearer ${alice.token}`)).toBe(true);
+
+    // The first report creates the claim of (provider, instance, UUID); the stored copy is the user's own report.
+    expect(claimRow(w, alice.userId)).toEqual({ provider: BB.provider, instance: BB.instance, id: BB_EXAMPLE_UUID, login: 'example-user' });
+    expect(await (await w.h.get(`/api/me/report/${YEAR}`, alice.jar)).json()).toMatchObject({ source: 'own_token', report: { repoCoverage: { partial: false } } });
+    expect(w.h.logs.join('\n')).not.toContain(alice.token);
+    // Nothing reaches the public lookup cache.
+    expect(w.h.handle.sqlite.prepare('SELECT count(*) AS n FROM lookup_snapshot').get()).toEqual({ n: 0 });
+  });
+
+  it(`more repositories than the cap (${LOOKUP_REPO_CAP}): every figure is partial, N of M repositories`, async () => {
+    const w = await setup();
+    w.bb.repos(Array.from({ length: LOOKUP_REPO_CAP + 5 }, (_, i) => `repo-${i}`));
+    const alice = await bbSignIn(w);
+    const done = await generated(w, alice.jar);
+    expect(done['report']).toMatchObject({ repoCoverage: { partial: true, repositoriesRead: LOOKUP_REPO_CAP, repositoriesTotal: LOOKUP_REPO_CAP + 5, commitsLowerBound: true } });
+    expect(w.bb.sent.filter((r) => r.url.pathname.endsWith('/commits'))).toHaveLength(LOOKUP_REPO_CAP);
+  });
+
+  it('jobs are the session user own: another user, the owner and an anonymous request get 404/401 for the job id', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    const bob = await bbSignIn(w, BB_OTHER_UUID, 'example-other');
+    const { jobId } = (await (await generate(w, alice.jar)).json()) as { jobId: string };
+    const ownerJar = await w.h.signInExisting().then((r) => jarFrom(r.headers.getSetCookie()));
+    for (const jar of [bob.jar, ownerJar]) {
+      const res = await w.h.get(`/api/me/report-jobs/${jobId}`, jar);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: 'not_found' });
+    }
+    expect((await w.h.get(`/api/me/report-jobs/${jobId}`)).status).toBe(401);
+    expect((await w.h.post(`/api/me/report/${YEAR}/generate`, {})).status).toBe(401);
+    // The owner has no Bitbucket subject: nothing to generate.
+    expect(await (await generate(w, ownerJar)).json()).toEqual({ error: 'not_claimed' });
+    await settle(w, alice.jar, jobId);
+    // Still not readable once done; bob's own job is his.
+    expect((await w.h.get(`/api/me/report-jobs/${jobId}`, bob.jar)).status).toBe(404);
+    expect(claimRow(w, bob.userId)).toBeUndefined();
+    expect((await w.h.get(`/api/me/report/${YEAR}`, bob.jar)).status).toBe(404);
+    const bobDone = await generated(w, bob.jar);
+    expect(bobDone).toMatchObject({ status: 'done', report: { account: { login: 'example-other' } } });
+    expect(claimRow(w, bob.userId)).toMatchObject({ id: BB_OTHER_UUID });
+  });
+
+  it('one job per account: the same year joins it, another year answers 429 with Retry-After; a later job starts anew', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    w.bb.override((req) => (req.url.pathname === '/2.0/repositories' ? held.then(() => ({ bodyText: JSON.stringify({ values: [{ full_name: 'example-workspace/alpha', updated_on: '2026-05-01T00:00:00Z' }] }) })) : null));
+    const first = (await (await generate(w, alice.jar)).json()) as { jobId: string };
+    expect(await (await generate(w, alice.jar)).json()).toEqual(first);
+    const other = await generate(w, alice.jar, YEAR - 1);
+    expect(other.status).toBe(429);
+    expect(other.headers.get('retry-after')).toBe('5');
+    expect(await (await w.h.get(`/api/me/report-jobs/${first.jobId}`, alice.jar)).json()).toEqual({ status: 'running', year: YEAR });
+    release();
+    expect(await settle(w, alice.jar, first.jobId)).toMatchObject({ status: 'done' });
+    expect(w.bb.sent.filter((r) => r.url.pathname === '/2.0/repositories')).toHaveLength(1);
+    w.bb.override(null);
+    w.clock.t += 3600_000;
+    const next = (await (await generate(w, alice.jar, YEAR - 1)).json()) as { jobId: string };
+    expect(next.jobId).not.toBe(first.jobId);
+    expect(await settle(w, alice.jar, next.jobId)).toMatchObject({ status: 'done', year: YEAR - 1 });
+  });
+
+  it('429 with Retry-After and without (plain text) fails the job rate_limited and stores nothing; then the account cools down', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    w.bb.override((req) => (req.url.pathname.endsWith('/commits') ? { status: 429, headers: { 'retry-after': '120' }, bodyText: 'Rate limit exceeded' } : null));
+    expect(await generated(w, alice.jar)).toEqual({ status: 'failed', year: YEAR, error: 'rate_limited', retryAfterSeconds: 120 });
+    expect(claimRow(w, alice.userId)).toBeUndefined();
+    // The cooldown answers without a provider request.
+    const n = w.bb.sent.length;
+    expect(await generated(w, alice.jar)).toMatchObject({ status: 'failed', error: 'rate_limited' });
+    expect(w.bb.sent.length).toBe(n);
+
+    w.clock.t += 3600_000;
+    w.bb.override((req) => (req.url.pathname === '/2.0/repositories' ? { status: 429, headers: {}, bodyText: 'Rate limit exceeded' } : null));
+    const bare = await generated(w, alice.jar);
+    expect(bare).toMatchObject({ status: 'failed', error: 'rate_limited' });
+    expect(Number.isInteger(bare['retryAfterSeconds']) && bare['retryAfterSeconds'] > 0).toBe(true);
+    expect(claimRow(w, alice.userId)).toBeUndefined();
+  });
+
+  it('a revoked token asks to sign in again; a token now of another account is account_changed; nothing is stored', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    w.bb.override(() => ({ status: 401, bodyText: '{}' }));
+    expect(await generated(w, alice.jar)).toEqual({ status: 'failed', year: YEAR, error: 'sign_in_again' });
+    w.bb.override(null);
+    w.clock.t += 3600_000;
+    w.bb.account(alice.token, { uuid: BB_OTHER_UUID, nickname: 'example-other', scopes: BB_SCOPES_HEADER });
+    expect(await generated(w, alice.jar)).toEqual({ status: 'failed', year: YEAR, error: 'account_changed' });
+    expect(claimRow(w, alice.userId)).toBeUndefined();
+  });
+
+  it('rename-safe: a nickname change keeps the claim of the UUID and updates its login', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    await generated(w, alice.jar);
+    w.bb.account(alice.token, { uuid: BB_EXAMPLE_UUID, nickname: 'example-user-renamed', scopes: BB_SCOPES_HEADER });
+    w.clock.t += 3600_000;
+    expect(await generated(w, alice.jar)).toMatchObject({ status: 'done', report: { account: { login: 'example-user-renamed' } } });
+    expect(claimRow(w, alice.userId)).toEqual({ provider: BB.provider, instance: BB.instance, id: BB_EXAMPLE_UUID, login: 'example-user-renamed' });
+  });
+
+  it('an operator block of the account: 403, no provider request', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    createLookupStore(w.h.handle.sqlite).block(BB, BB_EXAMPLE_UUID, 'operator', new Date().toISOString());
+    const n = w.bb.sent.length;
+    const res = await generate(w, alice.jar);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'operator_block' });
+    expect(w.bb.sent.length).toBe(n);
+  });
+});
+
+describe('public surfaces: none for an own-token report', () => {
+  it('publish answers 409 own_token_report; no /u page or card; no lookup by username; the export carries the claim', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    await generated(w, alice.jar);
+    const pub = await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar);
+    expect(pub.status).toBe(409);
+    expect(await pub.json()).toEqual({ error: 'own_token_report' });
+    expect(w.h.handle.sqlite.prepare('SELECT count(*) AS n FROM lookup_claim_report WHERE slug IS NOT NULL').get()).toEqual({ n: 0 });
+    // Even a slug forced onto the stored copy serves nothing: published() reads only lookup-sourced copies.
+    w.h.handle.sqlite.prepare(`UPDATE lookup_claim_report SET slug = 'forced-slug-0123456789', published_at = ? WHERE user_id = ?`).run(new Date().toISOString(), alice.userId);
+    for (const p of ['/api/u/forced-slug-0123456789', '/embed/u/forced-slug-0123456789/card.svg', '/embed/u/forced-slug-0123456789/card.png']) {
+      expect((await w.h.get(p)).status, p).toBe(404);
+    }
+    // No username lookup route or client route for Bitbucket.
+    expect((await w.h.get(`/api/lookup/${BB.provider}/example-user?year=${YEAR}`)).status).toBe(404);
+    expect((await w.h.get(`/lookup/${BB.provider}/example.user`)).status).toBe(404);
+    // The public-lane refresh does not serve the Bitbucket claim.
+    const n = w.bb.sent.length;
+    expect(await (await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).json()).toEqual({ error: 'not_claimed' });
+    expect(w.bb.sent.length).toBe(n);
+
+    const exp = (await (await w.h.post('/api/me/export', {}, alice.jar)).json()) as Record<string, any>;
+    expect(exp).toMatchObject({ claim: { login: 'example-user', reports: [{ year: YEAR, source: 'own_token' }] } });
+    expect(JSON.stringify(exp)).not.toContain(alice.token);
+    expect(JSON.stringify(exp)).not.toMatch(/accessToken|refreshToken|"token"|secret|sealed/i);
+  });
+});
+
+describe('cross-provider IDOR: subjects are (provider, instance, account id)', () => {
+  it('a GitHub or GitLab account whose id equals a Bitbucket UUID never generates a Bitbucket report', async () => {
+    const w = await setup();
+    const gh = await ghSignIn(w.h, Number(OCTOCAT_ID));
+    linkAccount(w, gh.userId, GH, BB_EXAMPLE_UUID);
+    linkAccount(w, gh.userId, GL, BB_EXAMPLE_UUID);
+    expect(((await (await w.h.get('/api/me/claim', gh.jar)).json()) as { ownLane: unknown }).ownLane).toBeNull();
+    const res = await generate(w, gh.jar);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not_claimed' });
+    expect(w.bb.sent).toHaveLength(0);
+  });
+
+  it('a Bitbucket account id that is not a canonical UUID (a numeric GitHub id, an uncanonical UUID) is no subject', async () => {
+    const w = await setup();
+    const gh = await ghSignIn(w.h, Number(OCTOCAT_ID));
+    for (const id of [OCTOCAT_ID, BB_EXAMPLE_UUID.toUpperCase(), BB_EXAMPLE_UUID.slice(1, -1)]) {
+      w.h.handle.sqlite.prepare('DELETE FROM account WHERE provider_id = ?').run(BB.provider);
+      linkAccount(w, gh.userId, BB.provider, id);
+      expect(await (await generate(w, gh.jar)).json(), id).toEqual({ error: 'not_claimed' });
+    }
+    expect(w.bb.sent).toHaveLength(0);
+  });
+
+  it('a user holding a GitHub claim gets 409 claim_conflict for their Bitbucket account; a Bitbucket claim never answers a GitHub lookup', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    w.h.handle.sqlite
+      .prepare('INSERT INTO lookup_claim (user_id, provider, instance, external_id, login, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(alice.userId, GITHUB.provider, GITHUB.instance, OCTOCAT_ID, 'octocat', new Date().toISOString());
+    const n = w.bb.sent.length;
+    const res = await generate(w, alice.jar);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'claim_conflict' });
+    expect(w.bb.sent.length).toBe(n);
+
+    w.h.handle.sqlite.prepare('DELETE FROM lookup_claim').run();
+    await generated(w, alice.jar);
+    // A GitHub user with the claim's display login gets nothing of it.
+    const gh = await ghSignIn(w.h, Number(OCTOCAT_ID));
+    expect((await w.h.get(`/api/me/report/${YEAR}`, gh.jar)).status).toBe(404);
+    expect(await (await w.h.post('/api/me/claim', {}, gh.jar)).json()).toEqual({ error: 'no_report' });
+  });
+});
+
+describe('ODW_BITBUCKET_LOOKUP off', () => {
+  it('no generate or job route, no ownLane field, no Bitbucket sign-in in the marker', async () => {
+    const w = await setup({ bitbucket: false });
+    const gh = await ghSignIn(w.h, Number(OCTOCAT_ID));
+    expect((await generate(w, gh.jar)).status).toBe(404);
+    expect((await w.h.get(`/api/me/report-jobs/${'A'.repeat(22)}`, gh.jar)).status).toBe(404);
+    expect(await (await w.h.get('/api/me/claim', gh.jar)).json()).not.toHaveProperty('ownLane');
+    expect(await (await w.h.get('/login')).text()).not.toContain(`&quot;${BB.provider}&quot;`);
+    expect((await w.h.post('/api/auth/sign-in/social', { provider: BB.provider, callbackURL: '/me', errorCallbackURL: '/login' })).status).toBeGreaterThanOrEqual(400);
+  });
+});

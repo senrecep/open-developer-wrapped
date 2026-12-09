@@ -111,3 +111,42 @@ describe('buildLookupViewModel: events basis (an event-feed provider)', () => {
     expect(() => buildLookupViewModel(source({ basis: { ...basis, coverageStart: '2023-13-40' } }))).toThrow();
   });
 });
+
+describe('buildLookupViewModel: repository coverage (an own-token report counted repository by repository)', () => {
+  const repoCoverage = {
+    kind: 'repos' as const,
+    partial: true,
+    repositoriesRead: 20,
+    repositoriesTotal: 34,
+    commitsLowerBound: true as const,
+    countLabels: { commits: ['commit', 'commits'], pullRequests: ['pull request opened', 'pull requests opened'] },
+  } as const;
+  const repos = (over: Partial<LookupSource> = {}) =>
+    source({
+      calendar: [],
+      totals: { commits: 12, pullRequests: 3, reviews: 0, issues: 0, restricted: null, repositoriesWithCommits: 4 },
+      topRepositories: [],
+      repoCoverage,
+      ...over,
+    });
+
+  it('a calendar report has no repoCoverage key at all', () => {
+    expect(Object.keys(buildLookupViewModel(source()))).not.toContain('repoCoverage');
+  });
+
+  it('carries the coverage last, with no calendar, and lists the calendar, reviews and issues as unavailable (never zero)', () => {
+    const vm = buildLookupViewModel(repos());
+    expect(vm.repoCoverage).toEqual({ ...repoCoverage, countLabels: { ...repoCoverage.countLabels } });
+    expect(Object.keys(vm).at(-1)).toBe('repoCoverage');
+    expect(vm.contributions.total).toBe(0);
+    expect(vm.providerCounts).toMatchObject({ commits: { value: 12 }, pullRequests: { value: 3 } });
+    expect(vm.unavailable).toEqual(expect.arrayContaining(['contribution_calendar', 'reviews', 'issues', 'top_repositories', 'private_contributions']));
+    expect(JSON.stringify(vm)).not.toMatch(/rank|percentile|archetype/i);
+  });
+
+  it('refuses read more than total, or a negative or fractional count', () => {
+    for (const bad of [{ repositoriesRead: 5, repositoriesTotal: 4 }, { repositoriesRead: -1 }, { repositoriesTotal: 1.5 }]) {
+      expect(() => buildLookupViewModel(repos({ repoCoverage: { ...repoCoverage, ...bad } }))).toThrow();
+    }
+  });
+});

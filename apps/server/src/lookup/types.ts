@@ -56,6 +56,8 @@ export interface LookupService {
   readonly turnstileSiteKey: string | null;
   /** The canonical login, or null when `raw` cannot be a login. */
   canonicalLogin(raw: string): string | null;
+  /** The canonical account id of this lane, or null (absent: numeric ids). See LookupAdapter.canonicalExternalId. */
+  canonicalExternalId?(raw: string): string | null;
   /** Years that can be looked up, inclusive. */
   years(): { min: number; max: number };
   lookup(req: LookupRequest): Promise<LookupOutcome>;

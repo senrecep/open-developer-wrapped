@@ -10,6 +10,7 @@ import type { Logger } from '../../logger.js';
 import type { LookupService } from '../../lookup/types.js';
 import type { ApiEnv } from '../env.js';
 import { rateLimited, type SlidingWindowLimiter } from '../public-rate-limit.js';
+import { ReportJobs, type ReportJobOutcome } from '../report-jobs.js';
 import { readBoundedJsonObject } from '../reauth.js';
 
 /** Revalidated on every view, so an unpublished page is gone at once from any cache that honours HTTP. */
@@ -23,23 +24,34 @@ export interface ClaimRouteDeps {
   lookupStore: LookupStore;
   /** The lookup lanes (one service per provider); a claim is served only by its own provider's lane. */
   lookups: readonly Lane[];
+  /**
+   * Own-token-only lanes (P4, ODW_BITBUCKET_LOOKUP=on): no lookup by username, so no claim from the cache, no
+   * opt-out; the user's report of such a lane is generated in the background with their own token
+   * (`POST /me/report/:year/generate`, then `GET /me/report-jobs/:jobId`). Empty or absent: neither route exists.
+   */
+  ownLookups?: readonly Lane[];
+  /** Job store of the own-lane generation (tests); a new one by default. */
+  jobs?: ReportJobs;
   /** The session user's own sealed sign-in access token for `providerId`, opened server-side; null when none. */
   readOwnToken: ((userId: string, providerId: string) => string | null) | undefined;
   logger: Logger;
   now: () => Date;
 }
 
-type Lane = Pick<LookupService, 'provider' | 'instance' | 'years' | 'fetchOwn'>;
-type LaneKey = Pick<LookupService, 'provider' | 'instance'>;
+type Lane = Pick<LookupService, 'provider' | 'instance' | 'years' | 'fetchOwn' | 'canonicalExternalId'>;
+type LaneKey = Pick<LookupService, 'provider' | 'instance' | 'canonicalExternalId'>;
 
 /** The lookup subject that is `userId`'s own sign-in account of `lane`'s provider, or null (not linked). */
 export function laneSubject(handle: DatabaseHandle, lane: LaneKey, userId: string): ClaimSubject | null {
   const row = handle.sqlite.prepare('SELECT account_id AS accountId FROM account WHERE user_id = ? AND provider_id = ?').get(userId, lane.provider) as
     | { accountId: string }
     | undefined;
-  // Lookup subjects are keyed by the provider's numeric account id, which is what the sign-in stores. The subject is
-  // always (provider, instance, id): the same number at another provider is another account.
-  if (row === undefined || !/^\d{1,20}$/.test(row.accountId)) return null;
+  // Lookup subjects are keyed by the provider's numeric account id, which is what the sign-in stores (Bitbucket: its
+  // account UUID, in the one canonical form the sign-in stores). The subject is always (provider, instance, id): the
+  // same id at another provider is another account.
+  if (row === undefined) return null;
+  const canonical = lane.canonicalExternalId;
+  if (canonical !== undefined ? canonical(row.accountId) !== row.accountId : !/^\d{1,20}$/.test(row.accountId)) return null;
   return { provider: lane.provider, instance: lane.instance, externalId: row.accountId };
 }
 
@@ -79,15 +91,26 @@ function reportView(r: { year: number; source: string; fetchedAt: string; slug: 
 /** Signed-in routes under `/me` (mounted behind the signed-in guard). */
 export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
   const { handle, claims, lookups, logger } = deps;
+  const ownLookups = deps.ownLookups ?? [];
+  const allLanes = [...lookups, ...ownLookups];
   const r = new Hono<ApiEnv>();
   const userId = (c: Context<ApiEnv>) => c.get('session').user.id;
   const badBody = (c: Context<ApiEnv>) => c.json({ error: 'invalid_body' }, 400);
   const laneOf = (s: { provider: string; instance: string }) => lookups.find((l) => l.provider === s.provider && l.instance === s.instance);
+  const anyLaneOf = (s: { provider: string; instance: string }) => allLanes.find((l) => l.provider === s.provider && l.instance === s.instance);
   /** The lane of the user's claim, else of their first own subject, else the default lane (for the year range). */
   const laneFor = (id: string): Lane => {
     const claim = claims.get(id);
-    const subject = ownSubject(handle, lookups, id);
-    return (claim !== null ? laneOf(claim) : undefined) ?? (subject !== null ? laneOf(subject) : undefined) ?? lookups[0]!;
+    const subject = ownSubject(handle, allLanes, id);
+    return (claim !== null ? anyLaneOf(claim) : undefined) ?? (subject !== null ? anyLaneOf(subject) : undefined) ?? lookups[0]!;
+  };
+  /** The user's own subject of an own-token-only lane, with that lane, or null. */
+  const ownLaneSubject = (id: string): { lane: Lane; subject: ClaimSubject } | null => {
+    for (const lane of ownLookups) {
+      const subject = laneSubject(handle, lane, id);
+      if (subject !== null) return { lane, subject };
+    }
+    return null;
   };
 
   /**
@@ -109,6 +132,8 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
       reports: claim === null ? [] : claims.reports(id).map(reportView),
       lookupBlock: subjects.length === 0 ? null : blockStateOf(subjects),
       years: laneFor(id).years(),
+      // Only with an own-token-only lane on, so the answer is unchanged without it.
+      ...(ownLookups.length > 0 ? { ownLane: ownLaneSubject(id) === null ? null : { generate: true } } : {}),
     });
   });
 
@@ -184,6 +209,67 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
         return c.json({ error: 'unavailable' }, 503);
     }
   });
+
+  if (ownLookups.length > 0) {
+    const jobs = deps.jobs ?? new ReportJobs({ onError: (err) => logger.error({ event: 'lookup.own_job_failed', err }, 'an own-token report job failed') });
+
+    r.post('/me/report/:year/generate', async (c) => {
+      if (!(await emptyBody(c))) return badBody(c);
+      const id = userId(c);
+      const own = ownLaneSubject(id);
+      if (own === null) return c.json({ error: 'not_claimed' }, 404);
+      const { lane, subject } = own;
+      const year = parseYear(c.req.param('year'), lane.years());
+      if (year === null) return c.json({ error: 'not_found' }, 404);
+      const claim = claims.get(id);
+      if (claim !== null && !sameSubject(claim, subject)) return c.json({ error: 'claim_conflict' }, 409);
+      // An operator or subject-request block of the account: nothing is fetched for it.
+      if (claims.blockState(subject) === 'other') return c.json({ error: 'operator_block' }, 403);
+      const token = deps.readOwnToken?.(id, lane.provider) ?? null;
+      if (token === null) return c.json({ error: 'sign_in_again' }, 409);
+      const subjectKey = `${subject.provider}\u0000${subject.instance}\u0000${subject.externalId}`;
+      const login = claim?.login ?? '';
+      const started = jobs.start(id, subjectKey, year, async (): Promise<ReportJobOutcome> => {
+        const out = await lane.fetchOwn({ token, login, year, externalId: subject.externalId });
+        switch (out.kind) {
+          case 'ok': {
+            const stored = claims.putOwnLaneReport(id, subject, { year, login: out.login, payloadJson: out.payloadJson, etag: out.etag, fetchedAt: out.fetchedAt }, deps.now().toISOString());
+            return stored === 'stored' ? { kind: 'done' } : { kind: 'failed', error: 'claim_conflict' };
+          }
+          case 'mismatch':
+            return { kind: 'failed', error: 'account_changed' };
+          case 'rate_limited':
+            return { kind: 'failed', error: 'rate_limited', retryAfterSeconds: out.retryAfterSeconds };
+          case 'refused':
+            return { kind: 'failed', error: 'sign_in_again' };
+          case 'unavailable':
+            return { kind: 'failed', error: 'unavailable' };
+        }
+      });
+      switch (started.kind) {
+        case 'started':
+        case 'joined':
+          return c.json({ jobId: started.jobId }, 202);
+        case 'busy':
+          // Another year of the same account is being generated: one at a time per account.
+          c.header('Retry-After', '5');
+          return c.json({ error: 'rate_limited', retryAfterSeconds: 5 }, 429);
+        case 'full':
+          return c.json({ error: 'unavailable' }, 503);
+      }
+    });
+
+    r.get('/me/report-jobs/:jobId', (c) => {
+      const id = userId(c);
+      const job = jobs.get(c.req.param('jobId'), id);
+      // Another user's job, an expired one and an unknown id: the same 404.
+      if (job === null) return c.json({ error: 'not_found' }, 404);
+      if (job.status !== 'done') return c.json(job);
+      const stored = claims.report(id, job.year);
+      if (stored === null) return c.json({ error: 'not_found' }, 404);
+      return c.json({ status: 'done', ...reportView(stored), report: JSON.parse(stored.payloadJson) as unknown });
+    });
+  }
 
   r.post('/me/report/:year/publish', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);

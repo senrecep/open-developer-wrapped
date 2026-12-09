@@ -25,3 +25,6 @@
 .lookup-repos th { overflow-wrap: anywhere; }
 .lookup-partial { margin: 0; color: var(--ink-2); font-size: var(--text-small); }
 .lookup-unavailable { margin: 0; padding-left: var(--space-4); }
+/* P4: the coverage badge on every figure of a report counted repository by repository. */
+.lookup-coverage-badge { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lookup-coverage-badge[data-lookup-coverage-badge="partial"] { color: var(--ink); font-weight: 600; }

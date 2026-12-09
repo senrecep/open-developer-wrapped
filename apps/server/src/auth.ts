@@ -3,6 +3,7 @@ import { authSchema, setupState, users, type OdwDatabase, type UserRole } from '
 import { betterAuth, getAuthStateVerificationIdentifier, type BetterAuthOptions } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
+import { genericOAuth, type GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
 import { adminNameSchema, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from './admin.js';
 import { noteAuthError } from './db-busy.js';
 import type { Logger } from './logger.js';
@@ -223,6 +224,13 @@ export interface CreateAuthOptions {
   /** OAuth sign-in providers (providers.ts `socialProvidersConfig`); none by default. */
   socialProviders?: NonNullable<BetterAuthOptions['socialProviders']>;
   /**
+   * OAuth sign-in providers without a Better Auth built-in (providers.ts `bitbucketSignInConfig`, P4), registered
+   * through the generic OAuth plugin. The plugin adds them to the social providers, so they share `/sign-in/social`,
+   * `/callback/:id`, the body allow-list and the account hooks below; it adds no endpoint of its own to the HTTP
+   * allow-list. None by default.
+   */
+  genericOAuthProviders?: readonly GenericOAuthConfig[];
+  /**
    * Seals OAuth tokens before Better Auth writes them (secrets/oauth-token.ts, injected: R11). Required when
    * `socialProviders` is set; a token reaching the hook without one is refused, never stored in plaintext.
    */
@@ -300,7 +308,8 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
   process.env['BETTER_AUTH_TELEMETRY'] = '0';
   const authLog = logger.child({ component: 'auth' });
   const socialProviders = options.socialProviders ?? {};
-  const socialProviderIds = Object.keys(socialProviders);
+  const genericOAuthProviders = options.genericOAuthProviders ?? [];
+  const socialProviderIds = [...Object.keys(socialProviders), ...genericOAuthProviders.map((p) => p.providerId)];
   if (socialProviderIds.length > 0 && options.tokenCipher === undefined) throw new Error('OAuth sign-in providers need a token cipher');
   const tokenCipher = options.tokenCipher;
 
@@ -380,6 +389,7 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
         // password step-up.
         registration: { requireSession: true },
       }),
+      ...(genericOAuthProviders.length > 0 ? [genericOAuth({ config: [...genericOAuthProviders] })] : []),
     ],
     hooks: {
       // The admin name keeps the bounds of `odw admin create` / setup (1-100 characters after trimming).

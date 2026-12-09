@@ -34,3 +34,29 @@ export function createBitbucketProvider(o: BitbucketOAuthOptions = {}): Provider
 export const bitbucketProvider: ProviderFactory = createBitbucketProvider();
 
 export default bitbucketProvider;
+
+// Own-token report lane (P4, ODW_BITBUCKET_LOOKUP).
+export {
+  ALL_PULL_REQUEST_STATES,
+  COMMIT_DATE_MARGIN_DAYS,
+  LOOKUP_LABELS,
+  LOOKUP_MIN_YEAR,
+  LOOKUP_PROVIDER,
+  LOOKUP_REPO_CAP,
+  LOOKUP_REQUEST_CEILING,
+  LOOKUP_TIME_BUDGET_MS,
+  OWN_TOKEN_SCOPES,
+  SIGN_IN_ENDPOINTS,
+  canonicalAccountUuid,
+  displayLogin,
+  fetchLoginById,
+  fetchOwnActivity,
+  fetchSignInProfile,
+  retryAfterSeconds,
+  type LoginByIdResult,
+  type OwnActivityAggregate,
+  type OwnActivityRequest,
+  type OwnActivityResult,
+  type RepoCoverage,
+  type SignInProfileResult,
+} from './lookup.js';

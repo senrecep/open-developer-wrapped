@@ -5,7 +5,8 @@
 import { randomBytes } from 'node:crypto';
 import { setupState } from '@odw/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LOGIN_PROVIDER_IDS, socialProvidersConfig, type LoginProviderClient } from '../providers.js';
+import { LOOKUP_PROVIDER as BB } from '@odw/provider-bitbucket';
+import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, socialProvidersConfig, type LoginProviderClient } from '../providers.js';
 import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
 import { createLifecycleHarness, type LifecycleHarness } from '../test-support/lifecycle.js';
 
@@ -78,6 +79,22 @@ describe('OAuth account create hook', () => {
     const before = accounts();
     const ctx = await captured.instances.at(-1)!.$context;
     expect(await codeOf(ctx.internalAdapter.createAccount({ userId: ownerId, providerId: GL, accountId: '5' }))).toBe('OWNER_OAUTH_REFUSED');
+    expect(accounts()).toEqual(before);
+  });
+
+  it('refuses a Bitbucket account (generic OAuth, P4) on the owner user with OWNER_OAUTH_REFUSED too', async () => {
+    const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
+    captured.instances.length = 0;
+    const http = { send: () => Promise.reject(new Error('no provider call expected')) };
+    const bb = await bitbucketSignInConfig({ clientId: 'bb-client-id', clientSecret: 'bb-client-secret', signUp: true, http });
+    h = createLifecycleHarness({ secure: true, auth: { socialProviders: {}, genericOAuthProviders: [bb], tokenCipher: oauthTokenCipher(keyring) } });
+    await h.signIn();
+    setupState.complete(h.handle.db, 'UTC');
+    const ownerId = (h.handle.sqlite.prepare(`SELECT id FROM "user" WHERE role = 'owner'`).get() as { id: string }).id;
+    const accounts = () => h!.handle.sqlite.prepare('SELECT user_id AS userId, provider_id AS providerId FROM account ORDER BY created_at').all();
+    const before = accounts();
+    const ctx = await captured.instances.at(-1)!.$context;
+    expect(await codeOf(ctx.internalAdapter.createAccount({ userId: ownerId, providerId: BB.provider, accountId: '{0f0e0d0c-0b0a-4908-8706-050403020100}' }))).toBe('OWNER_OAUTH_REFUSED');
     expect(accounts()).toEqual(before);
   });
 });

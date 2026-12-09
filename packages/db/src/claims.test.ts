@@ -124,6 +124,26 @@ describe('claim store', () => {
     expect(claims.published(SLUG)).toBeNull();
   });
 
+  it('an own-token-only lane claims its subject with the first report, never another user\'s, never a second subject', () => {
+    const h = fresh();
+    const claims = createClaimStore(h.sqlite);
+    const U = { ...KEY, externalId: '{00000000-0000-4000-8000-000000000001}' };
+    const row = { year: 2026, login: 'example-user', payloadJson: '{"own":1}', etag: '"o"', fetchedAt: T0 };
+    expect(claims.putOwnLaneReport('user-a', U, row, T0)).toBe('stored');
+    expect(claims.get('user-a')).toMatchObject({ externalId: U.externalId, login: 'example-user' });
+    expect(claims.report('user-a', 2026)).toMatchObject({ source: 'own_token', payloadJson: '{"own":1}' });
+    // A rename updates the login; the subject stays the UUID.
+    expect(claims.putOwnLaneReport('user-a', U, { ...row, login: 'example-user-renamed', fetchedAt: at(1000) }, at(1000))).toBe('stored');
+    expect(claims.get('user-a')?.login).toBe('example-user-renamed');
+    // Another user can never hold the same subject; the first user can never switch subject.
+    expect(claims.putOwnLaneReport('user-b', U, row, T0)).toBe('taken');
+    expect(claims.get('user-b')).toBeNull();
+    expect(claims.putOwnLaneReport('user-a', A, row, T0)).toBe('other_subject');
+    // Never publishable.
+    expect(claims.publish('user-a', 2026, SLUG, T0)).toBe('own_token');
+    expect(claims.published(SLUG)).toBeNull();
+  });
+
   it('an operator block takes the published page down and refuses a new publish; a self block keeps it', () => {
     const h = fresh();
     const lookup = createLookupStore(h.sqlite);

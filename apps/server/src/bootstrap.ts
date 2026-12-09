@@ -39,7 +39,7 @@ import { createMaintenance, type Maintenance } from './jobs/maintenance.js';
 import { MaintenanceLock } from './jobs/maintenance-lock.js';
 import { createScheduler } from './jobs/scheduler.js';
 import { createRedactingLogger, type Logger } from './logger.js';
-import { connectionInstanceChanged, loadProviderRegistry, socialProvidersConfig, type ProviderClientConfig } from './providers.js';
+import { bitbucketSignInConfig, connectionInstanceChanged, loadProviderRegistry, socialProvidersConfig, type ProviderClientConfig } from './providers.js';
 import { bootstrapKeys, deriveSessionSecret, oauthTokenCipher } from './secrets/index.js';
 import { removeIfExists, SetupToken } from './setup-token.js';
 
@@ -224,6 +224,16 @@ export async function startServer(
       logger.info({ event: 'setup.token_removed' }, 'removed a stale setup token file');
     }
 
+    // Bitbucket sign-in (P4) only with ODW_PUBLIC_LOOKUP=on and ODW_BITBUCKET_LOOKUP=on (loadLookupConfig): its profile
+    // read goes through the provider client (no retries, bounded response), never the global fetch.
+    const bitbucketLogin =
+      servesHttp && config.capabilities.publicLookup && options.lookup?.bitbucket !== undefined
+        ? await bitbucketSignInConfig({
+            ...options.lookup.bitbucket,
+            signUp: config.capabilities.publicSignup,
+            http: createFetchHttpClient({ clock: wiring.clock, userAgent: LOOKUP_USER_AGENT, maxRetries: 0, timeoutMs: 15_000, maxResponseBytes: 256 * 1024 }),
+          })
+        : undefined;
     // OAuth sign-in (P1.5-e) is registered only for providers whose ODW_<ID>_LOGIN_CLIENT_* values are set; new users
     // only with ODW_PUBLIC_SIGNUP=on. Tokens are sealed with the master keyring before Better Auth stores them.
     const auth = servesHttp
@@ -233,6 +243,7 @@ export async function startServer(
           secret: sessionSecret,
           logger,
           socialProviders: socialProvidersConfig(secrets.loginProviders, { signUp: config.capabilities.publicSignup }),
+          ...(bitbucketLogin !== undefined ? { genericOAuthProviders: [bitbucketLogin] } : {}),
           tokenCipher: oauthTokenCipher(keys.keyring),
         })
       : null;
@@ -438,6 +449,7 @@ export async function startServer(
         : undefined;
     // Public username lookup (ODW_PUBLIC_LOOKUP=on): loaded on demand so an instance with it off never loads it.
     let lookup: LookupService[] | undefined;
+    let ownLookup: LookupService[] = [];
     if (config.capabilities.publicLookup && options.lookup !== undefined) {
       const lc = options.lookup;
       const [{ createLookupService }, { githubLookupAdapter, gitlabLookupAdapter }, { createTurnstileVerifier, turnstileHostnames, TURNSTILE_TIMEOUT_MS }] = await Promise.all([
@@ -476,12 +488,36 @@ export async function startServer(
         });
       // The gitlab.com lane reads the public event feed anonymously: no token of the instance or of anyone is sent.
       lookup = [lane(githubLookupAdapter, lc.token), ...(lc.gitlab === true ? [lane(gitlabLookupAdapter, null)] : [])];
-      logger.info({ event: 'lookup.enabled', challenge: lc.turnstile !== null, lanes: lookup.map((l) => l.provider) }, 'public username lookup is on');
+      // Bitbucket Cloud (ODW_BITBUCKET_LOOKUP=on): no lookup by username, only the signed-in user's own report with their
+      // own token, generated in the background (bounded by the repository cap, the request ceiling and the time budget).
+      if (lc.bitbucket !== undefined) {
+        const { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } = await import('./lookup/bitbucket-adapter.js');
+        ownLookup = [
+          createLookupService({
+            store: createLookupStore(handle.sqlite),
+            adapter: bitbucketLookupAdapter,
+            http: lookupHttp(20_000),
+            token: null,
+            turnstile: null,
+            dailyLimit: lc.dailyLimit,
+            clientHash: (k) => createHmac('sha256', clientKey).update(k, 'utf8').digest('hex').slice(0, 32),
+            audit,
+            logger: logger.child({ component: 'lookup', provider: bitbucketLookupAdapter.provider }),
+            now: () => new Date(wiring.clock.now()),
+            limits: { providerTimeoutMs: BITBUCKET_PROVIDER_TIMEOUT_MS },
+          }),
+        ];
+      }
+      logger.info(
+        { event: 'lookup.enabled', challenge: lc.turnstile !== null, lanes: lookup.map((l) => l.provider), ...(ownLookup.length > 0 ? { ownLanes: ownLookup.map((l) => l.provider) } : {}) },
+        'public username lookup is on',
+      );
     }
     // P2: a public user's claimed-report refresh reads their own sealed sign-in token (opened here, server-side only).
     const loginTokens = lookup !== undefined && auth.socialProviderIds.length > 0 ? createLoginTokenReader({ sqlite: handle.sqlite, keyring: keys.keyring, now: () => new Date() }) : undefined;
     const app = createApp({
       ...(lookup !== undefined ? { lookup } : {}),
+      ...(ownLookup.length > 0 ? { ownLookup } : {}),
       ...(loginTokens !== undefined ? { readOwnToken: (userId: string, providerId: string) => loginTokens.read(userId, providerId)?.accessToken ?? null } : {}),
       ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),
       config,
@@ -512,7 +548,7 @@ export async function startServer(
           await stopJobs();
           service.clearFlows();
           await analytics?.close();
-          for (const l of lookup ?? []) l.close();
+          for (const l of [...(lookup ?? []), ...ownLookup]) l.close();
           await renderPool?.close();
           await new Promise<void>((resolve) => {
             server.close(() => resolve());

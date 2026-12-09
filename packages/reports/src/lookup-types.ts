@@ -16,7 +16,12 @@ export const LOOKUP_UNAVAILABLE_METRICS = ['commit_streaks', 'lines_changed', 'c
  * private-contribution count and names no repositories, so neither is shown (never as zero).
  */
 export const LOOKUP_EVENTS_UNAVAILABLE_METRICS = [...LOOKUP_UNAVAILABLE_METRICS, 'private_contributions', 'top_repositories'] as const;
-export type LookupUnavailableMetric = (typeof LOOKUP_EVENTS_UNAVAILABLE_METRICS)[number];
+/**
+ * Also not available when the report is counted repository by repository with the user's own token
+ * (`repoCoverage`): there is no contribution calendar, and reviews and issues are not counted (never shown as zero).
+ */
+export const LOOKUP_REPOS_UNAVAILABLE_METRICS = [...LOOKUP_EVENTS_UNAVAILABLE_METRICS, 'contribution_calendar', 'reviews', 'issues'] as const;
+export type LookupUnavailableMetric = (typeof LOOKUP_REPOS_UNAVAILABLE_METRICS)[number];
 
 /** Singular and plural label of one provider count, e.g. ["merge request", "merge requests"]. */
 export type LookupCountLabel = readonly [one: string, many: string];
@@ -40,6 +45,25 @@ export interface LookupBasis {
   retentionLabel: string;
   /** Labels of the provider counts as this provider names them. */
   countLabels: { commits: LookupCountLabel; pullRequests: LookupCountLabel; reviews: LookupCountLabel; issues: LookupCountLabel };
+}
+
+/**
+ * How much of the user's repositories a report counted repository by repository read (a provider without a
+ * contribution calendar or event feed, read with the user's own token). Every figure carries "partial: N/M
+ * repositories" when `partial`; commits are always a lower bound (the commit's own date, the account as author).
+ */
+export interface LookupRepoCoverage {
+  kind: 'repos';
+  /** Cut short by the repository cap, the request ceiling or the time budget: every figure is a lower bound. */
+  partial: boolean;
+  /** Repositories read in full (N). */
+  repositoriesRead: number;
+  /** Repositories that can hold activity of the year (M). */
+  repositoriesTotal: number;
+  /** Always true: commits are counted as a lower bound. */
+  commitsLowerBound: true;
+  /** Labels of the counted figures as this provider names them. */
+  countLabels: { commits: LookupCountLabel; pullRequests: LookupCountLabel };
 }
 
 export interface LookupViewModel {
@@ -83,4 +107,6 @@ export interface LookupViewModel {
   unavailable: readonly LookupUnavailableMetric[];
   /** Present only when the report is not the provider's contribution calendar (see {@link LookupBasis}). */
   basis?: LookupBasis;
+  /** Present only for a report counted repository by repository (see {@link LookupRepoCoverage}). */
+  repoCoverage?: LookupRepoCoverage;
 }

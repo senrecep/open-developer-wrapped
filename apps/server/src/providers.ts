@@ -1,7 +1,7 @@
 // The one place that names concrete providers (rule R12): a static map of loaders, so a provider package is imported
 // only when ODW_PROVIDERS enables it.
 import type { BetterAuthOptions } from 'better-auth';
-import { ProviderFailure, createProviderRegistry, validateProviderFactory, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
+import { ProviderFailure, createProviderRegistry, validateProviderFactory, type HttpClient, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import {
   findInstance,
   instanceLabelOf,
@@ -401,4 +401,53 @@ export function socialProvidersConfig(clients: readonly LoginProviderClient[], o
     }
   }
   return out;
+}
+
+// ---------- Bitbucket Cloud sign-in (P4, ODW_PUBLIC_LOOKUP=on with ODW_BITBUCKET_LOOKUP=on only) ----------
+//
+// Bitbucket has no OpenID Connect and no Better Auth built-in, so it goes through Better Auth's generic OAuth plugin,
+// which registers it as one more social provider: the same `/sign-in/social` start (body allow-list, setup gate,
+// state row and cookie), the same `/callback/:id` endpoint, the same account hooks (sealed tokens, no owner, no
+// implicit linking). Its consumer values are ODW_BITBUCKET_LOGIN_CLIENT_ID/_SECRET, read by loadLookupConfig.
+
+export type GenericOAuthProviderConfig = import('better-auth/plugins/generic-oauth').GenericOAuthConfig;
+
+/** Synthetic address of a Bitbucket sign-in: the account UUID without braces (see {@link syntheticLoginEmail}). */
+export function syntheticBitbucketEmail(uuid: string): string {
+  return `bitbucket-${uuid.replace(/[{}]/g, '')}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+/**
+ * The generic OAuth configuration of Bitbucket Cloud sign-in. No `scope` parameter is sent: a Bitbucket consumer's
+ * permissions are fixed on the consumer itself (Account, Repositories and Pull requests, read). The profile is read
+ * from `/2.0/user` only after the token's reported scopes are checked against exactly those three, so a consumer
+ * configured wider is refused at sign-in (no account row, no stored token). PKCE and HTTP Basic client
+ * authentication at the token endpoint. The account id is the canonical account UUID, which never changes on rename.
+ */
+export async function bitbucketSignInConfig(o: { clientId: string; clientSecret: string; signUp: boolean; http: HttpClient }): Promise<GenericOAuthProviderConfig> {
+  const bb = await import('@odw/provider-bitbucket');
+  return {
+    providerId: bb.LOOKUP_PROVIDER.provider,
+    name: providerDisplayLabel(bb.LOOKUP_PROVIDER.provider),
+    clientId: o.clientId,
+    clientSecret: o.clientSecret,
+    authorizationUrl: bb.SIGN_IN_ENDPOINTS.authorizationUrl,
+    tokenUrl: bb.SIGN_IN_ENDPOINTS.tokenUrl,
+    scopes: [],
+    pkce: true,
+    authentication: 'basic',
+    disableSignUp: !o.signUp,
+    async getUserInfo(tokens) {
+      const token = tokens.accessToken;
+      if (token === undefined || token === '') return null;
+      let r: Awaited<ReturnType<typeof bb.fetchSignInProfile>>;
+      try {
+        r = await bb.fetchSignInProfile({ http: o.http, token, allowedScopes: bb.OWN_TOKEN_SCOPES, now: new Date(), signal: AbortSignal.timeout(15_000) });
+      } catch {
+        return null;
+      }
+      if (r.kind !== 'ok') return null;
+      return { id: r.uuid, name: r.login, email: syntheticBitbucketEmail(r.uuid), emailVerified: false, image: undefined };
+    },
+  };
 }

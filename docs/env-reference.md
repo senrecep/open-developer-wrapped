@@ -32,6 +32,7 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_TURNSTILE_SITE_KEY` | unset | With `ODW_PUBLIC_LOOKUP=on` and `ODW_TURNSTILE=on` (required there): the Turnstile widget's site key. It is public: the server puts it in the page so the browser can render the widget, and the page's Content-Security-Policy then allows `https://challenges.cloudflare.com` for scripts and frames. |
 | `ODW_TURNSTILE_SECRET_KEY` | unset | With `ODW_PUBLIC_LOOKUP=on` and `ODW_TURNSTILE=on` (required there): the Turnstile secret key. Used only for the server's verification request; never logged or sent to the browser. |
 | `ODW_GITLAB_LOOKUP` | `off` | With `ODW_PUBLIC_LOOKUP=on` only: `on` or `off`. `off` (the default) keeps the lookup GitHub-only, exactly as before. `on` adds a second lane for gitlab.com usernames: `/lookup` offers a choice of code host and `GET /api/lookup/gitlab/<login>?year=` answers from GitLab's public event feed, read **without any token** (no new secret). Such a report is counted from public events, so every figure is labelled approximate; see "GitLab lookup lane" below. The GitHub lookup token and the Turnstile keys are still required, and the daily limit, the bot check and the per-address limits are shared by both lanes. Any other value stops startup with a `ConfigError`. |
+| `ODW_BITBUCKET_LOOKUP` | `off` | With `ODW_PUBLIC_LOOKUP=on` only: `on` or `off`. `off` (the default) changes nothing. `on` adds Bitbucket Cloud sign-in and lets a user signed in with Bitbucket generate a private report of their own year on `/me`, read with **their own** read-only sign-in token. There is **no lookup by username** for Bitbucket: no `/lookup` choice, no `/api/lookup/bitbucket/...` route and no CLI path. Needs `ODW_BITBUCKET_LOGIN_CLIENT_ID` and `ODW_BITBUCKET_LOGIN_CLIENT_SECRET`; see "Bitbucket own-token lane" below. Any other value, or `on` without both consumer values, stops startup with a `ConfigError`. |
 | `ODW_LOOKUP_DAILY_LIMIT` | `1000` | With `ODW_PUBLIC_LOOKUP=on` only: lookups that may ask GitHub per day across all visitors (a 24-hour window that starts with the first counted lookup) (integer, `1` to `100000`). Cached answers do not count. When the limit is reached, uncached lookups answer `503 {"error":"unavailable"}` with `Retry-After` until the window ends. A value outside the range stops startup with a `ConfigError`. |
 | `ODW_PUBLIC_SIGNUP` | `off` | `on` or `off`. `on` turns the audit log on (`ODW_AUDIT`) and lets a first OAuth sign-in (`ODW_GITHUB_LOGIN_CLIENT_ID` / `ODW_GITLAB_LOGIN_CLIENT_ID`) create a new account with the role `user`. `off`: an OAuth sign-in from an unknown identity is refused (redirect to `/login?error=signup_disabled`); identities that already have an account can still sign in. Password sign-up stays disabled either way; the owner is created at setup or with `odw admin create`. |
 | `ODW_PROCESS_ROLE` | `all` | `all`, `web` or `worker`. `all` runs the web app, the sync jobs, the sync schedule and the daily maintenance in one process, as before. **Experimental:** `web` serves HTTP only and migrates the database at startup; "Sync now" queues a job in the database for the worker to run. `worker` runs the job queue, the sync schedule and the daily maintenance, serves no public HTTP and never migrates: it waits up to 5 minutes for the web process to bring the schema up to date and then stops with an error. Both processes must share one data volume and run the same image; see [docker.md](docker.md), "Separate web and worker processes". Any other value stops startup with a `ConfigError` naming the variable. |
@@ -57,6 +58,7 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_GITHUB_EXTRA_BASE_URLS` | unset (one instance) | Further GitHub instances besides the primary one (`ODW_GITHUB_BASE_URL`, or github.com), comma separated, at most 16: GHES roots such as `https://ghe.example.com`, or `https://github.com` next to a GHES primary. Each entry follows the `ODW_GITHUB_BASE_URL` rules; an invalid entry, `https://github.com` when github.com is already the primary, or a duplicate stops startup with an error naming the variable (the value is not echoed). Extra instances offer the token methods only (fine-grained and classic tokens): the GitHub App in `ODW_GITHUB_CLIENT_ID` belongs to the primary instance. Each instance has its own rate budget, and its connections are only ever sent to its own host. Removing an entry leaves its connections in place; they report expired credentials until it is listed again or they are disconnected. |
 | `ODW_GITHUB_LOGIN_CLIENT_ID` / `ODW_GITHUB_LOGIN_CLIENT_SECRET` | unset | A GitHub OAuth app for **signing in to ODW** (not for connecting data; that is `ODW_GITHUB_CLIENT_ID`). Both set: "Sign in with GitHub" is offered at `/api/auth/sign-in/social`, asking only for `read:user`. One without the other is ignored with a startup warning. See "OAuth sign-in" below. |
 | `ODW_GITLAB_LOGIN_CLIENT_ID` / `ODW_GITLAB_LOGIN_CLIENT_SECRET` | unset | A gitlab.com OAuth application for signing in to ODW, asking for `read_user openid profile`. Same rules as the GitHub pair. |
+| `ODW_BITBUCKET_LOGIN_CLIENT_ID` / `ODW_BITBUCKET_LOGIN_CLIENT_SECRET` | unset | Read only with `ODW_PUBLIC_LOOKUP=on` and `ODW_BITBUCKET_LOOKUP=on`, and then both required: the key and secret of a Bitbucket Cloud OAuth consumer for **signing in to ODW** (separate from the data-connection consumer `ODW_BITBUCKET_CLIENT_ID`). Give the consumer the **Account: Read, Repositories: Read and Pull requests: Read** permissions and nothing else, and the callback URL `<ODW_PUBLIC_URL>/api/auth/callback/bitbucket`. A sign-in whose token reports any other permission, or none, is refused. Printable ASCII without spaces; never logged and never sent to the browser. Keep both empty in CI. |
 
 Provider app credentials and base URLs come from the environment only; app credentials are never stored in the
 database. CI fails if any `ODW_<PROVIDER>_*` variable listed in `.env.example` is non-empty (`scripts/ci-credential-guard.mjs`): tests
@@ -102,12 +104,14 @@ the claim routes and `/u/<slug>` exist only when, in addition, `ODW_PUBLIC_LOOKU
 
 | Route | Answer |
 | --- | --- |
-| `GET /api/me/claim` | `{linked, claim, reports, lookupBlock, years}` |
+| `GET /api/me/claim` | `{linked, claim, reports, lookupBlock, years}`; with `ODW_BITBUCKET_LOOKUP=on` also `ownLane` (`{generate: true}` for a Bitbucket sign-in, else `null`) |
 | `GET /api/me/report/<year>` | The own stored report, or `404` |
 | `POST /api/me/claim` | `{claimed, copied}`; `404 no_report` (look the own login up first), `409 no_linked_account`, `409 claim_conflict` |
 | `POST /api/me/unclaim` | Removes the claim, its copies and pages |
 | `POST /api/me/report/<year>/refresh` | Refreshes with the own token; `409 sign_in_again`, `409 account_changed`, `429`, `503` |
 | `POST /api/me/report/<year>/publish` / `unpublish` | `{slug, path}` / `{unpublished}` |
+| `POST /api/me/report/<year>/generate` | Only with `ODW_BITBUCKET_LOOKUP=on`. `202 {jobId}`: starts (or joins) the background report of the own Bitbucket account; `404 not_claimed` without a Bitbucket sign-in, `409 claim_conflict`, `409 sign_in_again`, `403 operator_block`, `429 rate_limited` + `Retry-After` while another year of the same account runs, `503` when too many jobs are kept |
+| `GET /api/me/report-jobs/<jobId>` | Only with `ODW_BITBUCKET_LOOKUP=on`. `{status: "running", year}`, `{status: "failed", year, error}` or `{status: "done", ...the stored report}`; another user's, an expired or an unknown job is the same `404` |
 | `POST /api/me/lookup-block` / `lookup-unblock` | `{lookupBlock}`; `403 operator_block` for a block the user did not set |
 | `GET /api/u/<slug>` | No session. The published report (`Cache-Control: public, no-cache`, ETag, `noindex`), else `404` |
 | `GET /u/<slug>` | No session. The page HTML with link-preview meta and `og:image` (`no-store`, `noindex`), else `404` with generic meta and no image |
@@ -177,6 +181,43 @@ the GitHub route above (same statuses, headers, caches, limits and bot check), w
 - **Rate limits.** A `429` from GitLab (with or without `Retry-After`; when absent, until `RateLimit-Reset`, else 60 seconds) answers
   `503 {"error":"unavailable"}` with `Retry-After` and pauses the GitLab lane for that long; the GitHub lane is not
   affected.
+
+### Bitbucket own-token lane
+
+Only with `ODW_PUBLIC_LOOKUP=on` and `ODW_BITBUCKET_LOOKUP=on`. Bitbucket Cloud has no contribution calendar, no public
+event feed and no per-user activity search, so this lane has **no lookup by username**: a report is made only for the
+signed-in user's own Bitbucket account, with their own sign-in token, and only on `/me`.
+
+- **Sign-in.** "Sign in with Bitbucket" uses the consumer in `ODW_BITBUCKET_LOGIN_CLIENT_ID` / `_SECRET` (authorization
+  code with PKCE S256, the client authenticated with HTTP Basic at the token endpoint, no `scope` parameter: a
+  Bitbucket consumer's permissions are fixed on the consumer). Before anything else is read, the permissions Bitbucket
+  reports for the token (the `x-oauth-scopes` response header of `GET /2.0/user`) must be a subset of `account`,
+  `repository` and `pullrequest` and must not be empty; otherwise the sign-in is refused and nothing is stored. The
+  same rules as the other sign-ins apply: role `user`, never linked to an existing account by email, refused for the
+  owner (`OWNER_OAUTH_REFUSED`), refused before setup, new accounts only with `ODW_PUBLIC_SIGNUP=on`, the token
+  stored sealed. Accounts are keyed by the Bitbucket account UUID, so a renamed account stays the same account.
+- **Generation.** `POST /api/me/report/<year>/generate` answers `202 {jobId}` at once; the page polls
+  `GET /api/me/report-jobs/<jobId>` until the job is `done` or `failed`. One job runs per Bitbucket account at a time (a
+  second start for the same year joins it, another year answers `429`), and own-token reads share at most a quarter of
+  the lookup's concurrent provider reads. The first successful report creates the claim. Finished jobs are kept 10
+  minutes, in memory only: a restart forgets them, not the stored report.
+- **Bounds.** One report reads at most 20 repositories (most recently updated first) of the repositories the user is a
+  member of, at most 200 Bitbucket requests in all, and at most 60 seconds. A report cut short by either limit is
+  stored with `repoCoverage.partial: true` and every figure on the page carries "partial: N/M repos". Pull requests
+  are read in all four states (`OPEN`, `MERGED`, `DECLINED`, `SUPERSEDED`). Commits are always a lower bound
+  ("at least"): Bitbucket's commit `date` may not be the author date (open question OQ-BB1), so commits are read from
+  30 days before the year. There is no contribution calendar, no review or issue count (listed as not counted, never
+  0) and nothing is ranked.
+- **Errors.** A `401` from Bitbucket ends the job `sign_in_again` (sign out and sign in again: Bitbucket access tokens
+  expire after a short time and the lane does not refresh them). A token now naming another account ends it
+  `account_changed`. A `429` (with `Retry-After`, or without it: then 60 seconds, open question OQ-BB2) ends it
+  `rate_limited` with that wait. Each generation starts the same one-minute per-account cooldown as a refresh (10
+  seconds after a provider failure): a new job for the account within it ends `rate_limited` without asking
+  Bitbucket. Other failures end it `unavailable`.
+- **Never published.** A Bitbucket report is read with the user's own token, which can see private repositories, so
+  it is an own-token copy: `publish` answers `409 own_token_report`, and `/u/<slug>`, `/api/u/<slug>` and the cards
+  never serve it. The opt-out from the public lookup (`lookup-block`) does not apply (there is no public lookup of
+  Bitbucket accounts) and answers `409 no_linked_account` for a Bitbucket-only account.
 
 ## Owner health API
 

@@ -9,6 +9,7 @@ import {
   monthText,
   readLookupMarker,
   readLookupProviders,
+  repoCoverageBadge,
   unavailableMetricLabel,
   waitText,
 } from "./model";
@@ -98,5 +99,14 @@ describe("lookup lanes on the marker (P3)", () => {
   it("names the metrics an event feed lacks", () => {
     expect(unavailableMetricLabel("private_contributions")).toMatch(/^Private contributions/);
     expect(unavailableMetricLabel("top_repositories")).toMatch(/^Repositories with the most commits/);
+  });
+});
+
+describe("repository coverage badge (P4)", () => {
+  it("says partial with N of M repositories when cut short, else just N/M", () => {
+    expect(repoCoverageBadge({ partial: true, repositoriesRead: 20, repositoriesTotal: 25 })).toBe("partial: 20/25 repos");
+    expect(repoCoverageBadge({ partial: false, repositoriesRead: 2, repositoriesTotal: 2 })).toBe("2/2 repos");
+    expect(repoCoverageBadge({ partial: false, repositoriesRead: 1, repositoriesTotal: 1 })).toBe("1/1 repo");
+    expect(repoCoverageBadge({ partial: true, repositoriesRead: 0, repositoriesTotal: 0 })).toBe("partial: 0/0 repos");
   });
 });

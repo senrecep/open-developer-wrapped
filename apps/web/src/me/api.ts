@@ -26,7 +26,18 @@ export interface ClaimState {
   /** `self`: the user opted out of the public lookup; `other`: blocked by the operator or a subject request. */
   lookupBlock: "self" | "other" | null;
   years: { min: number; max: number };
+  /**
+   * Present only when the instance runs an own-token-only lane (P4, Bitbucket): non-null when the session account has a
+   * sign-in account of that lane, whose report is generated in the background with the user's own sign-in.
+   */
+  ownLane?: { generate: true } | null;
 }
+
+/** A background report job (P4): running, done (the stored copy) or failed with a /me error code. */
+export type ReportJob =
+  | { status: "running"; year: number }
+  | ({ status: "done" } & ClaimedReport)
+  | { status: "failed"; year: number; error: string; retryAfterSeconds?: number };
 
 export interface ClaimedReport extends ClaimedReportSummary {
   report: LookupViewModel;
@@ -38,6 +49,8 @@ export const meApi = {
   claim: () => apiRequest<{ claimed: true; copied: number }>("POST", "/api/me/claim", {}),
   unclaim: () => apiRequest<{ unclaimed: boolean }>("POST", "/api/me/unclaim", {}),
   refresh: (year: number) => apiRequest<ClaimedReport>("POST", `/api/me/report/${year}/refresh`, {}),
+  generate: (year: number) => apiRequest<{ jobId: string }>("POST", `/api/me/report/${year}/generate`, {}),
+  reportJob: (jobId: string) => apiRequest<ReportJob>("GET", `/api/me/report-jobs/${encodeURIComponent(jobId)}`),
   publish: (year: number) => apiRequest<{ slug: string; path: string }>("POST", `/api/me/report/${year}/publish`, {}),
   unpublish: (year: number) => apiRequest<{ unpublished: boolean }>("POST", `/api/me/report/${year}/unpublish`, {}),
   lookupBlock: () => apiRequest<{ lookupBlock: "self" | "other" | null }>("POST", "/api/me/lookup-block", {}),
@@ -71,6 +84,30 @@ export async function startSocialSignIn(provider: string, callbackURL: string): 
     throw new ApiError(res.status, setupPending ? "OWNER_SETUP_PENDING" : "sign_in_unavailable");
   }
   window.location.assign(url);
+}
+
+/** How often a background report job is polled, and for how long at most before the page gives up on it. */
+export const REPORT_JOB_POLL_MS = 1500;
+export const REPORT_JOB_MAX_POLLS = 120;
+
+/**
+ * Starts a background report of `year` (P4) and polls its job until it is done; a failed job throws an ApiError with
+ * the job's error code, so the page says the same as for any /me error. `onPoll` is told each time the job is running.
+ */
+export async function generateOwnReport(
+  year: number,
+  opts: { sleep?: (ms: number) => Promise<void>; onPoll?: () => void } = {},
+): Promise<ClaimedReport> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const { jobId } = await meApi.generate(year);
+  for (let i = 0; i < REPORT_JOB_MAX_POLLS; i++) {
+    await sleep(REPORT_JOB_POLL_MS);
+    const job = await meApi.reportJob(jobId);
+    if (job.status === "done") return job;
+    if (job.status === "failed") throw new ApiError(job.error === "rate_limited" ? 429 : 409, job.error, job.retryAfterSeconds ?? null);
+    opts.onPoll?.();
+  }
+  throw new ApiError(504, "unavailable");
 }
 
 export type UserPageAnswer = { kind: "ok"; report: LookupViewModel } | { kind: "not_found" } | { kind: "error" };

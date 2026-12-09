@@ -207,12 +207,19 @@ Details and the full redaction table: [sharing.md](sharing.md).
 
 ## OAuth sign-in
 
-Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](env-reference.md), "OAuth sign-in").
+Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set, or `ODW_BITBUCKET_LOGIN_*` with `ODW_BITBUCKET_LOOKUP=on`
+([env-reference.md](env-reference.md), "OAuth sign-in").
 
 - The OAuth state and PKCE verifier are kept in a short-lived `verification` row in the database (Better Auth's
   database state strategy); the browser holds only the state, in a `__Host-` cookie (Secure, path `/`, no Domain) over
   HTTPS, like the session cookie.
 - Scopes are minimal: GitHub `read:user` (the default scopes are not requested), GitLab `read_user openid profile`.
+  Bitbucket Cloud fixes the permissions on the consumer, so no `scope` is sent; the operator gives the consumer
+  Account, Repositories and Pull requests read only, and every Bitbucket sign-in checks the permissions Bitbucket
+  reports for the token (`x-oauth-scopes` on `GET /2.0/user`) before anything else: a token with any other
+  permission, or none reported, is refused and nothing is stored. Bitbucket does not document that header or PKCE
+  support; ODW sends a PKCE S256 challenge anyway, and the `__Host-` state cookie and the state row protect the flow
+  either way. The Bitbucket client authenticates with HTTP Basic at the token endpoint.
 - No implicit account linking: an OAuth identity is never attached to an existing account by email. An OAuth sign-in
   never yields the owner role; new accounts get the role `user` and exist only with `ODW_PUBLIC_SIGNUP=on`.
 - Until the owner exists and has completed setup (`POST /api/setup/complete`), the sign-in start
@@ -284,6 +291,19 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
 - **Audit.** Every claim route that changes state writes its audit row first and refuses with `503` when it cannot.
 - **Not revoked at the provider.** Delete removes the stored tokens but does not call the provider to revoke the grant
   (ODW only reads from providers).
+- **Bitbucket own-token lane (`ODW_BITBUCKET_LOOKUP=on`).** No route takes a Bitbucket username: the subject is the
+  pair (provider `bitbucket`, account UUID) from the session user's own sealed sign-in row, so a renamed account is
+  the same subject and a GitHub or GitLab claim is never touched by a Bitbucket sign-in, nor the other way round
+  (`apps/server/src/connections/claims-bitbucket.test.ts`). Generation runs as a background job: the token is opened
+  on the server for that job only, held in its closure while it runs, sent only as `Authorization: Bearer` to
+  `api.bitbucket.org` with `GET` requests, and never logged, stored elsewhere or returned. Jobs are keyed by the
+  session user: another user's job id, an expired one and an unknown one answer the same `404`. One job per account
+  at a time, at most 1,000 jobs kept (10 minutes after they finish, in memory), the cold path's gate with at most a
+  quarter of its slots and the own-token breaker as for refreshes, the per-account cooldown, and per read at most 20
+  repositories, 200 requests and 60 seconds (a cut-short read is stored as partial). A `429` with or without
+  `Retry-After` ends the job `rate_limited` (60 seconds when the header is missing). The result is an own-token copy:
+  the store refuses to publish it, so `/api/u/*`, `/u/*` and the cards never serve it. The `generate` route writes
+  its audit row (`lookup.refresh`) first and refuses with `503` when it cannot.
 
 ## Public username lookup
 

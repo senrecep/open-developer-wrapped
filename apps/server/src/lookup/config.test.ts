@@ -61,6 +61,23 @@ describe('loadLookupConfig', () => {
     expect(error({ ...full, ODW_GITLAB_LOOKUP: 'yes' }).message).toContain('ODW_GITLAB_LOOKUP must be');
   });
 
+  it('adds Bitbucket sign-in and own-account reports only with ODW_BITBUCKET_LOOKUP=on and both consumer values', () => {
+    const ID = 'synthetic-consumer-key-2468';
+    const SEC = 'synthetic-consumer-secret-1357';
+    expect(Object.keys(loadLookupConfig({ ...full, ODW_BITBUCKET_LOOKUP: 'off', ODW_BITBUCKET_LOGIN_CLIENT_ID: ID }, { secure: true }))).toEqual(['token', 'turnstile', 'dailyLimit']);
+    expect(loadLookupConfig({ ...full, ODW_BITBUCKET_LOOKUP: 'on', ODW_BITBUCKET_LOGIN_CLIENT_ID: ID, ODW_BITBUCKET_LOGIN_CLIENT_SECRET: SEC }, { secure: true }).bitbucket).toEqual({ clientId: ID, clientSecret: SEC });
+    for (const env of [{ ODW_BITBUCKET_LOGIN_CLIENT_ID: ID }, { ODW_BITBUCKET_LOGIN_CLIENT_SECRET: SEC }, {}]) {
+      const msg = error({ ...full, ODW_BITBUCKET_LOOKUP: 'on', ...env }).message;
+      expect(msg).toContain('ODW_BITBUCKET_LOGIN_CLIENT_ID and ODW_BITBUCKET_LOGIN_CLIENT_SECRET');
+      expect(msg).not.toContain(ID);
+      expect(msg).not.toContain(SEC);
+    }
+    const bad = error({ ...full, ODW_BITBUCKET_LOOKUP: 'on', ODW_BITBUCKET_LOGIN_CLIENT_ID: ID, ODW_BITBUCKET_LOGIN_CLIENT_SECRET: 'has space-1357' }).message;
+    expect(bad).toContain('ODW_BITBUCKET_LOGIN_CLIENT_SECRET');
+    expect(bad).not.toContain('1357');
+    expect(error({ ...full, ODW_BITBUCKET_LOOKUP: 'yes' }).message).toContain('ODW_BITBUCKET_LOOKUP must be');
+  });
+
   it('never echoes a value in an error', () => {
     const odd = { ODW_GITHUB_LOOKUP_TOKEN: 'has space-synthetic-9876', ODW_TURNSTILE_SITE_KEY: 'site key-5432', ODW_TURNSTILE_SECRET_KEY: 'secret key-1098' };
     for (const env of [odd, { ...full, ODW_TURNSTILE_SITE_KEY: 'site key-5432' }, { ...full, ODW_TURNSTILE_SECRET_KEY: 'secret key-1098' }]) {

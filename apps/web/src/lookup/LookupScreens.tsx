@@ -33,6 +33,7 @@ import {
   monthText,
   readLookupMarker,
   readLookupProviders,
+  repoCoverageBadge,
   unavailableMetricLabel,
   waitText,
 } from "./model";
@@ -390,6 +391,7 @@ export function LookupReportPage() {
 
 export function LookupReport({ report, stale, ownToken = false }: { report: LookupViewModel; stale: boolean; ownToken?: boolean }) {
   if (report.basis !== undefined) return <EventsReport report={report} basis={report.basis} stale={stale} ownToken={ownToken} />;
+  if (report.repoCoverage !== undefined) return <RepoReport report={report} coverage={report.repoCoverage} stale={stale} />;
   const c = report.contributions;
   const p = report.providerCounts;
   const name = report.providerName;
@@ -670,6 +672,135 @@ function EventsReport({ report, basis, stale, ownToken }: { report: LookupViewMo
       <footer className="public-footer">
         <p>
           Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · public events only · <Link to="/lookup">New lookup</Link>
+        </p>
+      </footer>
+    </article>
+  );
+}
+
+/**
+ * A report counted repository by repository from the account holder's own sign-in (`repoCoverage.kind === "repos"`,
+ * Bitbucket, P4). It is only ever an own-token copy on /me: every figure carries the coverage badge ("partial: N/M
+ * repos" when the repository cap, the request ceiling or the time budget cut it short), commits read as a lower bound
+ * ("at least"), there is no contribution calendar and nothing is ranked.
+ */
+function RepoReport({ report, coverage, stale }: { report: LookupViewModel; coverage: NonNullable<LookupViewModel["repoCoverage"]>; stale: boolean }) {
+  const c = report.contributions;
+  const p = report.providerCounts;
+  const name = report.providerName;
+  const repos = report.topRepositories;
+  const fetched = dayText(report.fetchedAt);
+  const through = report.period.complete ? null : lastDayText(report.period.endExclusive);
+  const count = (n: number) => NUMBER.format(n);
+  const badgeText = repoCoverageBadge(coverage);
+  const badge = (
+    <span className="lookup-coverage-badge" data-lookup-coverage-badge={coverage.partial ? "partial" : "complete"}>
+      {badgeText}
+    </span>
+  );
+  // Commits are always a lower bound; pull requests are one when the read was cut short.
+  const lower = (n: number) => (n === 0 ? ("zero" as const) : ("partial" as const));
+  const prState = (n: number) => (n === 0 ? ("zero" as const) : coverage.partial ? ("partial" as const) : ("value" as const));
+  const labels = coverage.countLabels;
+
+  return (
+    <article
+      className="public-page lookup-page"
+      data-lookup-state="ok"
+      data-stale={stale ? "true" : "false"}
+      data-lookup-basis="repos"
+      data-lookup-partial-repos={coverage.partial ? "true" : "false"}
+    >
+      <LookupHeader />
+      <section className="public-hero" aria-labelledby="lookup-name">
+        <h1 id="lookup-name" className="public-name">
+          {report.account.login}
+        </h1>
+        <p className="public-lede">
+          At least {count(p.commits.value)} {p.commits.value === 1 ? labels.commits[0] : labels.commits[1]} in {report.year}
+          {through !== null && <span className="lookup-through"> (through {through})</span>}
+        </p>
+        <p className="lookup-profile">
+          <a href={report.account.profileUrl} rel="noopener noreferrer nofollow" target="_blank" onClick={() => track("outbound_click", "provider")}>
+            Profile on {name}
+          </a>
+        </p>
+      </section>
+
+      {stale && (
+        <Banner tone="warning" title="Saved copy" data-lookup-stale="">
+          <p>
+            These numbers were read on <time dateTime={report.fetchedAt}>{fetched}</time>. A fresh read is not possible right now.
+          </p>
+        </Banner>
+      )}
+      <Banner tone="info" title="Fast report · your repositories">
+        <p className="lookup-lane-note" data-lookup-basis="repos">
+          A fast report counted from the repositories your own {name} sign-in can read. It can count activity your public
+          profile does not show, so it stays private to you and cannot be published. There is no lookup by username for{" "}
+          {name}. It is not a full sync of commits and it ranks no one.
+        </p>
+        {coverage.partial ? (
+          <p className="lookup-partial" data-lookup-partial="">
+            Read {count(coverage.repositoriesRead)} of {count(coverage.repositoriesTotal)} repositories: one report reads a
+            limited number of repositories and requests, so every figure is a lower bound.
+          </p>
+        ) : (
+          <p className="lookup-coverage" data-lookup-coverage="">
+            Read all {count(coverage.repositoriesTotal)} {coverage.repositoriesTotal === 1 ? "repository" : "repositories"} with activity in {report.year}.
+          </p>
+        )}
+        <p className="lookup-coverage">Commits are a lower bound: a commit counts in the year of the date {name} gives it.</p>
+      </Banner>
+
+      <InstrumentPanel title="Counted from your repositories" meta={<span className="num">{report.year}</span>}>
+        <ReadingRow label="Counts from your repositories">
+          <Reading label={capitalize(labels.commits[1])} value={count(p.commits.value)} detail={<>at least · {badge}</>} state={lower(p.commits.value)} />
+          <Reading label={capitalize(labels.pullRequests[1])} value={count(p.pullRequests.value)} detail={badge} state={prState(p.pullRequests.value)} />
+          <Reading label="Active days" value={count(c.activeDays)} unit={c.activeDays === 1 ? "day" : "days"} detail={badge} state={lower(c.activeDays)} />
+          <Reading label="Longest run of active days" value={count(c.longestStreak)} unit={c.longestStreak === 1 ? "day" : "days"} detail={badge} state={lower(c.longestStreak)} />
+        </ReadingRow>
+      </InstrumentPanel>
+
+      <div className="public-tables lookup-tables">
+        <RuledTable
+          caption={`${capitalize(labels.commits[1])} by month (${badgeText})`}
+          captionVisible
+          columns={[
+            { key: "month", header: "Month" },
+            { key: "count", header: "Commits (at least)", numeric: true },
+          ]}
+          rows={c.byMonth.map((m) => ({ month: monthText(m.month), count: count(m.count) }))}
+          rowKey={(_, i) => i}
+        />
+        {repos.items.length > 0 ? (
+          <RuledTable
+            caption={`Repositories read (${badgeText})`}
+            captionVisible
+            columns={[
+              { key: "name", header: "Repository" },
+              { key: "commits", header: "Commits (at least)", numeric: true },
+            ]}
+            rows={repos.items.map((r) => ({ name: r.name, commits: count(r.commits) }))}
+            rowKey={(_, i) => i}
+          />
+        ) : (
+          <EmptyState title="No repositories with commits read" />
+        )}
+      </div>
+
+      <InstrumentPanel title="Not in a fast report">
+        <p>{name} has no contribution calendar, and this report does not count these:</p>
+        <ul className="lookup-unavailable">
+          {report.unavailable.map((m) => (
+            <li key={m}>{unavailableMetricLabel(m)}</li>
+          ))}
+        </ul>
+      </InstrumentPanel>
+
+      <footer className="public-footer">
+        <p>
+          Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · your own sign-in · private to you
         </p>
       </footer>
     </article>

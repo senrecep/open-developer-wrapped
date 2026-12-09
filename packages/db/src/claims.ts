@@ -52,6 +52,17 @@ export interface ClaimStore {
    */
   putOwnReport(userId: string, row: { year: number; login: string; payloadJson: string; etag: string; fetchedAt: string }, now: string): boolean;
   /**
+   * Stores a report of an own-token-only lane (P4, Bitbucket: no public lookup, so nothing to claim from a cache):
+   * claims `subject` for `userId` when the user has no claim yet, then stores the report like {@link putOwnReport}, in
+   * one transaction. `other_subject`: the user's claim is another subject; `taken`: another user claimed `subject`.
+   */
+  putOwnLaneReport(
+    userId: string,
+    subject: ClaimSubject,
+    row: { year: number; login: string; payloadJson: string; etag: string; fetchedAt: string },
+    now: string,
+  ): 'stored' | 'taken' | 'other_subject';
+  /**
    * Publishes the user's report for `year` under `slug` (kept when already published). Only a copy of the public lookup
    * (`source = 'lookup'`) can be published: a copy fetched with the user's own token may hold activity GitHub does not
    * show the public, which has not been measured (docs/spikes/OQ-GH1.md). `subject_blocked`: the account is under an
@@ -161,6 +172,22 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
           upsertReport.run({ userId, year: row.year, source: 'own_token', payloadJson: row.payloadJson, etag: row.etag, fetchedAt: row.fetchedAt, now });
           unpublishOwn.run(now, userId, row.year);
           return true;
+        })
+        .immediate(),
+    putOwnLaneReport: (userId, subject, row, now) =>
+      sqlite
+        .transaction(() => {
+          const existing = get(userId);
+          if (existing !== null && (existing.provider !== subject.provider || existing.instance !== subject.instance || existing.externalId !== subject.externalId)) {
+            return 'other_subject' as const;
+          }
+          const owner = subjectOwner.get(subject.provider, subject.instance, subject.externalId) as { userId: string } | undefined;
+          if (owner !== undefined && owner.userId !== userId) return 'taken' as const;
+          if (existing === null) insertClaim.run(userId, subject.provider, subject.instance, subject.externalId, row.login, now);
+          else setLogin.run(row.login, userId);
+          upsertReport.run({ userId, year: row.year, source: 'own_token', payloadJson: row.payloadJson, etag: row.etag, fetchedAt: row.fetchedAt, now });
+          unpublishOwn.run(now, userId, row.year);
+          return 'stored' as const;
         })
         .immediate(),
     publish: (userId, year, slug, now) =>

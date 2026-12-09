@@ -15,7 +15,15 @@ import {
   type ResolvedCapabilities,
 } from '@odw/domain';
 import { computeAnalytics, type AnalyticsInput, type AnalyticsParams } from '@odw/analytics';
-import { LOOKUP_EVENTS_UNAVAILABLE_METRICS, LOOKUP_UNAVAILABLE_METRICS, LOOKUP_VIEW_VERSION, type LookupBasis, type LookupViewModel } from './lookup-types.js';
+import {
+  LOOKUP_EVENTS_UNAVAILABLE_METRICS,
+  LOOKUP_REPOS_UNAVAILABLE_METRICS,
+  LOOKUP_UNAVAILABLE_METRICS,
+  LOOKUP_VIEW_VERSION,
+  type LookupBasis,
+  type LookupRepoCoverage,
+  type LookupViewModel,
+} from './lookup-types.js';
 
 export interface LookupSource {
   provider: ProviderId;
@@ -41,6 +49,8 @@ export interface LookupSource {
    * `coverageStart` is a civil date (YYYY-MM-DD) or null.
    */
   basis?: Omit<LookupBasis, 'coverageStart'> & { coverageStart: string | null };
+  /** Set when the figures are counted repository by repository with the user's own token (see LookupRepoCoverage). */
+  repoCoverage?: LookupRepoCoverage;
 }
 
 const CAPABILITY_KEYS: readonly CapabilityKey[] = [
@@ -209,7 +219,7 @@ export function buildLookupViewModel(s: LookupSource): LookupViewModel {
       lowerBound: s.repositoriesTruncated,
       repositoriesWithCommits: s.totals.repositoriesWithCommits,
     },
-    unavailable: s.basis === undefined ? LOOKUP_UNAVAILABLE_METRICS : LOOKUP_EVENTS_UNAVAILABLE_METRICS,
+    unavailable: s.repoCoverage !== undefined ? LOOKUP_REPOS_UNAVAILABLE_METRICS : s.basis === undefined ? LOOKUP_UNAVAILABLE_METRICS : LOOKUP_EVENTS_UNAVAILABLE_METRICS,
   };
   // Added last and only for an event-feed report, so a calendar report's stored bytes (and ETag) stay as they were.
   if (s.basis !== undefined) {
@@ -226,6 +236,24 @@ export function buildLookupViewModel(s: LookupSource): LookupViewModel {
         pullRequests: [b.countLabels.pullRequests[0], b.countLabels.pullRequests[1]],
         reviews: [b.countLabels.reviews[0], b.countLabels.reviews[1]],
         issues: [b.countLabels.issues[0], b.countLabels.issues[1]],
+      },
+    };
+  }
+  // Added last and only for a report counted repository by repository, for the same reason.
+  if (s.repoCoverage !== undefined) {
+    const r = s.repoCoverage;
+    if (![r.repositoriesRead, r.repositoriesTotal].every((n) => Number.isInteger(n) && n >= 0) || r.repositoriesRead > r.repositoriesTotal) {
+      throw new Error('lookup repository coverage malformed');
+    }
+    view.repoCoverage = {
+      kind: 'repos',
+      partial: r.partial,
+      repositoriesRead: r.repositoriesRead,
+      repositoriesTotal: r.repositoriesTotal,
+      commitsLowerBound: true,
+      countLabels: {
+        commits: [r.countLabels.commits[0], r.countLabels.commits[1]],
+        pullRequests: [r.countLabels.pullRequests[0], r.countLabels.pullRequests[1]],
       },
     };
   }

@@ -12,7 +12,7 @@ import { EmbedTabs } from "../public/EmbedTabs";
 import { embedAlt } from "../public/snippets";
 import { downloadBlob } from "../share/export";
 import { Banner, Button, EmptyState, ErrorState, InstrumentPanel, LoadingState } from "../ui/primitives";
-import { fetchUserPage, meApi, meErrorText, startSocialSignIn, type ClaimedReport, type ClaimState, type UserPageAnswer } from "./api";
+import { fetchUserPage, generateOwnReport, meApi, meErrorText, startSocialSignIn, type ClaimedReport, type ClaimState, type UserPageAnswer } from "./api";
 import { readSignInMarker, SELF_DELETE_PHRASE } from "./model";
 
 const dateText = (iso: string | null) => (iso === null ? "" : new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }));
@@ -95,6 +95,22 @@ export function MeHomePage() {
     }
   }
 
+  /** P4: a report of an own-token-only lane is generated in the background; the page polls its job until it ends. */
+  async function generate(year: number) {
+    setBusy(true);
+    setMessage({ tone: "info", text: `Reading ${year} from your repositories with your own sign-in. This can take a minute.` });
+    try {
+      await generateOwnReport(year);
+      setMessage({ tone: "info", text: `Your ${year} report is ready. It is private to you.` });
+      reload();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return reload();
+      setMessage({ tone: "error", text: meErrorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   let body;
   if (state.status === "signed_out") return <Navigate to="/login" replace />;
   if (state.status === "loading") body = <LoadingState />;
@@ -107,9 +123,12 @@ export function MeHomePage() {
     );
   } else {
     const s = state.value;
+    const ownLane = s.ownLane != null;
     body = (
       <>
+        {ownLane && <GenerateSection years={s.years} busy={busy} onGenerate={(y) => void generate(y)} />}
         {s.claim === null ? (
+          ownLane ? null : (
           <section className="stack me-section" aria-labelledby="me-claim">
             <h2 id="me-claim">Claim your report</h2>
             {s.linked ? (
@@ -128,6 +147,7 @@ export function MeHomePage() {
               <p>This account has no sign-in account of the lookup provider, so there is no report to claim.</p>
             )}
           </section>
+          )
         ) : (
           <section className="stack me-section" aria-labelledby="me-reports">
             <h2 id="me-reports">Your report: {s.claim.login}</h2>
@@ -162,9 +182,15 @@ export function MeHomePage() {
                       <Link className="btn secondary" to={`/me/report/${r.year}`}>
                         View
                       </Link>
-                      <Button variant="secondary" disabled={busy} onClick={() => void act(() => meApi.refresh(r.year), `Refreshed ${r.year} with your own sign-in.`)}>
-                        Refresh
-                      </Button>
+                      {ownLane ? (
+                        <Button variant="secondary" disabled={busy} onClick={() => void generate(r.year)}>
+                          Generate again
+                        </Button>
+                      ) : (
+                        <Button variant="secondary" disabled={busy} onClick={() => void act(() => meApi.refresh(r.year), `Refreshed ${r.year} with your own sign-in.`)}>
+                          Refresh
+                        </Button>
+                      )}
                       {r.publication === null ? (
                         r.source === "lookup" && s.lookupBlock !== "other" ? (
                           <Button disabled={busy} onClick={() => void act(() => meApi.publish(r.year), `Published ${r.year}.`)}>
@@ -228,6 +254,40 @@ export function MeHomePage() {
       )}
       {body}
     </div>
+  );
+}
+
+/**
+ * P4: the year picker and the button that generates the user's report of an own-token-only lane (Bitbucket) in the
+ * background. There is no lookup by username for such a lane: only the signed-in account's own report, read with its
+ * own sign-in, and it stays private.
+ */
+function GenerateSection({ years, busy, onGenerate }: { years: { min: number; max: number }; busy: boolean; onGenerate: (year: number) => void }) {
+  const [year, setYear] = useState(years.max);
+  const selectId = useId();
+  const options: number[] = [];
+  for (let y = years.max; y >= years.min; y--) options.push(y);
+  return (
+    <section className="stack me-section" aria-labelledby="me-generate" data-me-generate="">
+      <h2 id="me-generate">Generate your report</h2>
+      <p>
+        Your report is counted from the repositories your own sign-in can read, in the background. It can count activity your public profile does not
+        show, so it stays private to you and cannot be published. Only your own account can be read: there is no lookup by username.
+      </p>
+      <div className="lookup-actions">
+        <label htmlFor={selectId}>Year</label>
+        <select id={selectId} value={year} disabled={busy} onChange={(e) => setYear(Number(e.target.value))}>
+          {options.map((y) => (
+            <option key={y} value={y}>
+              {y}
+            </option>
+          ))}
+        </select>
+        <Button loading={busy} disabled={busy} onClick={() => onGenerate(year)}>
+          Generate report
+        </Button>
+      </div>
+    </section>
   );
 }
 

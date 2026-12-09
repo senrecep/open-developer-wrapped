@@ -50,6 +50,16 @@ export interface LookupAdapter {
    */
   readonly tokenName: string | null;
   canonicalLogin(raw: string): string | null;
+  /**
+   * The canonical form of an account id of this lane, or null when `raw` is not one. Absent: a numeric id (GitHub,
+   * GitLab). Bitbucket keys accounts by UUID.
+   */
+  canonicalExternalId?(raw: string): string | null;
+  /**
+   * True for a lane with no lookup by username (Bitbucket): only the signed-in user's own report, with their own
+   * token. Such a lane is never served by the lookup routes, listed in the lookup marker or claimable from a lookup.
+   */
+  readonly ownOnly?: boolean;
   /** A cold lookup with the instance token (or none). `isBlocked` may be checked before the figures are read. */
   fetchPublic(a: FetchArgs & { token: string | null; isBlocked: (externalId: string) => boolean }): Promise<AdapterResult>;
   /** A refresh with the account holder's own sign-in token, projected exactly like a public lookup. */

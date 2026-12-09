@@ -71,6 +71,14 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   shares the bot check, the daily limits and the store with the GitHub lane and has its own breaker. A GitLab
   sign-in can claim, refresh (with its own `read_user openid profile` token, checked first) and publish its own
   GitLab report; `odw lookup block` and `unblock` take `--provider gitlab`. No migration.
+- Bitbucket own-token lane, off by default (`ODW_BITBUCKET_LOOKUP=on`, only with `ODW_PUBLIC_LOOKUP=on`, needs
+  `ODW_BITBUCKET_LOGIN_CLIENT_ID`/`_SECRET`): "Sign in with Bitbucket" (a Bitbucket Cloud consumer with only the
+  Account, Repositories and Pull requests read permissions, checked before use), and on `/me` "Generate report" builds a
+  private report of the signed-in user's own Bitbucket year with their own token, in the background
+  (`POST /api/me/report/<year>/generate` answers `202` with a job id; the page polls
+  `GET /api/me/report-jobs/<id>`). There is no lookup by username. It reads at most 20 repositories and 200 requests
+  in 60 seconds; a report cut short says "partial: N/M repos" on every figure. Commits are a lower bound, pull
+  requests are counted in all four states, nothing is ranked, and the report can never be published. No migration.
 - Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,
   `ODW_GITLAB_LOGIN_CLIENT_ID`/`_SECRET`), off by default. OAuth accounts get the role `user`, are never linked to an
   existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on` and only after the owner exists and has completed setup (the

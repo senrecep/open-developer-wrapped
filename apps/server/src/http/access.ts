@@ -69,6 +69,13 @@ export const CLAIM_API_ROUTES: readonly string[] = [
 ];
 
 /**
+ * Signed-in routes of an own-token-only lane (P4, ODW_BITBUCKET_LOOKUP=on), registered with the claim routes only
+ * when such a lane is on: start the background generation of the session user's own report (202 with a job id) and
+ * read that job. A job is readable only by the user who started it.
+ */
+export const OWN_REPORT_JOB_ROUTES: readonly string[] = ['POST /api/me/report/:year/generate', 'GET /api/me/report-jobs/:jobId'];
+
+/**
  * Non-API routes, all public: app middleware and catch-all, the health check, embeddable cards, public page HTML, the
  * analytics beacon (`POST /_e`: 404 with ODW_ANALYTICS_SINK=off, otherwise an allow-listed event name in, nothing out)
  * and the SPA (static assets and index.html). None of them reads owner data except a published page's allow-listed

@@ -382,6 +382,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     instance: adapter.instance,
     turnstileSiteKey: deps.turnstile?.siteKey ?? null,
     canonicalLogin: (raw) => adapter.canonicalLogin(raw),
+    ...(adapter.canonicalExternalId !== undefined ? { canonicalExternalId: (raw: string) => adapter.canonicalExternalId!(raw) } : {}),
     years: () => ({ min: adapter.minYear, max: now().getUTCFullYear() }),
 
     async fetchOwn(req: OwnFetchRequest): Promise<OwnFetchOutcome> {

@@ -78,6 +78,9 @@ export const UNAVAILABLE_METRIC_LABELS: Readonly<Record<LookupUnavailableMetric,
   pull_request_lifetimes: "Pull request lifetimes",
   private_contributions: "Private contributions (the public event feed has no private count)",
   top_repositories: "Repositories with the most commits (the public event feed names none)",
+  contribution_calendar: "Contribution calendar (the provider has none)",
+  reviews: "Reviews",
+  issues: "Issues",
 });
 
 export function unavailableMetricLabel(id: string): string {
@@ -114,4 +117,13 @@ export function lastDayText(endExclusive: string): string {
   const d = new Date(`${endExclusive}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return endExclusive;
   return DAY.format(new Date(d.getTime() - 86_400_000));
+}
+
+/**
+ * The coverage badge every figure of a report counted repository by repository carries: "partial: 20/25 repos" when
+ * the repository cap, the request ceiling or the time budget cut it short, else "20/20 repos".
+ */
+export function repoCoverageBadge(c: { partial: boolean; repositoriesRead: number; repositoriesTotal: number }): string {
+  const ratio = `${c.repositoriesRead}/${c.repositoriesTotal} ${c.repositoriesTotal === 1 ? "repo" : "repos"}`;
+  return c.partial ? `partial: ${ratio}` : ratio;
 }

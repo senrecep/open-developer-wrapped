@@ -42,7 +42,7 @@ import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createPublicGuards, PUBLIC_WINDOW_MS, SlidingWindowLimiter, type PublicGuards } from './public-rate-limit.js';
-import { lookupLanes, type LookupLanes } from '../lookup/types.js';
+import { lookupLanes, type LookupLanes, type LookupService } from '../lookup/types.js';
 import { createReauthVerifier } from './reauth.js';
 import { claimRoutes, ownSubject, userPageRoutes } from './routes/claims.js';
 import { meRoutes } from './routes/me.js';
@@ -108,6 +108,11 @@ export interface ApiDeps {
   analyticsEnabled?: boolean;
   /** Public username lookup (ODW_PUBLIC_LOOKUP=on), one service per lane. Absent: `/api/lookup/*` is not registered (404 like any path). */
   lookup?: LookupLanes;
+  /**
+   * Own-token-only lanes (P4, ODW_BITBUCKET_LOOKUP=on), used only beside `lookup`: never a lookup route or marker
+   * entry; the signed-in user's own report is generated in the background (access.ts OWN_REPORT_JOB_ROUTES).
+   */
+  ownLookup?: readonly LookupService[];
   /** A public user's own sign-in access token, read server-side (app.ts `readOwnToken`); P2 refresh only. */
   readOwnToken?: (userId: string, providerId: string) => string | null;
 }
@@ -647,6 +652,8 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   );
   // Public username lookup (ODW_PUBLIC_LOOKUP=on only): access.ts LOOKUP_API_ROUTES. Off registers nothing.
   const lanes = lookupLanes(deps.lookup);
+  // Own-token-only lanes (P4) exist only beside the public lookup: no lookup route, only the signed-in generation.
+  const ownLanes = lanes.length > 0 ? (deps.ownLookup ?? []) : [];
   if (lanes.length > 0) {
     api.route(
       '/lookup',
@@ -727,7 +734,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
         auditTombstone: audit.tombstone,
         logger,
         now: () => new Date(),
-        ...(lanes.length > 0 ? { ownSubject: (userId: string) => ownSubject(handle, lanes, userId) } : {}),
+        ...(lanes.length > 0 ? { ownSubject: (userId: string) => ownSubject(handle, [...lanes, ...ownLanes], userId) } : {}),
       }),
     );
     // P2 claimed reports: also only with the public lookup on (claims are of lookup subjects). access.ts
@@ -745,11 +752,23 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       me.post('/me/report/:year/refresh', auditRoute(audit, (c) => ({ action: 'lookup.refresh', target: ownTarget(c), detail: yearDetail(c) })));
       me.post('/me/report/:year/publish', auditRoute(audit, (c) => ({ action: 'lookup.publish', target: ownTarget(c), detail: yearDetail(c) })));
       me.post('/me/report/:year/unpublish', auditRoute(audit, (c) => ({ action: 'lookup.unpublish', target: ownTarget(c), detail: yearDetail(c) })));
+      if (ownLanes.length > 0) {
+        me.post('/me/report/:year/generate', auditRoute(audit, (c) => ({ action: 'lookup.refresh', target: ownTarget(c), detail: yearDetail(c) })));
+      }
       me.post('/me/lookup-block', auditRoute(audit, (c) => ({ action: 'lookup.self_block', target: ownTarget(c) })));
       me.post('/me/lookup-unblock', auditRoute(audit, (c) => ({ action: 'lookup.self_unblock', target: ownTarget(c) })));
       me.route(
         '/',
-        claimRoutes({ handle, claims, lookupStore: createLookupStore(handle.sqlite), lookups: lanes, readOwnToken: deps.readOwnToken, logger, now: () => new Date() }),
+        claimRoutes({
+          handle,
+          claims,
+          lookupStore: createLookupStore(handle.sqlite),
+          lookups: lanes,
+          ...(ownLanes.length > 0 ? { ownLookups: ownLanes } : {}),
+          readOwnToken: deps.readOwnToken,
+          logger,
+          now: () => new Date(),
+        }),
       );
       // The published page: no session, rate limited like the owner's public pages (access.ts USER_PAGE_API_ROUTES).
       api.route('/u', userPageRoutes({ claims, limiter: publicGuards.api, trustedProxies }));
