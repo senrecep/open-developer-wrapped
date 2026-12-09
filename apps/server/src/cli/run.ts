@@ -323,7 +323,7 @@ function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): numbe
       ).map((r) => r.id);
     const subject = lookupSubjectId(store, positionals[0], values.id, now, claimedIds);
     const externalId = subject.id;
-    if (sub === 'block' && subject.resolvedAt !== undefined && Date.parse(now) - Date.parse(subject.resolvedAt) > LOOKUP_BLOCK_LOGIN_MAX_AGE_MS) {
+    if (sub === 'block' && subject.resolvedAt !== undefined && !(Date.parse(now) - Date.parse(subject.resolvedAt) <= LOOKUP_BLOCK_LOGIN_MAX_AGE_MS)) {
       throw new CliError(
         `this login was resolved to account ${externalId} at ${subject.resolvedAt}, more than 10 minutes ago; check the account, then block it with --id ${externalId}`,
       );

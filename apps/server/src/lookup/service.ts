@@ -174,6 +174,8 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   // Own-token refreshes have their own breaker, so a failure a user can provoke never pauses anonymous lookups. It
   // counts only provider failures (5xx, network), each account at most once per window of `breakerOpenMs`, so it
   // opens only when that many different accounts fail within one window (`counted` never holds more ids than that).
+  // Own-token refreshes may hold at most a quarter of the shared gate's slots (no queue), so public lookups keep room.
+  const ownGate = new BoundedGate(Math.max(1, Math.floor(limits.concurrency / 4)), 0, limits.queueWaitMs);
   const ownBreaker = { openUntil: 0, windowStart: 0, counted: new Set<string>() };
   let budget: LookupBudget | null = null;
   const closing = new AbortController();
@@ -437,7 +439,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       let out: OwnFetchOutcome;
       try {
         // The same bounded gate as cold lookups: own-token refreshes add no provider requests beyond its bound.
-        out = await gate.run(() => (ownBreaker.openUntil > now().getTime() ? Promise.resolve<OwnFetchOutcome>({ kind: 'unavailable' }) : ownUpstream(req, at, http)));
+        out = await ownGate.run(() => gate.run(() => (ownBreaker.openUntil > now().getTime() ? Promise.resolve<OwnFetchOutcome>({ kind: 'unavailable' }) : ownUpstream(req, at, http))));
       } catch (err) {
         if (err instanceof GateFullError) return unavailable();
         throw err;

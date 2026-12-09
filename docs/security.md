@@ -255,8 +255,8 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
   (`OWN_UNAVAILABLE_BACKOFF_MS`, capped by the cooldown). Refreshes have their own circuit breaker, separate from
   the cold path's so a failure a user can provoke never pauses anonymous lookups: it counts only provider failures
   (5xx, network errors; not timeouts or answers that do not parse), each account at most once per one-minute window, so
-  it opens only when five different accounts fail within one window; no refresh starts while it is open. They share the cold path's bounded concurrency gate (a full gate answers 503),
-  so many accounts cannot fan out unbounded provider requests. They do not use the per-client or global
+  it opens only when five different accounts fail within one window; no refresh starts while it is open. A successful refresh resets the failure count, and the window starts at the first failure. They share the cold path's bounded concurrency gate (a full gate answers 503),
+  so many accounts cannot fan out unbounded provider requests; refreshes may use at most a quarter of the lookup concurrency (at least one slot, no queue), so public lookups always keep room. They do not use the per-client or global
   daily quotas: each refresh spends the holder's own token budget, not the instance token's. A refreshed copy is never published
   (the store refuses it and the public read requires `source = 'lookup'`), and a refresh of a published year
   unpublishes it in the same transaction: what the provider counts for the holder's own token is not measured.

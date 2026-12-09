@@ -495,6 +495,54 @@ describe('lookup service: refresh with the own token (fetchOwn)', () => {
     expect((await first).kind).toBe('ok');
   });
 
+  it('own-token refreshes use at most a quarter of the gate: a 3rd concurrent one is unavailable while a cold lookup still runs', async () => {
+    const e = setup({ limits: { concurrency: 8, queue: 0, cooldownMs: 0 } });
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    e.http.answer(async (login) => {
+      if (login !== 'octocat') return { bodyText: lookupUserBody(login) };
+      await hold;
+      return { bodyText: lookupUserBody() };
+    });
+    const a = e.service.fetchOwn(own());
+    const b = e.service.fetchOwn({ ...own(), externalId: '2' });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'unavailable' });
+    expect((await e.service.lookup(req({ login: 'cold1' }))).kind).toBe('ok');
+    release();
+    expect((await a).kind).toBe('ok');
+    await b;
+  });
+
+  it('our own timeout or abort is not counted toward the own breaker', async () => {
+    const e = setup({ limits: { breakerFailures: 2, cooldownMs: 0, providerTimeoutMs: 1 } });
+    // The timeout fires while the request hangs; the transport then fails, but the failure is ours, not the provider's.
+    e.http.answer(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      throw new Error('The operation was aborted');
+    });
+    for (const id of ['1', '2', '3']) await e.service.fetchOwn({ ...own(), externalId: id });
+    e.http.answer(() => ({ bodyText: lookupUserBody() }));
+    const sent = e.http.sent.length;
+    expect((await e.service.fetchOwn(own())).kind).toBe('ok');
+    expect(e.http.sent.length).toBeGreaterThan(sent);
+  });
+
+  it('a successful refresh resets the failure count', async () => {
+    const e = setup({ limits: { breakerFailures: 2, cooldownMs: 0 } });
+    e.http.answer(() => ({ status: 502, bodyText: '' }));
+    expect(await e.service.fetchOwn({ ...own(), externalId: '1' })).toEqual({ kind: 'unavailable' });
+    e.http.answer(() => ({ bodyText: lookupUserBody() }));
+    expect((await e.service.fetchOwn(own())).kind).toBe('ok');
+    e.http.answer(() => ({ status: 502, bodyText: '' }));
+    expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'unavailable' });
+    // Only one failure since the success: the breaker is still closed.
+    e.http.answer(() => ({ bodyText: lookupUserBody() }));
+    const sent = e.http.sent.length;
+    expect((await e.service.fetchOwn(own())).kind).toBe('ok');
+    expect(e.http.sent.length).toBeGreaterThan(sent);
+  });
+
   it('after a provider rename it resolves the current login by the numeric account id and refreshes under it', async () => {
     const e = setup();
     e.http.answer((login) =>
