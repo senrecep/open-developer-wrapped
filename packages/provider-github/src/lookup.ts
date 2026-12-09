@@ -16,10 +16,10 @@ export const LOOKUP_LABELS = {
   calendarCaveat: `${CALENDAR_CAVEAT} Contributions to private repositories are included only when the account shows them on its public profile.`,
 } as const;
 
-/** First year a contribution calendar can hold data. */
 /** The only scope a user's own sign-in token may carry when it refreshes their claimed report (P2). */
 export const OWN_TOKEN_SCOPES: readonly string[] = ['read:user'];
 
+/** First year a contribution calendar can hold data. */
 export const LOOKUP_MIN_YEAR = 2008;
 /** Public repositories kept from the provider's per-repository list (private ones are dropped first). */
 export const LOOKUP_TOP_REPOSITORIES = 5;

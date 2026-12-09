@@ -84,10 +84,10 @@ describe('claim store', () => {
     createLookupStore(h.sqlite).putSnapshot(snapshot());
     const claims = createClaimStore(h.sqlite);
     claims.claim('user-a', A, T0);
-    expect(claims.publish('user-b', 2026, SLUG, T0)).toBeNull();
-    expect(claims.publish('user-a', 2024, SLUG, T0)).toBeNull();
-    expect(claims.publish('user-a', 2026, SLUG, T0)).toBe(SLUG);
-    expect(claims.publish('user-a', 2026, 'BBBBBBBBBBBBBBBBBBBBBB', T0)).toBe(SLUG);
+    expect(claims.publish('user-b', 2026, SLUG, T0)).toBe('not_found');
+    expect(claims.publish('user-a', 2024, SLUG, T0)).toBe('not_found');
+    expect(claims.publish('user-a', 2026, SLUG, T0)).toEqual({ slug: SLUG });
+    expect(claims.publish('user-a', 2026, 'BBBBBBBBBBBBBBBBBBBBBB', T0)).toEqual({ slug: SLUG });
     expect(claims.published(SLUG)).toEqual({ payloadJson: '{"v":1}', etag: '"abc"' });
     expect(claims.unpublish('user-b', 2026, T0)).toBe(false);
     expect(claims.unpublish('user-a', 2026, T0)).toBe(true);
@@ -104,6 +104,50 @@ describe('claim store', () => {
     expect(claims.putOwnReport('user-a', { year: 2026, login: 'octocat', payloadJson: '{"own":1}', etag: '"own"', fetchedAt: at(1000) }, at(1000))).toBe(true);
     claims.claim('user-a', A, at(2000));
     expect(claims.report('user-a', 2026)).toMatchObject({ source: 'own_token', payloadJson: '{"own":1}' });
+  });
+
+  it('an own-token refresh unpublishes the page, and an own-token copy can never be published', () => {
+    const h = fresh();
+    createLookupStore(h.sqlite).putSnapshot(snapshot());
+    const claims = createClaimStore(h.sqlite);
+    claims.claim('user-a', A, T0);
+    expect(claims.publish('user-a', 2026, SLUG, T0)).toEqual({ slug: SLUG });
+    expect(claims.published(SLUG)).toEqual({ payloadJson: '{"v":1}', etag: '"abc"' });
+    // The own-token answer differs from the public one: it must never reach the published page.
+    claims.putOwnReport('user-a', { year: 2026, login: 'octocat', payloadJson: '{"own":1}', etag: '"own"', fetchedAt: at(1000) }, at(1000));
+    expect(claims.published(SLUG)).toBeNull();
+    expect(claims.report('user-a', 2026)).toMatchObject({ source: 'own_token', slug: null, publishedAt: null });
+    expect(claims.publish('user-a', 2026, 'BBBBBBBBBBBBBBBBBBBBBB', at(2000))).toBe('own_token');
+    expect(claims.report('user-a', 2026)).toMatchObject({ slug: null });
+    // Even a slug written behind the store's back serves nothing for an own-token copy.
+    h.sqlite.prepare(`UPDATE lookup_claim_report SET slug = ?, published_at = ? WHERE user_id = 'user-a'`).run(SLUG, T0);
+    expect(claims.published(SLUG)).toBeNull();
+  });
+
+  it('an operator block takes the published page down and refuses a new publish; a self block keeps it', () => {
+    const h = fresh();
+    const lookup = createLookupStore(h.sqlite);
+    lookup.putSnapshot(snapshot());
+    const claims = createClaimStore(h.sqlite);
+    claims.claim('user-a', A, T0);
+    claims.publish('user-a', 2026, SLUG, T0);
+    // The holder's own opt-out keeps their page.
+    lookup.block(KEY, A.externalId, 'self', T0);
+    expect(claims.published(SLUG)).not.toBeNull();
+    expect(claims.claimBlocked('user-a')).toBe(false);
+    // An operator block (as `odw lookup block` writes it) replaces the self block: the holder cannot lift it.
+    expect(lookup.block(KEY, A.externalId, 'operator', at(1000))).toBe(true);
+    expect(claims.blockState(A)).toBe('other');
+    expect(claims.selfUnblock(A)).toBe('not_self');
+    expect(claims.published(SLUG)).toBeNull();
+    expect(claims.claimBlocked('user-a')).toBe(true);
+    expect(claims.publish('user-a', 2026, 'BBBBBBBBBBBBBBBBBBBBBB', at(2000))).toBe('subject_blocked');
+    // A later self block never weakens it.
+    expect(lookup.block(KEY, A.externalId, 'self', at(3000))).toBe(false);
+    expect(claims.blockState(A)).toBe('other');
+    // Lifted by the operator, the page is back under its slug.
+    lookup.unblock(KEY, A.externalId);
+    expect(claims.published(SLUG)).toEqual({ payloadJson: '{"v":1}', etag: '"abc"' });
   });
 
   it('deleting the user deletes the claim, its reports and publications, but keeps a self opt-out', () => {

@@ -11,9 +11,6 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Changed
 
-- `POST /api/me/delete` is audited as `account.delete` (was `account.delete_everything`, the owner's action name).
-  Deleting a public user's account now also removes their claim, stored report copies and published pages; their
-  own lookup opt-out stays.
 - **Behavior change:** the account role is renamed: the instance owner's role is now `owner` (it was `admin`), and
   any other account has the role `user` (it was `member`; no release creates one). The session payload
   (`GET /api/auth/get-session`) reports `"role": "owner"` for the account created by the setup wizard or
@@ -49,7 +46,11 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   session older than 10 minutes signs in again first; the user repeats the step). New audit actions `lookup.claim`,
   `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`, `lookup.self_block`,
   `lookup.self_unblock`. Migration `0016` adds `lookup_claim` and `lookup_claim_report` and the `self` block reason.
-  With the flags off nothing changes.
+  Only a copy of the public lookup can be published: a copy refreshed with the user's own token stays private, and
+  refreshing a published year unpublishes it. An operator or subject-request block takes the account's pages down
+  and replaces a `self` block. Published pages have no card image, embed or link preview yet. A public user's
+  `POST /api/me/delete` is audited as `account.delete` and also removes their claim, stored copies and pages; their
+  own lookup opt-out stays. With the flags off nothing changes.
 - Public username lookup, off by default (`ODW_PUBLIC_LOOKUP=on`): `/lookup` and `GET /api/lookup/github/<login>`
   build a fast report of a GitHub account's year from the totals GitHub publishes (contribution calendar, GitHub's own
   counts, top public repositories, partial lists marked as such, no rankings), without signing in. It needs an

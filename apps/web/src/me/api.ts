@@ -96,6 +96,7 @@ const ERRORS: Readonly<Record<string, string>> = Object.freeze({
   rate_limited: "Too many refreshes. Wait a little and try again.",
   unavailable: "The provider cannot be reached right now. Try again later.",
   operator_block: "Your account was removed from the public lookup by the administrator. Only they can lift it.",
+  own_token_report: "This copy was read with your own sign-in and can count activity your public profile does not show, so it cannot be published.",
   fresh_sign_in_required: "For your safety, sign in again before this step.",
   confirm_required: "Type the confirmation phrase exactly.",
   audit_unavailable: "This instance cannot record the change right now, so nothing changed. Try again later.",

@@ -46,18 +46,31 @@ export interface ClaimStore {
   unclaim(userId: string): boolean;
   reports(userId: string): ClaimReportRow[];
   report(userId: string, year: number): ClaimReportRow | null;
-  /** Stores a report fetched with the user's own token (the claim must exist); updates the claim's login. */
+  /**
+   * Stores a report fetched with the user's own token (the claim must exist); updates the claim's login. The copy it
+   * replaces is unpublished in the same transaction: own-token data is never published (see {@link publish}).
+   */
   putOwnReport(userId: string, row: { year: number; login: string; payloadJson: string; etag: string; fetchedAt: string }, now: string): boolean;
-  /** Publishes the user's report for `year` under `slug` (kept when already published); null when no such report. */
-  publish(userId: string, year: number, slug: string, now: string): string | null;
+  /**
+   * Publishes the user's report for `year` under `slug` (kept when already published). Only a copy of the public lookup
+   * (`source = 'lookup'`) can be published: a copy fetched with the user's own token may hold activity GitHub does not
+   * show the public, which has not been measured (docs/spikes/OQ-GH1.md). `subject_blocked`: the account is under an
+   * operator or subject-request block.
+   */
+  publish(userId: string, year: number, slug: string, now: string): { slug: string } | 'not_found' | 'own_token' | 'subject_blocked';
   /** Unpublishes; false when the report was not published. */
   unpublish(userId: string, year: number, now: string): boolean;
-  /** The published report behind `slug`, or null. */
+  /**
+   * The published report behind `slug`, or null. Null as well for a copy that is not of the public lookup, and while
+   * the claimed account is under an operator or subject-request block (an operator takedown; a `self` block keeps it).
+   */
   published(slug: string): { payloadJson: string; etag: string } | null;
   /** The block on `subject`: null, `self` (lifted by the account holder) or `other` (operator or subject request). */
   blockState(subject: ClaimSubject): 'self' | 'other' | null;
   /** Lifts a block only when its reason is `self`. */
   selfUnblock(subject: ClaimSubject): SelfUnblockResult;
+  /** True while the user's claimed account is under an operator or subject-request block. */
+  claimBlocked(userId: string): boolean;
 }
 
 const REPORT_COLUMNS = `year, source, payload_json AS payloadJson, etag, fetched_at AS fetchedAt, slug, published_at AS publishedAt,
@@ -93,7 +106,17 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
   const clearSlug = sqlite.prepare(
     `UPDATE lookup_claim_report SET slug = NULL, published_at = NULL, updated_at = ? WHERE user_id = ? AND year = ? AND slug IS NOT NULL`,
   );
-  const bySlug = sqlite.prepare('SELECT payload_json AS payloadJson, etag FROM lookup_claim_report WHERE slug = ? AND published_at IS NOT NULL');
+  const unpublishOwn = sqlite.prepare(
+    `UPDATE lookup_claim_report SET slug = NULL, published_at = NULL WHERE user_id = ? AND year = ? AND source <> 'lookup' AND slug IS NOT NULL`,
+  );
+  // No page while the claimed account is under a block other than the holder's own opt-out (operator takedown).
+  const otherBlock = `EXISTS (SELECT 1 FROM lookup_block b WHERE b.provider = c.provider AND b.instance = c.instance
+    AND b.external_id = c.external_id AND b.reason <> 'self')`;
+  const bySlug = sqlite.prepare(
+    `SELECT r.payload_json AS payloadJson, r.etag FROM lookup_claim_report r JOIN lookup_claim c ON c.user_id = r.user_id
+      WHERE r.slug = ? AND r.published_at IS NOT NULL AND r.source = 'lookup' AND NOT ${otherBlock}`,
+  );
+  const claimBlocked = sqlite.prepare(`SELECT 1 FROM lookup_claim c WHERE c.user_id = ? AND ${otherBlock}`);
   const blockReason = sqlite.prepare('SELECT reason FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ?');
   const deleteSelfBlock = sqlite.prepare(`DELETE FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ? AND reason = 'self'`);
 
@@ -136,6 +159,7 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
           if (get(userId) === null) return false;
           setLogin.run(row.login, userId);
           upsertReport.run({ userId, year: row.year, source: 'own_token', payloadJson: row.payloadJson, etag: row.etag, fetchedAt: row.fetchedAt, now });
+          unpublishOwn.run(userId, row.year);
           return true;
         })
         .immediate(),
@@ -143,10 +167,12 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
       sqlite
         .transaction(() => {
           const r = getReport.get(userId, year) as ClaimReportRow | undefined;
-          if (r === undefined) return null;
-          if (r.slug !== null) return r.slug;
+          if (r === undefined) return 'not_found' as const;
+          if (r.source !== 'lookup') return 'own_token' as const;
+          if (claimBlocked.get(userId) !== undefined) return 'subject_blocked' as const;
+          if (r.slug !== null) return { slug: r.slug };
           setSlug.run(slug, now, now, userId, year);
-          return slug;
+          return { slug };
         })
         .immediate(),
     unpublish: (userId, year, now) => clearSlug.run(now, userId, year).changes > 0,
@@ -162,5 +188,6 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
       deleteSelfBlock.run(s.provider, s.instance, s.externalId);
       return 'unblocked';
     },
+    claimBlocked: (userId) => claimBlocked.get(userId) !== undefined,
   };
 }

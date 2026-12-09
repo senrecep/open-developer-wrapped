@@ -50,7 +50,8 @@ export interface LookupStore {
   isBlocked(key: LookupSubjectKey, externalId: string): boolean;
   /**
    * Blocks an account and deletes its stored snapshots and login resolutions in the same transaction. Returns false
-   * when it was already blocked (the stored data is deleted either way).
+   * when it was already blocked (the stored data is deleted either way). An operator or subject-request block replaces
+   * a `self` block (and returns true), so the account holder cannot lift it; a `self` block never replaces another.
    */
   block(key: LookupSubjectKey, externalId: string, reason: LookupBlockReason, now: string): boolean;
   /** Lifts a block; returns false when there was none. */
@@ -96,7 +97,8 @@ export function createLookupStore(sqlite: Database.Database): LookupStore {
   const isBlocked = sqlite.prepare('SELECT 1 FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ?');
   const insertBlock = sqlite.prepare(
     `INSERT INTO lookup_block (provider, instance, external_id, reason, created_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (provider, instance, external_id) DO NOTHING`,
+     ON CONFLICT (provider, instance, external_id) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at
+     WHERE lookup_block.reason = 'self' AND excluded.reason <> 'self'`,
   );
   const deleteSnapshots = sqlite.prepare('DELETE FROM lookup_snapshot WHERE provider = ? AND instance = ? AND external_id = ?');
   const deleteLogins = sqlite.prepare('DELETE FROM lookup_login WHERE provider = ? AND instance = ? AND external_id = ?');

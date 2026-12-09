@@ -65,8 +65,20 @@ function LookupHeader() {
   );
 }
 
-/** What the fast report is, said on the form and under every report. */
-function LaneNote() {
+/**
+ * What the fast report is, said on the form and under every report. `ownToken`: a claimed copy the account holder
+ * refreshed with their own sign-in, which may count more than the public profile shows (it is never published).
+ */
+function LaneNote({ ownToken = false }: { ownToken?: boolean }) {
+  if (ownToken) {
+    return (
+      <p className="lookup-lane-note">
+        A fast report from the totals the provider returned to your own sign-in. It can count activity your public profile
+        does not show, so it stays private to you and cannot be published. It is not a full sync of commits, it ranks no
+        one, and private work appears only as a count.
+      </p>
+    );
+  }
   return (
     <p className="lookup-lane-note">
       A fast report from the public totals the provider publishes for an account. It is not a full sync of commits, it
@@ -332,7 +344,7 @@ export function LookupReportPage() {
   );
 }
 
-export function LookupReport({ report, stale }: { report: LookupViewModel; stale: boolean }) {
+export function LookupReport({ report, stale, ownToken = false }: { report: LookupViewModel; stale: boolean; ownToken?: boolean }) {
   const c = report.contributions;
   const p = report.providerCounts;
   const name = report.providerName;
@@ -369,7 +381,7 @@ export function LookupReport({ report, stale }: { report: LookupViewModel; stale
         </Banner>
       )}
       <Banner tone="info" title="Fast report">
-        <LaneNote />
+        <LaneNote ownToken={ownToken} />
       </Banner>
 
       <InstrumentPanel

@@ -90,8 +90,11 @@ export function scrub(value: unknown, depth = 0, seen: WeakSet<object> = new Wea
   return out;
 }
 
-/** First path segment after `/p/`, `/embed/` or `/api/public/`: a public page slug (a bearer capability). */
-const PUBLIC_SLUG_SEGMENT = /^(\/(?:p|embed|api\/public))\/(?!:)[^/?#]+/;
+/**
+ * First path segment after `/p/`, `/u/`, `/embed/`, `/api/public/` or `/api/u/`: a public page slug (a bearer
+ * capability).
+ */
+const PUBLIC_SLUG_SEGMENT = /^(\/(?:p|u|embed|api\/public|api\/u))\/(?!:)[^/?#]+/;
 
 /**
  * Masks the slug of a public page or embed path (`/p/<slug>` → `/p/:slug`): the slug is the only thing standing

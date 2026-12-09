@@ -139,6 +139,21 @@ test("claim, publish and unpublish: private by default, the page link appears on
   expect(state.length).toBeGreaterThanOrEqual(4);
 });
 
+test("a copy refreshed with the own sign-in offers no Publish and says why", async ({ page }) => {
+  await injectSignInMarker(page);
+  const own = { ...report(null), source: "own_token" };
+  await routeApi(page, "GET", "/api/me/claim", { body: { ...CLAIMED, reports: [own] } });
+  const publish = await routeApi(page, "POST", `/api/me/report/${LOOKUP_YEAR}/publish`, { status: 409, body: { error: "own_token_report" } });
+  await page.goto("/me");
+  const item = page.locator(`[data-year="${LOOKUP_YEAR}"]`);
+  await expect(item).toContainText("Refreshed with your own sign-in");
+  await expect(item).toContainText("cannot be published");
+  await expect(item.getByRole("button", { name: "Publish" })).toHaveCount(0);
+  await expect(item.getByRole("button", { name: "Refresh" })).toBeVisible();
+  await audit(page);
+  expect(publish).toHaveLength(0);
+});
+
 test("a signed-in public user's home is /me, and View opens their own stored report", async ({ page }) => {
   await injectSignInMarker(page);
   await routeApi(page, "GET", "/api/me", { status: 403, body: { error: "forbidden" } });

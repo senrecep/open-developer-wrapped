@@ -113,6 +113,8 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     const subject = ownSubject(handle, lookup, id);
     // The claim must still be the user's own sign-in account (a claim never outlives the account row it came from).
     if (claim === null || subject === null || claim.externalId !== subject.externalId) return c.json({ error: 'not_claimed' }, 404);
+    // An operator or subject-request block takes the account's pages down; nothing new is fetched for it either.
+    if (claims.claimBlocked(id)) return c.json({ error: 'operator_block' }, 403);
     const token = deps.readOwnToken?.(id, lookup.provider) ?? null;
     if (token === null) return c.json({ error: 'sign_in_again' }, 409);
     const out = await lookup.fetchOwn({ token, login: claim.login, year, externalId: claim.externalId });
@@ -138,9 +140,12 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
   r.post('/me/report/:year/publish', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);
     const year = parseYear(c.req.param('year'), lookup.years());
-    const slug = year === null ? null : claims.publish(userId(c), year, randomBytes(16).toString('base64url'), deps.now().toISOString());
-    if (slug === null) return c.json({ error: 'not_found' }, 404);
-    return c.json({ slug, path: `/u/${slug}` });
+    const out = year === null ? 'not_found' : claims.publish(userId(c), year, randomBytes(16).toString('base64url'), deps.now().toISOString());
+    if (out === 'not_found') return c.json({ error: 'not_found' }, 404);
+    // A copy fetched with the user's own token is never published (claims.ts `publish`).
+    if (out === 'own_token') return c.json({ error: 'own_token_report' }, 409);
+    if (out === 'subject_blocked') return c.json({ error: 'operator_block' }, 403);
+    return c.json({ slug: out.slug, path: `/u/${out.slug}` });
   });
 
   r.post('/me/report/:year/unpublish', async (c) => {

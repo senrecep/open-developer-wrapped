@@ -41,8 +41,8 @@ export interface SpaOptions {
   lookup?: { turnstileSiteKey: string | null };
   /**
    * OAuth sign-in configured (P2): every served `index.html` carries {@link signInMeta}, the only source of the
-   * sign-in buttons of the web client (no provider list is built into the bundle); `claims` adds the claimed-report
-   * pages (`/me`, `/u/:slug`), which are `X-Robots-Tag: noindex`. Absent (the default) changes nothing.
+   * sign-in buttons of the web client (no provider list is built into the bundle); `/me` pages are
+   * `X-Robots-Tag: noindex`, and with `claims` so are the published pages (`/u/:slug`). Absent (the default) changes nothing.
    */
   signIn?: { providers: readonly { id: string; name: string }[]; claims: boolean };
 }
@@ -157,7 +157,8 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
     if (lookup !== undefined && (c.req.path === LOOKUP_PAGE_PREFIX || c.req.path.startsWith(`${LOOKUP_PAGE_PREFIX}/`))) {
       c.header('X-Robots-Tag', 'noindex');
     }
-    if (signIn?.claims === true && (c.req.path === '/me' || c.req.path.startsWith('/me/') || c.req.path.startsWith(USER_PAGE_PREFIX))) {
+    // A signed-in user's own pages are never indexed, with or without claims; published pages only exist with claims.
+    if (signIn !== undefined && (c.req.path === '/me' || c.req.path.startsWith('/me/') || (signIn.claims && c.req.path.startsWith(USER_PAGE_PREFIX)))) {
       c.header('X-Robots-Tag', 'noindex');
     }
     // With analytics or the lookup on, the static handler must not serve index.html unmarked: the root and the file

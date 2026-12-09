@@ -363,13 +363,24 @@ either, none of the routes or pages below exist.
   public lookup page shows and survive the lookup cache's expiry. A claimed report is private until published.
 - **Refresh.** "Refresh" asks the provider again with the user's own sign-in token (scope `read:user`, read-only).
   An answer for a token with any wider scope, or for another account, is discarded. The result is stored on the
-  claim only, never in the public lookup cache. The token stays on the server.
-- **Publish.** Publishing serves the stored copy at `/u/<22-character random slug>`, the same allow-listed fields as
+  claim only, never in the public lookup cache. The token stays on the server. The provider may count more for the
+  account holder's own token than it shows the public (private contributions in the calendar and totals; private
+  repository names are still dropped), and this has not been measured. So a refreshed copy is private to the account
+  holder: it can never be published, and refreshing a published year unpublishes its page first. A refreshed year
+  stays unpublishable until a public lookup copy replaces it: unclaim, look the account up once, and claim again.
+- **Publish.** Only a copy of the public lookup can be published. Publishing serves the stored copy at `/u/<22-character random slug>`, the same allow-listed fields as
   the lookup page, `noindex`, and `Cache-Control: public, no-cache` with an ETag: every view asks the server again, so
-  unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one.
+  unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one. A published page
+  is the JSON view model and its page only: it has no share card image, no embed and no link-preview meta yet.
+- **Operator takedown.** An operator or subject-request block (`odw lookup block <login>`; a login with no recent
+  lookup resolves through the login stored with a claim) also takes the account's
+  published pages down at once (`404`) and refuses publish and refresh while it stands; it replaces a `self` block,
+  so the account holder cannot lift it. Lifting the block brings the pages back under their slugs.
 - **Opt-out.** "Remove me from the public lookup" blocks the own provider account (reason `self`) and deletes its
   cached lookup reports, like `odw lookup block`. Only a `self` block can be lifted by the account holder; an
-  operator block cannot. A published page of the claimed report stays published until unpublished.
+  operator block cannot. A published page of the claimed report stays published until unpublished. An account that
+  opts out before it ever claimed cannot claim afterwards (a claim needs a cached public lookup report, and the
+  lookup refuses a blocked account): lift the opt-out, look the account up once, claim, then opt out again.
 - **Audit.** `lookup.claim`, `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`,
   `lookup.self_block`, `lookup.self_unblock`, `account.export` and `account.delete` are audited (fail-closed); the
   target is the provider's numeric account id or the user id, never a login or token.

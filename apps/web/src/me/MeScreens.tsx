@@ -137,7 +137,18 @@ export function MeHomePage() {
                     <h3>{r.year}</h3>
                     <p>
                       {r.source === "own_token" ? "Refreshed with your own sign-in" : "Copied from the public lookup"} on {dateText(r.fetchedAt)}.{" "}
-                      {r.publication === null ? "Private: only you can see it." : "Published: anyone with the link can see it."}
+                      {r.publication === null
+                        ? "Private: only you can see it."
+                        : s.lookupBlock === "other"
+                          ? "Taken down by the administrator: the page is not shown while your account is removed from the public lookup."
+                          : "Published: anyone with the link can see it."}
+                    </p>
+                    <p className="me-report-note">
+                      {r.source === "own_token"
+                        ? "This copy can count activity your public profile does not show, so it cannot be published."
+                        : r.publication === null
+                          ? "Refresh reads your year with your own sign-in. The refreshed copy stays private and cannot be published."
+                          : "Refresh reads your year with your own sign-in and unpublishes this page: the refreshed copy cannot be published."}
                     </p>
                     {r.publication !== null && (
                       <p>
@@ -152,9 +163,11 @@ export function MeHomePage() {
                         Refresh
                       </Button>
                       {r.publication === null ? (
-                        <Button disabled={busy} onClick={() => void act(() => meApi.publish(r.year), `Published ${r.year}.`)}>
-                          Publish
-                        </Button>
+                        r.source === "lookup" && s.lookupBlock !== "other" ? (
+                          <Button disabled={busy} onClick={() => void act(() => meApi.publish(r.year), `Published ${r.year}.`)}>
+                            Publish
+                          </Button>
+                        ) : null
                       ) : (
                         <Button variant="secondary" disabled={busy} onClick={() => void act(() => meApi.unpublish(r.year), `Unpublished ${r.year}. The page is gone now.`)}>
                           Unpublish
@@ -220,7 +233,7 @@ export function MeReportPage() {
   const { year = "" } = useParams();
   const [state, reload] = useLoad<ClaimedReport>(() => meApi.report(Number(year)), [year]);
   if (state.status === "signed_out") return <Navigate to="/login" replace />;
-  if (state.status === "ok") return <LookupReport report={state.value.report} stale={false} />;
+  if (state.status === "ok") return <LookupReport report={state.value.report} stale={false} ownToken={state.value.source === "own_token"} />;
   return (
     <div className="public-page lookup-page me-page">
       <MeHeader />
@@ -334,7 +347,7 @@ export function MeSettingsPage() {
         <ul>
           <li>Your account: a display name, the time it was created, and your sign-in sessions.</li>
           <li>Your sign-in with the provider: its account id and a read-only access token, sealed on the server. The token never reaches this page.</li>
-          {marker.claims && <li>If you claimed your report: the claim, one stored copy of the public totals per year, and the address of each page you published.</li>}
+          {marker.claims && <li>If you claimed your report: the claim, one stored copy of your report per year (from the public lookup, or read with your own sign-in when you refreshed it), and the address of each page you published.</li>}
           {marker.claims && <li>If you removed your account from the public lookup: that choice, kept by provider account id. It stays after you delete your account here.</li>}
         </ul>
         <p>The export below contains all of it except the token and the session secrets.</p>

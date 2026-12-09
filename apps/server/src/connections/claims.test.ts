@@ -113,6 +113,9 @@ async function lookupAlice(w: World): Promise<void> {
   expect((await w.h.get(`/api/lookup/${P}/octocat?year=${YEAR}`)).status).toBe(200);
 }
 
+/** Alice's own-token answer: unlike the public one (more private contributions), so a leak onto a page would show. */
+const ownBody = () => lookupUserBody().replace('"restrictedContributionsCount":7', '"restrictedContributionsCount":42');
+
 const count = (w: World, sql: string, ...args: unknown[]) => (w.h.handle.sqlite.prepare(sql).get(...args) as { n: number }).n;
 
 describe('P2 routes exist only with OAuth sign-in and the public lookup both on', () => {
@@ -235,6 +238,46 @@ describe('publish', () => {
     expect((await w.h.get('/api/u/not-a-slug')).status).toBe(404);
   });
 
+  it('a refresh never changes a published page: it unpublishes, and an own-token copy cannot be published', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    const { slug } = (await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).json()) as { slug: string };
+    const before = await (await w.h.get(`/api/u/${slug}`)).text();
+    expect(JSON.parse(before)).toMatchObject({ privateContributions: 7 });
+    w.clock.t += 3600_000;
+    w.http.answer(() => ({ headers: { 'x-oauth-scopes': 'read:user' }, bodyText: ownBody() }));
+    const refreshed = (await (await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).json()) as { source: string; publication: unknown; report: unknown };
+    expect(refreshed).toMatchObject({ source: 'own_token', publication: null, report: { privateContributions: 42 } });
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(404);
+    expect(await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).json()).toEqual({ error: 'own_token_report' });
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(404);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim_report WHERE slug IS NOT NULL')).toBe(0);
+  });
+
+  it('an operator block takes the page down and refuses publish and refresh; the holder cannot lift it', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    const { slug } = (await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).json()) as { slug: string };
+    // The holder's own opt-out first, then the operator's block (what `odw lookup block` writes) replaces it.
+    expect((await w.h.post('/api/me/lookup-block', {}, alice.jar)).status).toBe(200);
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(200);
+    createLookupStore(w.h.handle.sqlite).block(LOOKUP_PROVIDER, OCTOCAT_ID, 'operator', new Date(w.clock.t).toISOString());
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(404);
+    const sent = w.http.sent.length;
+    expect(await (await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).json()).toEqual({ error: 'operator_block' });
+    expect(w.http.sent.length).toBe(sent);
+    expect(await (await w.h.post(`/api/me/report/${YEAR}/unpublish`, {}, alice.jar)).json()).toEqual({ unpublished: true });
+    const again = await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar);
+    expect(again.status).toBe(403);
+    expect(await again.json()).toEqual({ error: 'operator_block' });
+    expect((await w.h.post('/api/me/lookup-unblock', {}, alice.jar)).status).toBe(403);
+    expect(await (await w.h.get('/api/me/claim', alice.jar)).json()).toMatchObject({ lookupBlock: 'other' });
+  });
+
   it('cannot publish without a claim', async () => {
     const w = setup();
     const { alice } = await cast(w);
@@ -340,6 +383,8 @@ describe('audit', () => {
     await w.h.post('/api/me/claim', {}, alice.jar);
     await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar);
     await w.h.post(`/api/me/report/${YEAR}/unpublish`, {}, alice.jar);
+    w.http.answer(() => ({ headers: { 'x-oauth-scopes': 'read:user' }, bodyText: ownBody() }));
+    expect((await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).status).toBe(200);
     await w.h.post('/api/me/lookup-block', {}, alice.jar);
     await w.h.post('/api/me/lookup-unblock', {}, alice.jar);
     await w.h.post('/api/me/unclaim', {}, alice.jar);
@@ -350,18 +395,37 @@ describe('audit', () => {
       ['lookup.claim', 'ok'],
       ['lookup.publish', 'ok'],
       ['lookup.unpublish', 'ok'],
+      ['lookup.refresh', 'ok'],
       ['lookup.self_block', 'ok'],
       ['lookup.self_unblock', 'ok'],
       ['lookup.unclaim', 'ok'],
     ]);
     expect(rows[0]).toMatchObject({ kind: 'lookup_subject', id: OCTOCAT_ID });
     expect(JSON.parse(rows[1]!.detail ?? '{}')).toEqual({ year: String(YEAR) });
+    expect(rows[3]).toMatchObject({ kind: 'lookup_subject', id: OCTOCAT_ID });
 
+    // Every claim route that changes something is refused, with nothing changed and no provider call, while the
+    // audit log cannot be written. Alice holds a claim and a published page here, so each route has work to do.
+    w.clock.t += 3600_000;
+    w.http.answer(() => ({ bodyText: lookupUserBody() }));
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar);
+    const snapshot = () => w.h.handle.sqlite.prepare('SELECT * FROM lookup_claim_report ORDER BY year').all();
+    const before = { claims: count(w, 'SELECT count(*) AS n FROM lookup_claim'), reports: snapshot() };
+    expect(before.claims).toBe(1);
+    expect(before.reports).toEqual([expect.objectContaining({ source: 'lookup', slug: expect.any(String) })]);
     w.h.handle.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END");
-    expect((await w.h.post('/api/me/claim', {}, alice.jar)).status).toBe(503);
-    expect((await w.h.post('/api/me/lookup-block', {}, alice.jar)).status).toBe(503);
-    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim')).toBe(0);
-    expect(count(w, `SELECT count(*) AS n FROM lookup_block WHERE reason = 'self'`)).toBe(0);
+    const sent = w.http.sent.length;
+    const posts = CLAIM_API_ROUTES.filter((r) => r.startsWith('POST '));
+    expect(posts.length).toBe(7);
+    for (const route of posts) {
+      const path = route.slice('POST '.length).replace(':year', String(YEAR));
+      expect((await w.h.post(path, {}, alice.jar)).status, route).toBe(503);
+    }
+    expect(w.http.sent.length).toBe(sent);
+    expect({ claims: count(w, 'SELECT count(*) AS n FROM lookup_claim'), reports: snapshot() }).toEqual(before);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_block')).toBe(0);
   });
 });
 
@@ -377,6 +441,8 @@ describe('page marker', () => {
     world = undefined;
     const off = setup({ lookup: false });
     expect(await (await off.h.get('/login')).text()).toContain('data-claims="off"');
+    for (const path of ['/me', '/me/settings']) expect((await off.h.get(path)).headers.get('x-robots-tag'), path).toBe('noindex');
+    expect((await off.h.get('/u/AAAAAAAAAAAAAAAAAAAAAA')).headers.get('x-robots-tag')).toBeNull();
   });
 
   it('is absent without OAuth sign-in (the self-host default)', async () => {

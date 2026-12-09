@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
-import { createLookupStore, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
+import { createClaimStore, createLookupStore, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
 import { LOOKUP_PROVIDER } from '@odw/provider-github';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { OCTOCAT_ID } from '../test-support/fixtures/lookup.js';
@@ -89,6 +89,27 @@ describe('odw lookup block / unblock', () => {
     const res = await run(['lookup', 'block', '--id', '42', '--reason', 'operator']);
     expect(res.code).toBe(0);
     withDb((h) => expect(h.sqlite.prepare('SELECT external_id, reason FROM lookup_block').all()).toEqual([{ external_id: '42', reason: 'operator' }]));
+  });
+
+  it('takes a claimed account down by login after a self opt-out removed its login mapping', async () => {
+    withDb((h) => {
+      seed(h);
+      h.sqlite.prepare(`INSERT INTO "user" (id, name, email, role) VALUES ('user-a', 'user-a', 'user-a@example.test', 'user')`).run();
+      createClaimStore(h.sqlite).claim('user-a', { ...LOOKUP_PROVIDER, externalId: OCTOCAT_ID }, iso(0));
+      createClaimStore(h.sqlite).publish('user-a', 2026, 'AAAAAAAAAAAAAAAAAAAAAA', iso(0));
+      // The holder's own opt-out deletes the login mapping and the cache, but not the claim or its page.
+      createLookupStore(h.sqlite).block(LOOKUP_PROVIDER, OCTOCAT_ID, 'self', iso(0));
+      expect(count(h, 'lookup_login')).toBe(0);
+      expect(createClaimStore(h.sqlite).published('AAAAAAAAAAAAAAAAAAAAAA')).not.toBeNull();
+    });
+    const res = await run(['lookup', 'block', 'octocat', '--reason', 'operator']);
+    expect(res).toMatchObject({ code: 0, stderr: '' });
+    expect(res.stdout).toContain(`Login matched the claimed account ${OCTOCAT_ID}`);
+    expect(res.stdout).toContain(`Blocked account ${OCTOCAT_ID}`);
+    withDb((h) => {
+      expect(h.sqlite.prepare('SELECT external_id, reason FROM lookup_block').all()).toEqual([{ external_id: OCTOCAT_ID, reason: 'operator' }]);
+      expect(createClaimStore(h.sqlite).published('AAAAAAAAAAAAAAAAAAAAAA')).toBeNull();
+    });
   });
 
   it('refuses an unknown login, a malformed id or reason, and both or neither of login and id', async () => {
