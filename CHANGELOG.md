@@ -46,7 +46,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 - `POST /api/account/delete-everything` takes `scope: "data"` to delete the synced data but keep accounts and settings.
   With accounts besides the owner, the default `"instance"` scope also needs `confirmInstance: "DELETE ALL ACCOUNTS"`.
 - `ODW_RENDER_WORKERS` (0-8, default 0): render card PNGs in a bounded worker thread pool; a full queue answers
-  `503 {"error": "busy"}`.
+  `503 {"error": "busy"}`. A worker that keeps failing is restarted with a growing delay; after five failures in a row
+  without a finished render, card images answer `503 busy`, the server logs `render.pool_circuit_open` once, and one
+  worker is retried every 30 seconds until a render succeeds.
 
 - **Experimental:** the server can run as two processes over one data volume. `ODW_PROCESS_ROLE=web` serves the web
   app and API and queues sync jobs in the database; `ODW_PROCESS_ROLE=worker` runs the sync jobs, the sync schedule

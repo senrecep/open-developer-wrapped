@@ -402,7 +402,17 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
     const renderWorkers = config.capabilities.renderWorkers;
     const renderPool =
       renderWorkers > 0
-        ? createRenderPool({ workerUrl: new URL('./render/render-worker.js', import.meta.url), size: renderWorkers, maxQueue: renderWorkers * 4, timeoutMs: 10_000 })
+        ? createRenderPool({
+            workerUrl: new URL('./render/render-worker.js', import.meta.url),
+            size: renderWorkers,
+            maxQueue: renderWorkers * 4,
+            timeoutMs: 10_000,
+            onCircuitOpen: (failures) =>
+              logger.error(
+                { event: 'render.pool_circuit_open', failures },
+                'card render workers keep failing; card images answer 503 busy and one worker is retried every 30 s',
+              ),
+          })
         : undefined;
     const app = createApp({
       ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),

@@ -9,20 +9,30 @@ const pools: RenderPool[] = [];
 afterEach(async () => {
   for (const p of pools.splice(0)) await p.close();
 });
-function pool(o: { size?: number; maxQueue?: number; timeoutMs?: number } = {}): RenderPool {
-  const p = createRenderPool({ workerUrl: FAKE, size: o.size ?? 1, maxQueue: o.maxQueue ?? 2, timeoutMs: o.timeoutMs ?? 2000 });
+function pool(
+  o: { size?: number; maxQueue?: number; timeoutMs?: number; workerUrl?: URL; maxFailures?: number; baseBackoffMs?: number; maxBackoffMs?: number; onCircuitOpen?(n: number): void } = {},
+): RenderPool {
+  const p = createRenderPool({ ...o, workerUrl: o.workerUrl ?? FAKE, size: o.size ?? 1, maxQueue: o.maxQueue ?? 2, timeoutMs: o.timeoutMs ?? 2000 });
   pools.push(p);
   return p;
 }
+async function until(cond: () => boolean, ms = 5000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error('condition not met in time');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const text = (b: Buffer) => b.toString('utf8');
 
 describe('render pool', () => {
   it('renders in a worker and runs at most `size` jobs at once', async () => {
     const p = pool({ size: 2, maxQueue: 4 });
     const jobs = ['slow:50', 'slow:50', 'a', 'b'].map((s) => p.render(s, {}));
-    expect(p.stats()).toEqual({ workers: 2, busy: 2, queued: 2 });
+    expect(p.stats()).toMatchObject({ workers: 2, busy: 2, queued: 2 });
     expect((await Promise.all(jobs)).map(text)).toEqual(['png:slow:50', 'png:slow:50', 'png:a', 'png:b']);
-    expect(p.stats()).toEqual({ workers: 2, busy: 0, queued: 0 });
+    expect(p.stats()).toMatchObject({ workers: 2, busy: 0, queued: 0 });
   });
 
   it('refuses at once when the queue is full', async () => {
@@ -60,5 +70,44 @@ describe('render pool', () => {
     await running;
     await queued;
     await expect(p.render('b', {})).rejects.toMatchObject({ kind: 'closed' });
+  });
+
+  it('bounds respawns of a worker that cannot start, opens the circuit and answers busy', async () => {
+    const opened: number[] = [];
+    const missing = new URL('../test-support/fixtures/no-such-render-worker.mjs', import.meta.url);
+    const p = pool({ workerUrl: missing, size: 2, maxQueue: 4, maxFailures: 5, baseBackoffMs: 10, maxBackoffMs: 200, onCircuitOpen: (n) => opened.push(n) });
+    const queued = p.render('a', {}).catch((e: unknown) => e);
+    await until(() => p.stats().circuitOpen);
+    expect(await queued).toMatchObject({ kind: expect.stringMatching(/^(busy|crashed)$/) });
+    await expect(p.render('b', {})).rejects.toMatchObject({ kind: 'busy' });
+    // Five losses open it: the two first workers plus at most four replacements started before it opened.
+    expect(p.stats().spawned).toBeLessThanOrEqual(6);
+    const before = p.stats().spawned;
+    await pause(500);
+    // Open: one probe per 200 ms at most, not a hot loop.
+    expect(p.stats().spawned - before).toBeLessThanOrEqual(4);
+    expect(opened).toEqual([5]);
+    expect(p.stats().circuitOpen).toBe(true);
+  });
+
+  it('closes the circuit when a probe worker completes a render', async () => {
+    process.env.ODW_TEST_RENDER_WORKER_BOOT_FAIL = '1';
+    let p: RenderPool;
+    try {
+      p = pool({ size: 2, maxFailures: 3, baseBackoffMs: 10, maxBackoffMs: 100 });
+      await until(() => p.stats().circuitOpen);
+    } finally {
+      delete process.env.ODW_TEST_RENDER_WORKER_BOOT_FAIL;
+    }
+    // The next probe starts with the fault gone; its first render closes the circuit and the pool refills.
+    let png: Buffer | undefined;
+    await until(() => {
+      if (png === undefined && p.stats().workers > 0 && p.stats().busy === 0) {
+        p.render('again', {}).then((b) => (png = b), () => undefined);
+      }
+      return png !== undefined;
+    });
+    expect(text(png!)).toBe('png:again');
+    expect(p.stats()).toMatchObject({ circuitOpen: false, workers: 2 });
   });
 });

@@ -1,7 +1,11 @@
 // Optional worker_threads pool for card PNG rendering (P1.5-e, ODW_RENDER_WORKERS > 0; default 0 renders inline as
 // before). Bounded: at most `size` workers and `maxQueue` waiting jobs (beyond that a render is refused at once);
 // each job has a deadline, after which its worker is terminated and replaced; a crashed worker fails only its own job
-// and is replaced. The server process never runs the rasteriser itself while the pool is on.
+// and is replaced. Repeated losses back off: the first replacement is immediate, then each consecutive loss without a
+// completed render in between waits twice as long (100 ms up to 30 s). After `maxFailures` consecutive losses (a worker
+// that cannot start, e.g. a missing module) the circuit opens: queued and new renders are refused with 'busy' (503)
+// and a single probe worker is started every `maxBackoffMs`; its first completed render closes the circuit. The server
+// process never runs the rasteriser itself while the pool is on.
 import { Worker } from 'node:worker_threads';
 
 export class RenderPoolError extends Error {
@@ -25,12 +29,20 @@ export interface RenderPoolOptions {
   timeoutMs: number;
   /** Per-worker heap cap (MB), so one oversized render cannot take the process down. */
   maxHeapMb?: number;
+  /** Consecutive worker losses (no completed render in between) that open the circuit. Default 5. */
+  maxFailures?: number;
+  /** Backoff before the second consecutive replacement, doubling per further loss. Default 100 ms. */
+  baseBackoffMs?: number;
+  /** Backoff cap, and the probe interval while the circuit is open. Default 30 s. */
+  maxBackoffMs?: number;
+  /** Called once each time the circuit opens (for an operator log line; it carries no render content). */
+  onCircuitOpen?(failures: number): void;
 }
 
 export interface RenderPool {
   render(svg: string, opts: unknown): Promise<Buffer>;
-  /** Running and queued jobs (tests and health). */
-  stats(): { workers: number; busy: number; queued: number };
+  /** Running and queued jobs, workers started so far, and whether the circuit is open (tests and health). */
+  stats(): { workers: number; busy: number; queued: number; spawned: number; circuitOpen: boolean };
   close(): Promise<void>;
 }
 
@@ -50,12 +62,21 @@ interface Slot {
 
 export function createRenderPool(o: RenderPoolOptions): RenderPool {
   if (!Number.isInteger(o.size) || o.size < 1) throw new Error('render pool size must be a positive integer');
+  const maxFailures = o.maxFailures ?? 5;
+  const baseBackoffMs = o.baseBackoffMs ?? 100;
+  const maxBackoffMs = o.maxBackoffMs ?? 30_000;
   const slots: Slot[] = [];
   const queue: Job[] = [];
+  const respawns = new Set<NodeJS.Timeout>();
   let nextId = 1;
   let closed = false;
+  let spawned = 0;
+  /** Worker losses since the last completed render. */
+  let failures = 0;
+  let circuitOpen = false;
 
   const spawn = (): Slot => {
+    spawned += 1;
     const worker = new Worker(o.workerUrl, { resourceLimits: { maxOldGenerationSizeMb: o.maxHeapMb ?? 256 } });
     const slot: Slot = { worker, job: null, timer: null };
     worker.unref();
@@ -63,27 +84,73 @@ export function createRenderPool(o: RenderPoolOptions): RenderPool {
       const job = slot.job;
       if (job === null || m.id !== job.id) return;
       finish(slot);
+      // A completed render (even a reported failure) proves the worker runs: the loss streak and the circuit reset.
+      healthy();
       if (m.png !== undefined) job.resolve(Buffer.from(m.png));
       else job.reject(new RenderPoolError('failed'));
       pump();
     });
     const lost = () => {
-      const job = slot.job;
+      // 'error' and 'exit' both fire for one dead worker: only the first counts.
       const i = slots.indexOf(slot);
-      if (i >= 0) slots.splice(i, 1);
+      if (i < 0) return;
+      slots.splice(i, 1);
+      const job = slot.job;
       if (slot.timer !== null) clearTimeout(slot.timer);
+      slot.timer = null;
       slot.job = null;
       job?.reject(new RenderPoolError('crashed'));
-      if (!closed) {
-        slots.push(spawn());
-        pump();
-      }
+      failures += 1;
+      replace();
     };
     worker.on('error', lost);
-    worker.on('exit', () => {
-      if (slots.includes(slot)) lost();
-    });
+    worker.on('exit', lost);
     return slot;
+  };
+
+  const schedule = (delayMs: number) => {
+    const t = setTimeout(() => {
+      respawns.delete(t);
+      if (closed || slots.length + respawns.size >= o.size) return;
+      slots.push(spawn());
+      pump();
+    }, delayMs);
+    t.unref();
+    respawns.add(t);
+  };
+
+  const clearRespawns = () => {
+    for (const t of respawns) clearTimeout(t);
+    respawns.clear();
+  };
+
+  /** Replaces a lost worker: at once, after a backoff, or (circuit open) as one probe per `maxBackoffMs`. */
+  const replace = () => {
+    if (closed) return;
+    if (failures >= maxFailures) {
+      if (!circuitOpen) {
+        circuitOpen = true;
+        clearRespawns();
+        for (const job of queue.splice(0)) job.reject(new RenderPoolError('busy'));
+        o.onCircuitOpen?.(failures);
+      }
+      if (slots.length === 0 && respawns.size === 0) schedule(maxBackoffMs);
+      return;
+    }
+    if (failures <= 1) {
+      slots.push(spawn());
+      pump();
+      return;
+    }
+    schedule(Math.min(baseBackoffMs * 2 ** (failures - 2), maxBackoffMs));
+  };
+
+  const healthy = () => {
+    failures = 0;
+    if (!circuitOpen) return;
+    circuitOpen = false;
+    clearRespawns();
+    while (!closed && slots.length < o.size) slots.push(spawn());
   };
 
   const finish = (slot: Slot) => {
@@ -95,14 +162,15 @@ export function createRenderPool(o: RenderPoolOptions): RenderPool {
   const start = (slot: Slot, job: Job) => {
     slot.job = job;
     slot.timer = setTimeout(() => {
-      // Past the deadline: the worker is killed (it may be stuck) and replaced; only this job fails.
+      // Past the deadline: the worker is killed (it may be stuck) and replaced at once; only this job fails. A hang is
+      // not a start-up failure, so it does not count towards the circuit.
       const i = slots.indexOf(slot);
       if (i >= 0) slots.splice(i, 1);
       slot.job = null;
       slot.timer = null;
       job.reject(new RenderPoolError('timeout'));
       void slot.worker.terminate();
-      if (!closed) {
+      if (!closed && slots.length + respawns.size < o.size) {
         slots.push(spawn());
         pump();
       }
@@ -123,16 +191,18 @@ export function createRenderPool(o: RenderPoolOptions): RenderPool {
     render(svg, opts) {
       if (closed) return Promise.reject(new RenderPoolError('closed'));
       const idle = slots.find((s) => s.job === null);
-      if (idle === undefined && queue.length >= o.maxQueue) return Promise.reject(new RenderPoolError('busy'));
+      // Circuit open: only an idle probe worker takes a job (its result decides whether the circuit closes).
+      if (idle === undefined && (circuitOpen || queue.length >= o.maxQueue)) return Promise.reject(new RenderPoolError('busy'));
       return new Promise<Buffer>((resolve, reject) => {
         const job: Job = { id: nextId++, svg, opts, resolve, reject };
         if (idle !== undefined) start(idle, job);
         else queue.push(job);
       });
     },
-    stats: () => ({ workers: slots.length, busy: slots.filter((s) => s.job !== null).length, queued: queue.length }),
+    stats: () => ({ workers: slots.length, busy: slots.filter((s) => s.job !== null).length, queued: queue.length, spawned, circuitOpen }),
     async close() {
       closed = true;
+      clearRespawns();
       for (const job of queue.splice(0)) job.reject(new RenderPoolError('closed'));
       const all = slots.splice(0);
       for (const s of all) {
