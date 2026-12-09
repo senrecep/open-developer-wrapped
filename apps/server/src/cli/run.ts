@@ -273,8 +273,8 @@ function lookupSubjectId(
   login: string | undefined,
   id: string | undefined,
   now: string,
-  claimedId?: (canonical: string) => { id: string; login: string } | null,
-): { id: string; resolvedAt?: string; claimed?: boolean } {
+  claimedIds?: (canonical: string) => string[],
+): { id: string; resolvedAt?: string } {
   if ((login === undefined) === (id === undefined)) throw new CliError('give either <login> or --id <id>', 64);
   if (id !== undefined) {
     if (!/^[1-9][0-9]{0,19}$/.test(id)) throw new CliError('--id must be a numeric account id', 64);
@@ -284,11 +284,11 @@ function lookupSubjectId(
   if (canonical === null) throw new CliError('invalid login', 64);
   const row = store.getLogin(LOOKUP_PROVIDER, canonical, now);
   if (row === null || row.externalId === null) {
-    // A claimed report outlives the 6 h login mapping (and a self opt-out deletes it): the login stored on the claim
-    // still names the account, so the operator can take its published pages down by login.
-    const claimed = claimedId?.(canonical) ?? null;
-    if (claimed !== null) return { id: claimed.id, claimed: true };
-    throw new CliError('this login has no known account id; give the numeric account id with --id');
+    // A claim keeps the login it last saw, which can be stale (renamed, or reused by another account): it is never
+    // used to pick the account, only shown so the operator can check it and pass the id with --id.
+    const ids = claimedIds?.(canonical) ?? [];
+    const hint = ids.length === 0 ? '' : ` (claimed accounts last seen under this login: ${ids.join(', ')}; check the account before using one)`;
+    throw new CliError(`this login has no current account id; give the numeric account id with --id${hint}`);
   }
   return { id: row.externalId, resolvedAt: row.resolvedAt };
 }
@@ -308,16 +308,15 @@ function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): numbe
   try {
     const store = createLookupStore(handle.sqlite);
     const now = (io.now ?? (() => new Date()))().toISOString();
-    const claimedId = (canonical: string) => {
-      const r = handle.sqlite
-        .prepare('SELECT external_id AS id, login FROM lookup_claim WHERE provider = ? AND instance = ? AND login = ?')
-        .get(LOOKUP_PROVIDER.provider, LOOKUP_PROVIDER.instance, canonical) as { id: string; login: string } | undefined;
-      return r ?? null;
-    };
-    const subject = lookupSubjectId(store, positionals[0], values.id, now, claimedId);
+    const claimedIds = (canonical: string) =>
+      (
+        handle.sqlite
+          .prepare('SELECT external_id AS id FROM lookup_claim WHERE provider = ? AND instance = ? AND login = ? ORDER BY external_id')
+          .all(LOOKUP_PROVIDER.provider, LOOKUP_PROVIDER.instance, canonical) as { id: string }[]
+      ).map((r) => r.id);
+    const subject = lookupSubjectId(store, positionals[0], values.id, now, claimedIds);
     const externalId = subject.id;
     if (subject.resolvedAt !== undefined) write(io.stdout, `Login resolved to account ${externalId} at ${subject.resolvedAt}.\n`);
-    if (subject.claimed === true) write(io.stdout, `Login matched the claimed account ${externalId} (the login stored with its claim).\n`);
     const logger = createLogger({ level: 'error', destination: { write: (s: string) => write(io.stderr, s) } });
     const audit = createAuditLog({ sqlite: handle.sqlite, logger, enabled: loadConfig(io.env, io.cwd).config.capabilities.audit });
     let entry: AuditEntry;

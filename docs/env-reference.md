@@ -135,7 +135,8 @@ resolution is not served under a login that has to be resolved again. Concurrent
 
 To take an account out of the lookup (for example on the account holder's request), run
 `docker compose exec odw odw lookup block <login> --reason subject_request` (or `--id <numeric GitHub account id>`
-when the server has not resolved that login recently and no signed-in user claimed it). It deletes the account's
+when the server has not resolved that login recently; the ids of claims last seen under that login are printed as
+hints, never used on their own). It deletes the account's
 stored reports, and from then on lookups of it answer the same `404` as an unknown login. With claimed reports on, it
 also takes the account's published `/u` pages down while the block stands, and replaces the account holder's own
 `self` opt-out so they cannot lift it. `odw lookup unblock <login>` (or `--id`) lifts the block.

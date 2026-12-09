@@ -91,7 +91,7 @@ describe('odw lookup block / unblock', () => {
     withDb((h) => expect(h.sqlite.prepare('SELECT external_id, reason FROM lookup_block').all()).toEqual([{ external_id: '42', reason: 'operator' }]));
   });
 
-  it('takes a claimed account down by login after a self opt-out removed its login mapping', async () => {
+  it('never blocks by the login stored with a claim: without a current mapping it asks for --id and prints the claimed ids as hints', async () => {
     withDb((h) => {
       seed(h);
       h.sqlite.prepare(`INSERT INTO "user" (id, name, email, role) VALUES ('user-a', 'user-a', 'user-a@example.test', 'user')`).run();
@@ -100,16 +100,42 @@ describe('odw lookup block / unblock', () => {
       // The holder's own opt-out deletes the login mapping and the cache, but not the claim or its page.
       createLookupStore(h.sqlite).block(LOOKUP_PROVIDER, OCTOCAT_ID, 'self', iso(0));
       expect(count(h, 'lookup_login')).toBe(0);
+    });
+    // The login stored on a claim can be stale (renamed, reused): a destructive block never resolves through it.
+    const refused = await run(['lookup', 'block', 'octocat', '--reason', 'operator']);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain('--id');
+    expect(refused.stderr).toContain(OCTOCAT_ID);
+    withDb((h) => {
+      expect(h.sqlite.prepare('SELECT external_id, reason FROM lookup_block').all()).toEqual([{ external_id: OCTOCAT_ID, reason: 'self' }]);
       expect(createClaimStore(h.sqlite).published('AAAAAAAAAAAAAAAAAAAAAA')).not.toBeNull();
     });
-    const res = await run(['lookup', 'block', 'octocat', '--reason', 'operator']);
+    // With the id from the hint, the operator takes the page down.
+    const res = await run(['lookup', 'block', '--id', OCTOCAT_ID, '--reason', 'operator']);
     expect(res).toMatchObject({ code: 0, stderr: '' });
-    expect(res.stdout).toContain(`Login matched the claimed account ${OCTOCAT_ID}`);
-    expect(res.stdout).toContain(`Blocked account ${OCTOCAT_ID}`);
+    withDb((h) => expect(createClaimStore(h.sqlite).published('AAAAAAAAAAAAAAAAAAAAAA')).toBeNull());
+  });
+
+  it('lists every claimed id for an ambiguous login and picks none of them (block and unblock)', async () => {
     withDb((h) => {
-      expect(h.sqlite.prepare('SELECT external_id, reason FROM lookup_block').all()).toEqual([{ external_id: OCTOCAT_ID, reason: 'operator' }]);
-      expect(createClaimStore(h.sqlite).published('AAAAAAAAAAAAAAAAAAAAAA')).toBeNull();
+      for (const [user, id] of [
+        ['user-a', OCTOCAT_ID],
+        ['user-b', '9000001'],
+      ] as const) {
+        h.sqlite.prepare(`INSERT INTO "user" (id, name, email, role) VALUES (?, ?, ?, 'user')`).run(user, user, `${user}@example.test`);
+        h.sqlite
+          .prepare('INSERT INTO lookup_claim (user_id, provider, instance, external_id, login, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(user, LOOKUP_PROVIDER.provider, LOOKUP_PROVIDER.instance, id, 'octocat', iso(0));
+      }
+      createLookupStore(h.sqlite).block(LOOKUP_PROVIDER, OCTOCAT_ID, 'self', iso(0));
     });
+    for (const sub of ['block', 'unblock']) {
+      const res = await run(['lookup', sub, 'octocat']);
+      expect(res.code, sub).toBe(1);
+      expect(res.stderr).toContain(OCTOCAT_ID);
+      expect(res.stderr).toContain('9000001');
+    }
+    withDb((h) => expect(h.sqlite.prepare('SELECT external_id, reason FROM lookup_block').all()).toEqual([{ external_id: OCTOCAT_ID, reason: 'self' }]));
   });
 
   it('refuses an unknown login, a malformed id or reason, and both or neither of login and id', async () => {

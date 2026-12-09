@@ -377,8 +377,8 @@ either, none of the routes or pages below exist.
   and no embed yet.
   Claiming again copies a newer cached public lookup report over the stored copy, so a published page then shows
   the newer public report under the same slug without a new publish (still only the allow-listed fields).
-- **Operator takedown.** An operator or subject-request block (`odw lookup block <login>`; a login with no recent
-  lookup resolves through the login stored with a claim) also takes the account's
+- **Operator takedown.** An operator or subject-request block (`odw lookup block <login>`, or `--id` for a login
+  with no recent lookup: the login stored with a claim can be stale, so it is only printed as a hint) also takes the account's
   published pages down at once (`404`) and refuses publish and refresh while it stands; it replaces a `self` block,
   so the account holder cannot lift it. Lifting the block brings the pages back under their slugs. Lifting it
   (`odw lookup unblock`) removes the block row, so an opt-out the holder chose before the operator's block is gone
