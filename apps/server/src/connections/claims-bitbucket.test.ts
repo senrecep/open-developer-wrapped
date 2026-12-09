@@ -538,6 +538,16 @@ describe('cross-provider IDOR: subjects are (provider, instance, account id)', (
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'claim_conflict' });
     expect(w.bb.sent.length).toBe(n);
+    // The GitHub claim's row is refreshed, never generated again, though the session has a Bitbucket sign-in: the row's
+    // action is keyed on the claim's lane, not the session.
+    const at = new Date().toISOString();
+    w.h.handle.sqlite
+      .prepare('INSERT INTO lookup_claim_report (user_id, year, source, payload_json, etag, fetched_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(alice.userId, YEAR, 'lookup', '{}', '"e"', at, at);
+    const state = (await (await w.h.get('/api/me/claim', alice.jar)).json()) as { ownLane: unknown; reports: unknown[] };
+    expect(state.ownLane).toEqual({ generate: true });
+    expect(state.reports).toEqual([expect.objectContaining({ year: YEAR, source: 'lookup', generate: false })]);
+    w.h.handle.sqlite.prepare('DELETE FROM lookup_claim_report').run();
 
     w.h.handle.sqlite.prepare('DELETE FROM lookup_claim').run();
     await generated(w, alice.jar);
