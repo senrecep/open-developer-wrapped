@@ -1,7 +1,7 @@
 > **DRAFT - requires legal review before publication.** This text describes what Open Developer Wrapped (ODW) does
 > when the hosted features are on (`ODW_PUBLIC_LOOKUP=on`, optionally OAuth sign-in, `ODW_GITLAB_LOOKUP`,
 > `ODW_BITBUCKET_LOOKUP`, `ODW_ANALYTICS_SINK=umami`). It is not legal advice. Replace every `<placeholder>`, delete
-> the sections for features you do not turn on, have it reviewed (for example under GDPR and KVKK), then publish it
+> the sections for features you do not turn on, have it reviewed under `<applicable law>`, then publish it
 > yourself and set `ODW_PRIVACY_URL` to its address. ODW does not serve this file.
 
 # Privacy policy
@@ -33,9 +33,9 @@ export their data and delete their account. The service never ranks, compares or
 | Audit records: time, action, outcome, account id, request id, a coarse client class, a keyed hash of the IP address | Visitors and users | Security and abuse prevention; for each lookup that asked a provider, the looked-up account's numeric id (never the login) | 12 months. Account ids are replaced by a non-reversible tombstone when the account is deleted. |
 | Raw IP address (only if `<turned on: ODW_AUDIT_RAW_IP=on / not used>`) | Visitors and users | Abuse investigation | 30 days. |
 | Rate-limit counters: a keyed hash of the IP address | Visitors | Limit lookups per address per day | One day window. Per-minute counts are kept in memory only. |
-| Analytics events (only if `<turned on: ODW_ANALYTICS_SINK=umami / not used>`): an event name only (`landing_view`, `lookup_submit`, `report_view`, `share_click`, `login_start`, `login_done`, `outbound_click` with a coarse target) | Visitors | Count how the service is used | `<Umami retention>`. No IP address, browser string, referrer, page URL or username is sent with an event. Browsers that send Do Not Track or Global Privacy Control send nothing. |
-| Backups of the database | All of the above | Recovery | `<backup retention, at most 30 days>` (ODW keeps 7 daily copies by default). Deleted data leaves the backups when the last copy made before the deletion is removed. |
-| Server logs | Visitors | Operation | `<log retention>`. Logs never contain tokens, usernames that were looked up, or email addresses. |
+| Analytics events (only if `<turned on: ODW_ANALYTICS_SINK=umami / not used>`): an event name only (`landing_view`, `lookup_submit`, `report_view`, `share_click`, `login_start`, `login_done`, `outbound_click` with a coarse target), and `provider_quota`, sent by the server when a provider's lookup quota runs low | Visitors | Count how the service is used | `<Umami retention>`. No IP address, browser string, referrer, page URL or username is sent with an event. Browsers that send Do Not Track or Global Privacy Control send nothing. |
+| Backups of the database | All of the above | Recovery | `<backup retention, at most 30 days>` (ODW keeps the last 7 backups by default, `ODW_BACKUP_RETENTION_DAYS`). Deleted data leaves the backups when the last copy made before the deletion is removed. |
+| Server logs | Visitors | Operation | `<log retention>`. Logs never contain tokens or the usernames that were looked up. |
 
 Legal basis: `<for example legitimate interests (Art. 6(1)(f) GDPR) for showing public activity, with a documented
 balancing test; contract for signed-in users' own features; legitimate interests for security records and backups;
@@ -57,7 +57,7 @@ processors listed in [subprocessors.md](subprocessors.md) (publish your own copy
 
 ## Cookies
 
-Only a session cookie for signed-in users and the cookies the sign-in flow needs. No advertising or tracking cookies.
+`<List of cookies, as reviewed: the session cookie of signed-in users and the short-lived cookies of the sign-in flow.>` Analytics sets no cookie. No advertising cookies.
 With the bot check on, the lookup page loads a challenge from the bot-check provider (see the subprocessor list).
 
 ## Changes
