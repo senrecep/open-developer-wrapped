@@ -338,7 +338,7 @@ token; its email is a synthetic `<provider>-<id>@oauth.odw.invalid`.
   tokens.
 - **Export.** `POST /api/me/export` returns the account's own data (id, name, role, creation date; its sign-in providers with
   creation and last-use dates, no tokens; passkey names; the number of sessions). With claimed reports on (below) it
-  also lists the claim (login, date), each stored year (source, fetch date, published page address) and whether the
+  also lists the claim (login, date), each stored year (source, fetch date, published page address, the stored report) and whether the
   own account opted out of the public lookup.
 - **Delete my account.** `POST /api/me/delete` with `{"confirm": "DELETE MY ACCOUNT"}` deletes the caller's account,
   sessions, provider links and passkeys and nothing of any other account; the caller's audit rows stay with the account
