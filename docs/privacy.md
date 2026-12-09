@@ -351,7 +351,9 @@ because of the audit log, and does not serve `GET /api/owner/audit`. The log is 
 when `ODW_PUBLIC_LOOKUP` or `ODW_PUBLIC_SIGNUP` is on. The rest of this section describes the log when it is on.
 
 The server keeps an append-only audit log of security-relevant actions in the `audit_events` table: sign-in
-(successful, and refused for wrong credentials; attempts the login lockout turns away are not recorded) and sign-out,
+(successful, and refused for wrong credentials; attempts the login lockout turns away are not recorded; an OAuth
+provider callback is recorded only when it carries a sign-in this server started, that is a `state` parameter, the
+state cookie and an unexpired state row, once per started sign-in) and sign-out,
 creating the admin account (setup wizard and `odw admin create`), adding and removing a provider connection, a
 connection's tokens being rejected by the provider (`needs_reauth`), data export, "Delete everything", publishing and
 unpublishing a public page, and settings changes (password, sessions, passkeys, key backup confirmation, timezone,

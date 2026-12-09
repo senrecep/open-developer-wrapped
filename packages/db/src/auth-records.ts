@@ -13,6 +13,16 @@ export function pruneExpiredVerifications(handle: Sqlite, now: Date): number {
   return handle.sqlite.prepare('DELETE FROM verification WHERE expires_at < ?').run(now.getTime()).changes;
 }
 
+/** True when a `verification` row with this identifier exists and has not expired at `now`. */
+export function verificationLive(handle: Sqlite, identifier: string, now: Date): boolean {
+  return handle.sqlite.prepare('SELECT 1 FROM verification WHERE identifier = ? AND expires_at > ? LIMIT 1').get(identifier, now.getTime()) !== undefined;
+}
+
+/** Deletes every `verification` row with this identifier; returns the number deleted. */
+export function deleteVerifications(handle: Sqlite, identifier: string): number {
+  return handle.sqlite.prepare('DELETE FROM verification WHERE identifier = ?').run(identifier).changes;
+}
+
 /** True when at least one passkey is enrolled on the instance. */
 export function anyPasskeyEnrolled(handle: Sqlite): boolean {
   return handle.sqlite.prepare('SELECT 1 FROM passkey LIMIT 1').get() !== undefined;

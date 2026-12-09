@@ -31,10 +31,12 @@ export {
   countLiveStepUpTokens,
   countOtherSessions,
   deleteAllStepUpTokens,
+  deleteVerifications,
   insertStepUpToken,
   pruneExpiredStepUpTokens,
   pruneExpiredVerifications,
   takeStepUpToken,
+  verificationLive,
   type InsertStepUpToken,
   type StepUpTokenRow,
 } from './auth-records.js';

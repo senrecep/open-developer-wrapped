@@ -1,6 +1,6 @@
 import { passkey } from '@better-auth/passkey';
 import { authSchema, setupState, users, type OdwDatabase, type UserRole } from '@odw/db';
-import { betterAuth, type BetterAuthOptions } from 'better-auth';
+import { betterAuth, getAuthStateVerificationIdentifier, type BetterAuthOptions } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { adminNameSchema, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from './admin.js';
@@ -62,6 +62,13 @@ export const SOCIAL_SIGN_IN_PATH = '/sign-in/social';
 /** OAuth redirect target of sign-in provider `id`. */
 export function socialCallbackPath(id: string): string {
   return `/callback/${id}`;
+}
+/**
+ * `verification.identifier` of the row Better Auth keeps for an OAuth sign-in started with `state` (database state
+ * strategy, `auth-state:<state>` in Better Auth 1.7). The HTTP layer audits only callbacks that carry such a state.
+ */
+export function oauthStateIdentifier(state: string): string {
+  return getAuthStateVerificationIdentifier(state);
 }
 /** Better Auth's provider id for password accounts. */
 export const CREDENTIAL_PROVIDER_ID = 'credential';

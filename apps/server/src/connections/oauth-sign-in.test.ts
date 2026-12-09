@@ -390,3 +390,92 @@ describe('OAuth sign-in: security headers (P1.5-e)', () => {
     expectHeaders(await hh.get('/api/me'), 'GET /api/me');
   });
 });
+
+describe('OAuth sign-in: audit rows of the provider callback', () => {
+  const loginRows = (hh: LifecycleHarness) =>
+    hh.handle.sqlite.prepare("SELECT outcome, actor_kind AS actorKind, detail_json AS detail FROM audit_events WHERE action = 'auth.login' ORDER BY ts, id").all() as Array<{
+      outcome: string;
+      actorKind: string;
+      detail: string | null;
+    }>;
+  const stateRows = (hh: LifecycleHarness) => (hh.handle.sqlite.prepare("SELECT count(*) AS n FROM verification WHERE identifier LIKE 'auth-state:%'").get() as { n: number }).n;
+
+  it('writes no row for anonymous callbacks without a state the server issued (no state, bogus state, bogus cookie)', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      statuses.push((await hh.get(`/api/auth/callback/${GH}?code=fake-code`)).status);
+      statuses.push((await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=bogus-${i}`)).status);
+      statuses.push((await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=bogus-${i}`, `__Host-odw.state=bogus-${i}.c2lnbmF0dXJl`)).status);
+      statuses.push((await hh.get(`/api/auth/callback/${GL}?state=&error=access_denied`, 'odw.state=x')).status);
+    }
+    expect(statuses).toHaveLength(20);
+    for (const s of statuses) expect(s).toBeLessThan(500);
+    expect(loginRows(hh)).toEqual([]);
+    // One rate-limited warning for the burst, without the state values or the client address.
+    const warnings = hh.logs.filter((l) => l.includes('auth.callback_unaudited'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).not.toContain('bogus');
+    expect(warnings[0]).not.toContain(hh.peer);
+  });
+
+  it('writes exactly one ok row for a real sign-in, and consumes the state', async () => {
+    const { h: hh } = harness({ signUp: true });
+    state.identity = { id: 21, login: 'octocat', email: null, accessToken: 'gho_audited' };
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', errorCallbackURL: '/login' });
+    // Better Auth's database state strategy: one `auth-state:<state>` row per started sign-in.
+    const st = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    expect(hh.handle.sqlite.prepare('SELECT identifier FROM verification').all()).toEqual([{ identifier: `auth-state:${st}` }]);
+    const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(start.headers.getSetCookie()));
+    expect(cb.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(true);
+    const rows = loginRows(hh);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'ok', actorKind: 'user' });
+    expect(JSON.parse(rows[0]!.detail!)).toEqual({ method: 'oauth' });
+    expect(stateRows(hh)).toBe(0);
+  });
+
+  it('writes exactly one denied row when sign-up is off and the identity is unknown', async () => {
+    const { h: hh } = harness({ signUp: false });
+    state.identity = { id: 22, login: 'octocat', email: null, accessToken: 'gho_denied' };
+    const refused = await signInWith(hh, GH);
+    expect(new URL(refused.callback.headers.get('location')!, hh.origin).searchParams.get('error')).toBe('signup_disabled');
+    const rows = loginRows(hh);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'denied', actorKind: 'anonymous' });
+    expect(JSON.parse(rows[0]!.detail!)).toEqual({ method: 'oauth' });
+  });
+
+  it('fails closed with 503 audit_unavailable when the state row cannot be looked up', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/' });
+    const st = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    hh.handle.sqlite.exec('ALTER TABLE verification RENAME TO verification_unavailable');
+    const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(start.headers.getSetCookie()));
+    expect(cb.status).toBe(503);
+    expect(await cb.json()).toEqual({ error: 'audit_unavailable' });
+    expect(countOf(hh, 'session')).toBe(0);
+  });
+
+  it('one issued state yields at most one row, even replayed with a tampered cookie (parallel and sequential)', async () => {
+    const { h: hh } = harness({ signUp: true });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', errorCallbackURL: '/login' });
+    const st = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    // The state cookie is `<state>.<signature>`: a changed signature fails Better Auth's cookie check, which runs
+    // after its state row lookup and before it deletes the row.
+    const jar = jarFrom(start.headers.getSetCookie());
+    const tampered = jar.replace(/(__Host-odw\.state=[^;]*?)(.)(;|$)/, (_m, head: string, last: string, tail: string) => `${head}${last === 'A' ? 'B' : 'A'}${tail}`);
+    expect(tampered).not.toBe(jar);
+    const url = `/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`;
+    const parallel = await Promise.all(Array.from({ length: 10 }, () => hh.get(url, tampered)));
+    const sequential: Response[] = [];
+    for (let i = 0; i < 10; i++) sequential.push(await hh.get(url, tampered));
+    for (const r of [...parallel, ...sequential]) {
+      expect(r.status).toBeLessThan(500);
+      expect(r.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(false);
+    }
+    expect(loginRows(hh).length).toBeLessThanOrEqual(1);
+    expect(stateRows(hh)).toBe(0);
+    expect(countOf(hh, 'session')).toBe(0);
+  });
+});

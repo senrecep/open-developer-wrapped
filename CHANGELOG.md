@@ -42,7 +42,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   sign-in start answers 403 until then), ask the
   provider for read-only profile scopes only, and can export, sign out other sessions and
   delete their own account under `/api/me/*`. Their provider tokens are stored encrypted and deleted after 90 days
-  without use (audit action `connection.token_revoked`). See docs/env-reference.md, "OAuth sign-in".
+  without use (audit action `connection.token_revoked`). A provider callback writes an `auth.login` audit row only
+  for a sign-in the server started (state parameter, state cookie and unexpired state row), at most once per sign-in.
+  See docs/env-reference.md, "OAuth sign-in".
 - `GET /api/owner/health` (owner only): database, migration, worker heartbeat, queue and last maintenance run status.
   To report it, the daily maintenance run now records when it last finished in the database (`app_settings`, left
   out of the data export) on every instance, flags on or off.

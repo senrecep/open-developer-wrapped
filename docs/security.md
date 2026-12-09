@@ -217,6 +217,13 @@ Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](e
 - Until the owner exists and has completed setup (`POST /api/setup/complete`), the sign-in start
   (`POST /api/auth/sign-in/social`) answers 403 `OWNER_SETUP_PENDING` without a state row or cookie, and no OAuth
   user or account is created, even from a state minted earlier (the database create hooks refuse it).
+- Audit (`auth.login`, method `oauth`): only a provider callback with a `state` parameter, the state cookie and an
+  unexpired `auth-state:<state>` row in `verification` writes a row, so an anonymous client cannot fill the audit log
+  with forged callbacks; other callbacks reach Better Auth unaudited (same redirect) and are summed in a warning at
+  most once a minute, without the state or the address. The state row is deleted after the audited callback whatever
+  its outcome (Better Auth keeps it when the state cookie fails its signature check), and a second callback for a
+  state still in progress is refused, so each started sign-in yields at most one row. A state lookup that fails answers
+  `503 audit_unavailable`. A client under the login lockout gets `429` on the callback.
   `UNIQUE(provider_id, account_id)` on the account table stops one provider identity from mapping to two accounts.
 - Step-up: the owner confirms sensitive actions with the password as before. An account without a password confirms
   them with a session started in the last 10 minutes (a new provider or passkey sign-in).
