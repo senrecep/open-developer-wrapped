@@ -53,6 +53,43 @@ export function providerLabel(id: string, displayName?: string): string {
  */
 export const LOOKUP_PROVIDER_IDS: readonly string[] = Object.freeze(["github"]);
 
+/** What the /lookup form accepts for one provider; the server checks the login and the year again. */
+export interface LookupProviderRules {
+  /** First year the form offers (the provider's founding year). */
+  minYear: number;
+  /** Whether `login` (trimmed, without "@") has the provider's username shape, at most 39 characters. */
+  isLogin(login: string): boolean;
+  /** The username rule in words, for the form's error message. */
+  loginHint: string;
+}
+
+const LOOKUP_RULES: Record<string, LookupProviderRules> = {
+  github: {
+    minYear: 2008,
+    isLogin: (t) => /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(t),
+    loginHint: "letters, digits and single hyphens, up to 39 characters",
+  },
+  gitlab: {
+    minYear: 2012,
+    isLogin: (t) => /^[a-z0-9_](?:[a-z0-9_.-]{0,37}[a-z0-9_])?$/i.test(t) && !/\.\.|\.(git|atom)$/i.test(t),
+    loginHint: "letters, digits, underscores, dots and hyphens, up to 39 characters",
+  },
+};
+
+/** The lookup rules of a provider this bundle knows, or null (an unknown provider has no lookup page). */
+export function lookupProviderRules(id: string): LookupProviderRules | null {
+  return lookup(LOOKUP_RULES, id) ?? null;
+}
+
+/**
+ * The providers the /lookup form offers, in the server's order: the lanes the page marker lists (only those this
+ * bundle has rules for), or {@link LOOKUP_PROVIDER_IDS} when the marker lists none (one lane, the P1 default).
+ */
+export function lookupProviderIds(fromMarker: readonly string[] | null): readonly string[] {
+  const known = (fromMarker ?? []).filter((id, i, all) => lookupProviderRules(id) !== null && all.indexOf(id) === i);
+  return known.length > 0 ? known : LOOKUP_PROVIDER_IDS;
+}
+
 const PROVIDER_INITIALS: Record<string, string> = {
   github: "GH",
   bitbucket: "BB",

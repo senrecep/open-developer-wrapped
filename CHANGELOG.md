@@ -61,6 +61,15 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   lookup and deletes its stored reports; `odw lookup unblock` lifts it. The block list survives "Delete everything". Migration 0015 adds the lookup tables, which
   stay empty while the flag is off. See [docs/env-reference.md](docs/env-reference.md#public-username-lookup) and
   [docs/privacy.md](docs/privacy.md#public-username-lookup).
+- GitLab lookup lane, off by default (`ODW_GITLAB_LOOKUP=on`, only with `ODW_PUBLIC_LOOKUP=on`): `/lookup` gets a
+  "Code host" choice and `GET /api/lookup/gitlab/<login>` builds an approximate report of a gitlab.com account's year
+  from its public event feed, read without any token (pushed commits, merge requests opened, approvals, issues
+  opened and events per day; no private count, no repository list, no rankings). Every figure is labelled
+  approximate; a read stopped by its budget (20 pages, 12 seconds) is labelled partial ("at least") and cached for
+  1 hour; years older than GitLab's event retention say "No data (GitLab event retention)" instead of zero. It
+  shares the bot check, the daily limits and the store with the GitHub lane and has its own breaker. A GitLab
+  sign-in can claim, refresh (with its own `read_user openid profile` token, checked first) and publish its own
+  GitLab report; `odw lookup block` and `unblock` take `--provider gitlab`. No migration.
 - Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,
   `ODW_GITLAB_LOGIN_CLIENT_ID`/`_SECRET`), off by default. OAuth accounts get the role `user`, are never linked to an
   existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on` and only after the owner exists and has completed setup (the

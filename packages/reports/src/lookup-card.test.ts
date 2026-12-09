@@ -103,3 +103,42 @@ describe('renderLookupCardSvg', () => {
     expect(renderLookupCardSvg(d, { size: 'landscape', theme: 'paper' })).not.toContain('<script>');
   });
 });
+
+describe('events basis (an event-feed provider)', () => {
+  const basis = {
+    kind: 'events' as const,
+    approximate: true as const,
+    partial: false,
+    coverageStart: null,
+    noData: false,
+    retentionLabel: 'Example event retention',
+    countLabels: { commits: ['pushed commit', 'pushed commits'], pullRequests: ['merge request', 'merge requests'], reviews: ['approval', 'approvals'], issues: ['issue', 'issues'] },
+  } as const;
+
+  it('labels every figure approximate and public events, never draws repositories or a private count', () => {
+    const d = lookupCardData(payload({ basis, totals: { commits: 9, pullRequests: 2, reviews: 1, issues: 0, restricted: 0, repositoriesWithCommits: 3 }, topRepositories: [] }))!;
+    expect(d).not.toBeNull();
+    const svg = renderLookupCardSvg(d, { size: 'landscape', theme: 'paper' });
+    expect(svg).toContain('Fast report · public events');
+    expect(svg).toContain('Approximate, from Example');
+    expect(svg).toContain('pushed commits');
+    expect(renderLookupCardSvg(d, { size: 'story', theme: 'paper' })).toContain('Public events per month');
+    expect(svg).not.toContain('Top public repositories');
+    expect(svg).not.toMatch(/percentile|rank|top \d+ ?%/i);
+  });
+
+  it('a cut-short read says partial; a year that straddles the retention names its coverage start', () => {
+    const d = lookupCardData(payload({ basis: { ...basis, partial: true, coverageStart: '2023-06-16' }, year: 2023, from: '2023-06-16T00:00:00.000Z', to: '2024-01-01T00:00:00.000Z', calendar: [{ date: '2023-07-01', count: 1 }] }))!;
+    const svg = renderLookupCardSvg(d, { size: 'landscape', theme: 'paper' });
+    expect(svg).toContain('public events · partial');
+    expect(svg).toContain('No data before 2023-06-16 (Example event retention).');
+  });
+
+  it('a "no data" year (past the event retention) draws no card at all, never zeros; a malformed basis neither', () => {
+    expect(lookupCardData(payload({ basis: { ...basis, noData: true }, calendar: [] }))).toBeNull();
+    const p = payload({ basis });
+    expect(lookupCardData({ ...p, basis: { ...(p['basis'] as object), kind: 'calendar' } })).toBeNull();
+    expect(lookupCardData({ ...p, basis: { ...(p['basis'] as object), partial: 'yes' } })).toBeNull();
+    expect(lookupCardData({ ...p, basis: 'events' })).toBeNull();
+  });
+});

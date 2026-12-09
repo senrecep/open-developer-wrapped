@@ -21,22 +21,44 @@ export interface ClaimRouteDeps {
   handle: DatabaseHandle;
   claims: ClaimStore;
   lookupStore: LookupStore;
-  lookup: Pick<LookupService, 'provider' | 'instance' | 'years' | 'fetchOwn'>;
+  /** The lookup lanes (one service per provider); a claim is served only by its own provider's lane. */
+  lookups: readonly Lane[];
   /** The session user's own sealed sign-in access token for `providerId`, opened server-side; null when none. */
   readOwnToken: ((userId: string, providerId: string) => string | null) | undefined;
   logger: Logger;
   now: () => Date;
 }
 
-/** The lookup subject that is `userId`'s own sign-in account of the lookup provider, or null (not linked). */
-export function ownSubject(handle: DatabaseHandle, lookup: Pick<LookupService, 'provider' | 'instance'>, userId: string): ClaimSubject | null {
-  const row = handle.sqlite.prepare('SELECT account_id AS accountId FROM account WHERE user_id = ? AND provider_id = ?').get(userId, lookup.provider) as
+type Lane = Pick<LookupService, 'provider' | 'instance' | 'years' | 'fetchOwn'>;
+type LaneKey = Pick<LookupService, 'provider' | 'instance'>;
+
+/** The lookup subject that is `userId`'s own sign-in account of `lane`'s provider, or null (not linked). */
+export function laneSubject(handle: DatabaseHandle, lane: LaneKey, userId: string): ClaimSubject | null {
+  const row = handle.sqlite.prepare('SELECT account_id AS accountId FROM account WHERE user_id = ? AND provider_id = ?').get(userId, lane.provider) as
     | { accountId: string }
     | undefined;
-  // Lookup subjects are keyed by the provider's numeric account id, which is what the sign-in stores.
+  // Lookup subjects are keyed by the provider's numeric account id, which is what the sign-in stores. The subject is
+  // always (provider, instance, id): the same number at another provider is another account.
   if (row === undefined || !/^\d{1,20}$/.test(row.accountId)) return null;
-  return { provider: lookup.provider, instance: lookup.instance, externalId: row.accountId };
+  return { provider: lane.provider, instance: lane.instance, externalId: row.accountId };
 }
+
+/** `userId`'s own lookup subjects, one per lane with a linked sign-in account, in lane order. */
+export function ownSubjects(handle: DatabaseHandle, lanes: readonly LaneKey[], userId: string): ClaimSubject[] {
+  const out: ClaimSubject[] = [];
+  for (const lane of lanes) {
+    const s = laneSubject(handle, lane, userId);
+    if (s !== null) out.push(s);
+  }
+  return out;
+}
+
+/** `userId`'s first own lookup subject (in lane order), or null (no linked sign-in account of any lane). */
+export function ownSubject(handle: DatabaseHandle, lanes: readonly LaneKey[], userId: string): ClaimSubject | null {
+  return ownSubjects(handle, lanes, userId)[0] ?? null;
+}
+
+const sameSubject = (a: ClaimSubject, b: ClaimSubject) => a.provider === b.provider && a.instance === b.instance && a.externalId === b.externalId;
 
 async function emptyBody(c: Context<ApiEnv>): Promise<boolean> {
   const read = await readBoundedJsonObject(c, EMPTY_BODY_MAX_BYTES);
@@ -56,26 +78,33 @@ function reportView(r: { year: number; source: string; fetchedAt: string; slug: 
 
 /** Signed-in routes under `/me` (mounted behind the signed-in guard). */
 export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
-  const { handle, claims, lookup, logger } = deps;
+  const { handle, claims, lookups, logger } = deps;
   const r = new Hono<ApiEnv>();
   const userId = (c: Context<ApiEnv>) => c.get('session').user.id;
   const badBody = (c: Context<ApiEnv>) => c.json({ error: 'invalid_body' }, 400);
+  const laneOf = (s: { provider: string; instance: string }) => lookups.find((l) => l.provider === s.provider && l.instance === s.instance);
+  /** The lane of the user's claim, else of their first own subject, else the default lane (for the year range). */
+  const laneFor = (id: string): Lane => {
+    const claim = claims.get(id);
+    const subject = ownSubject(handle, lookups, id);
+    return (claim !== null ? laneOf(claim) : undefined) ?? (subject !== null ? laneOf(subject) : undefined) ?? lookups[0]!;
+  };
 
   r.get('/me/claim', (c) => {
     const id = userId(c);
-    const subject = ownSubject(handle, lookup, id);
+    const subject = ownSubject(handle, lookups, id);
     const claim = claims.get(id);
     return c.json({
       linked: subject !== null,
       claim: claim === null ? null : { login: claim.login, createdAt: claim.createdAt },
       reports: claim === null ? [] : claims.reports(id).map(reportView),
       lookupBlock: subject === null ? null : claims.blockState(subject),
-      years: lookup.years(),
+      years: laneFor(id).years(),
     });
   });
 
   r.get('/me/report/:year', (c) => {
-    const year = parseYear(c.req.param('year'), lookup.years());
+    const year = parseYear(c.req.param('year'), laneFor(userId(c)).years());
     const report = year === null ? null : claims.report(userId(c), year);
     if (report === null) return c.json({ error: 'not_found' }, 404);
     return c.json({ ...reportView(report), report: JSON.parse(report.payloadJson) as unknown });
@@ -84,9 +113,16 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
   r.post('/me/claim', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);
     const id = userId(c);
-    const subject = ownSubject(handle, lookup, id);
-    if (subject === null) return c.json({ error: 'no_linked_account' }, 409);
-    const out = claims.claim(id, subject, deps.now().toISOString());
+    const subjects = ownSubjects(handle, lookups, id);
+    if (subjects.length === 0) return c.json({ error: 'no_linked_account' }, 409);
+    // Each own subject in lane order: the first that has a report (or a conflict) decides. Only the user's own
+    // (provider, instance, id) subjects are tried; a report of the same number at another provider is never claimed.
+    const at = deps.now().toISOString();
+    let out = claims.claim(id, subjects[0]!, at);
+    for (const subject of subjects.slice(1)) {
+      if (out.kind !== 'no_report') break;
+      out = claims.claim(id, subject, at);
+    }
     switch (out.kind) {
       case 'claimed':
         logger.info({ event: 'lookup.claimed', copied: out.copied }, 'lookup report claimed');
@@ -106,18 +142,20 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
 
   r.post('/me/report/:year/refresh', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);
-    const year = parseYear(c.req.param('year'), lookup.years());
-    if (year === null) return c.json({ error: 'not_found' }, 404);
     const id = userId(c);
+    const year = parseYear(c.req.param('year'), laneFor(id).years());
+    if (year === null) return c.json({ error: 'not_found' }, 404);
     const claim = claims.get(id);
-    const subject = ownSubject(handle, lookup, id);
-    // The claim must still be the user's own sign-in account (a claim never outlives the account row it came from).
-    if (claim === null || subject === null || claim.externalId !== subject.externalId) return c.json({ error: 'not_claimed' }, 404);
+    // The claim's own provider lane (a lane turned off serves no refresh), and the user's sign-in account of that
+    // provider: the claim must still be exactly that subject (provider, instance and id), never just the same number.
+    const lane = claim === null ? undefined : laneOf(claim);
+    const subject = lane === undefined ? null : laneSubject(handle, lane, id);
+    if (claim === null || lane === undefined || subject === null || !sameSubject(claim, subject)) return c.json({ error: 'not_claimed' }, 404);
     // An operator or subject-request block takes the account's pages down; nothing new is fetched for it either.
     if (claims.claimBlocked(id)) return c.json({ error: 'operator_block' }, 403);
-    const token = deps.readOwnToken?.(id, lookup.provider) ?? null;
+    const token = deps.readOwnToken?.(id, lane.provider) ?? null;
     if (token === null) return c.json({ error: 'sign_in_again' }, 409);
-    const out = await lookup.fetchOwn({ token, login: claim.login, year, externalId: claim.externalId });
+    const out = await lane.fetchOwn({ token, login: claim.login, year, externalId: claim.externalId });
     switch (out.kind) {
       case 'ok': {
         const now = deps.now().toISOString();
@@ -139,7 +177,7 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
 
   r.post('/me/report/:year/publish', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);
-    const year = parseYear(c.req.param('year'), lookup.years());
+    const year = parseYear(c.req.param('year'), laneFor(userId(c)).years());
     const out = year === null ? 'not_found' : claims.publish(userId(c), year, randomBytes(16).toString('base64url'), deps.now().toISOString());
     if (out === 'not_found') return c.json({ error: 'not_found' }, 404);
     // A copy fetched with the user's own token is never published (claims.ts `publish`).
@@ -150,27 +188,29 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
 
   r.post('/me/report/:year/unpublish', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);
-    const year = parseYear(c.req.param('year'), lookup.years());
+    const year = parseYear(c.req.param('year'), laneFor(userId(c)).years());
     if (year === null || claims.report(userId(c), year) === null) return c.json({ error: 'not_found' }, 404);
     return c.json({ unpublished: claims.unpublish(userId(c), year, deps.now().toISOString()) });
   });
 
   r.post('/me/lookup-block', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);
-    const subject = ownSubject(handle, lookup, userId(c));
-    if (subject === null) return c.json({ error: 'no_linked_account' }, 409);
+    const subjects = ownSubjects(handle, lookups, userId(c));
+    if (subjects.length === 0) return c.json({ error: 'no_linked_account' }, 409);
     // Same effect as an operator block (cached public data deleted, same answer as an unknown login), but liftable by
-    // the account holder. An existing block of another reason is kept as it is.
-    deps.lookupStore.block(subject, subject.externalId, 'self', deps.now().toISOString());
-    return c.json({ lookupBlock: claims.blockState(subject) });
+    // the account holder. Every own subject (each lane) opts out together. An existing block of another reason is kept.
+    const at = deps.now().toISOString();
+    for (const subject of subjects) deps.lookupStore.block(subject, subject.externalId, 'self', at);
+    return c.json({ lookupBlock: claims.blockState(subjects[0]!) });
   });
 
   r.post('/me/lookup-unblock', async (c) => {
     if (!(await emptyBody(c))) return badBody(c);
-    const subject = ownSubject(handle, lookup, userId(c));
-    if (subject === null) return c.json({ error: 'no_linked_account' }, 409);
-    const out = claims.selfUnblock(subject);
-    if (out === 'not_self') return c.json({ error: 'operator_block' }, 403);
+    const subjects = ownSubjects(handle, lookups, userId(c));
+    if (subjects.length === 0) return c.json({ error: 'no_linked_account' }, 409);
+    // An operator block of any own subject is not the user's to lift: nothing is lifted then.
+    if (subjects.some((s) => claims.blockState(s) === 'other')) return c.json({ error: 'operator_block' }, 403);
+    for (const subject of subjects) claims.selfUnblock(subject);
     return c.json({ lookupBlock: null });
   });
 
@@ -199,6 +239,20 @@ export function userPageMeta(payloadJson: string): { title: string; description:
   }
   const title = `${login} · ${year} · Open Developer Wrapped`;
   const soFar = v?.period?.complete === false ? ' so far' : '';
+  // An event-feed report (gitlab.com): its count is approximate, a cut-short read is a lower bound, and a year past
+  // the provider's event retention is "no data", never zero.
+  const basis = (vm as { basis?: { kind?: unknown; noData?: unknown; partial?: unknown; retentionLabel?: unknown } } | null)?.basis;
+  if (basis !== undefined) {
+    const retention = typeof basis.retentionLabel === 'string' ? basis.retentionLabel : 'event retention';
+    if (basis.kind !== 'events' || basis.noData !== false) {
+      return { title, description: `No data for ${year} (${retention}). Published from Open Developer Wrapped.` };
+    }
+    const description =
+      typeof total === 'number' && Number.isInteger(total)
+        ? `${basis.partial === false ? 'About' : 'At least'} ${total.toLocaleString('en-US')} public ${provider} ${total === 1 ? 'event' : 'events'} in ${year}${soFar} (approximate), from what ${provider} shows publicly. Published from Open Developer Wrapped.`
+        : `A fast report of ${year} from the public ${provider} events (approximate). Published from Open Developer Wrapped.`;
+    return { title, description };
+  }
   const description =
     typeof total === 'number' && Number.isInteger(total) && typeof label === 'string'
       ? `${total.toLocaleString('en-US')} ${label} in ${year}${soFar}, from what ${provider} shows publicly. Published from Open Developer Wrapped.`

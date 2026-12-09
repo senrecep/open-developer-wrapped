@@ -11,19 +11,8 @@
 import { createHash } from 'node:crypto';
 import type { LookupSnapshotRow, LookupStore, LookupSubjectKey } from '@odw/db';
 import type { HttpClient } from '@odw/provider-sdk';
-import {
-  LOOKUP_LABELS,
-  LOOKUP_MIN_YEAR,
-  LOOKUP_PROVIDER,
-  canonicalLogin,
-  fetchLoginById,
-  fetchPublicContributions,
-  OWN_TOKEN_SCOPES,
-  publicProfileUrl,
-  type LookupBudget,
-  type PublicLookupResult,
-} from '@odw/provider-github';
 import { buildLookupViewModel, LOOKUP_VIEW_VERSION } from '@odw/reports';
+import { githubLookupAdapter, type AdapterResult, type LookupAdapter, type LookupBudget } from './adapters.js';
 import type { AuditEntry, AuditLog } from '../audit/audit-log.js';
 import { GateFullError, LruCache } from '../http/public-rate-limit.js';
 import type { Logger } from '../logger.js';
@@ -47,6 +36,7 @@ export interface LookupLimits {
   breakerFailures: number;
   breakerOpenMs: number;
   unauthorizedOpenMs: number;
+  partialFreshMs: number;
   pruneEveryMs: number;
 }
 
@@ -79,6 +69,8 @@ export const LOOKUP_LIMITS: Readonly<LookupLimits> = {
   breakerOpenMs: MINUTE,
   /** The instance token was refused: no cold lookup for this long (the operator must fix the token). */
   unauthorizedOpenMs: 5 * MINUTE,
+  /** A report cut short by the request or time budget (labelled partial) is fetched again sooner. */
+  partialFreshMs: HOUR,
   pruneEveryMs: 10 * MINUTE,
 };
 
@@ -124,9 +116,12 @@ export class BoundedGate {
 
 export interface LookupServiceDeps {
   store: LookupStore;
+  /** The provider lane (default: github.com). One service per lane: its gate, breakers and cooldowns are its own. */
+  adapter?: LookupAdapter;
   /** Provider client (no retries; the instance token is added per request and never logged). */
   http: HttpClient;
-  token: string;
+  /** Instance token of cold lookups; null for a lane that reads anonymously (gitlab.com). */
+  token: string | null;
   /** Null with ODW_TURNSTILE=off (http instances only). */
   turnstile: { siteKey: string; verifier: TurnstileVerifier } | null;
   /** ODW_LOOKUP_DAILY_LIMIT. */
@@ -146,7 +141,6 @@ export interface LookupServiceDeps {
  */
 export const OWN_UNAVAILABLE_BACKOFF_MS = 10_000;
 
-const KEY: LookupSubjectKey = { provider: LOOKUP_PROVIDER.provider, instance: LOOKUP_PROVIDER.instance };
 const NOT_FOUND: LookupOutcome = { kind: 'not_found' };
 const ORGANIZATION: LookupOutcome = { kind: 'organization' };
 
@@ -165,6 +159,8 @@ type ColdOutcome = Extract<LookupOutcome, { kind: 'ok' | 'not_found' | 'organiza
 
 export function createLookupService(deps: LookupServiceDeps): LookupService {
   const limits = { ...LOOKUP_LIMITS, ...deps.limits };
+  const adapter = deps.adapter ?? githubLookupAdapter;
+  const KEY: LookupSubjectKey = { provider: adapter.provider, instance: adapter.instance };
   const now = deps.now ?? (() => new Date());
   const { store, logger } = deps;
   const gate = new BoundedGate(limits.concurrency, limits.queue, limits.queueWaitMs);
@@ -209,51 +205,26 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     return null;
   }
 
-  async function fetchOnce(login: string, year: number, at: Date): Promise<PublicLookupResult> {
+  async function fetchOnce(login: string, year: number, at: Date): Promise<AdapterResult> {
     const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
     try {
-      return await fetchPublicContributions({ http: deps.http, token: deps.token, login, year, now: at, signal });
+      return await adapter.fetchPublic({ http: deps.http, token: deps.token, login, year, now: at, signal, isBlocked: (id) => store.isBlocked(KEY, id) });
     } catch {
       return { kind: 'unavailable' };
     }
   }
 
   /** The allow-listed view model of a provider answer, as stored and served. */
-  function project(r: Extract<PublicLookupResult, { kind: 'ok' }>, year: number, at: Date): { payloadJson: string; etag: string; fetchedAt: string } {
+  function project(r: Extract<AdapterResult, { kind: 'ok' }>, at: Date): { payloadJson: string; etag: string; fetchedAt: string } {
     const fetchedAt = at.toISOString();
-    const a = r.aggregate;
-    const view = buildLookupViewModel({
-      provider: LOOKUP_PROVIDER.provider,
-      instance: LOOKUP_PROVIDER.instance,
-      providerName: LOOKUP_LABELS.providerName,
-      externalId: r.externalId,
-      login: r.login,
-      profileUrl: publicProfileUrl(r.login),
-      year,
-      from: a.from,
-      to: a.to,
-      fetchedAt,
-      calendar: a.calendar,
-      calendarLabel: LOOKUP_LABELS.calendarLabel,
-      calendarCaveat: LOOKUP_LABELS.calendarCaveat,
-      totals: {
-        commits: a.totals.commits,
-        pullRequests: a.totals.pullRequests,
-        reviews: a.totals.reviews,
-        issues: a.totals.issues,
-        restricted: a.totals.restricted,
-        repositoriesWithCommits: a.totals.repositoriesWithCommits,
-      },
-      topRepositories: a.topRepositories,
-      repositoriesTruncated: a.repositoriesTruncated,
-    });
+    const view = buildLookupViewModel({ ...r.source, fetchedAt });
     const payloadJson = JSON.stringify(view);
     const etag = lookupEtag(payloadJson);
     return { payloadJson, etag, fetchedAt };
   }
 
-  function store200(login: string, year: number, at: Date, r: Extract<PublicLookupResult, { kind: 'ok' }>): ColdOutcome {
-    const { payloadJson, etag, fetchedAt } = project(r, year, at);
+  function store200(login: string, year: number, at: Date, r: Extract<AdapterResult, { kind: 'ok' }>): ColdOutcome {
+    const { payloadJson, etag, fetchedAt } = project(r, at);
     const current = year >= at.getUTCFullYear();
     const staleUntil = plus(at, current ? limits.currentStaleMs : limits.pastYearMs);
     // The login -> account mapping lives only as long as a current-year snapshot is fresh: a login can be renamed
@@ -270,7 +241,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       payloadJson,
       etag,
       fetchedAt,
-      freshUntil: plus(at, current ? limits.currentFreshMs : limits.pastYearMs),
+      freshUntil: plus(at, Math.min(current ? limits.currentFreshMs : limits.pastYearMs, r.partial ? limits.partialFreshMs : Number.POSITIVE_INFINITY)),
       staleUntil,
     });
     return { kind: 'ok', payloadJson, etag, stale: false };
@@ -288,14 +259,15 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
         const global = store.hit('global', at.toISOString(), DAY);
         if (global.count > deps.dailyLimit) return { kind: 'unavailable', retryAfterSeconds: secondsUntil(at, global.resetAt, 3600) };
         const entry: AuditEntry = deps.audit.begin({ action: 'lookup.cold', target: { kind: 'lookup_subject' } });
-        let r: PublicLookupResult;
+        let r: AdapterResult;
         try {
           r = await fetchOnce(login, year, at);
           if ('budget' in r && r.budget !== null) budget = r.budget;
           switch (r.kind) {
-            case 'ok': {
+            case 'ok':
+            case 'blocked': {
               breaker.failures = 0;
-              if (store.isBlocked(KEY, r.externalId)) {
+              if (r.kind === 'blocked' || store.isBlocked(KEY, r.externalId)) {
                 // Only the login -> account mapping is kept (no report), so the next request answers not_found from
                 // the cache like an unknown login, without another provider call.
                 store.putLogin({ ...KEY, login, kind: 'user', externalId: r.externalId, resolvedAt: at.toISOString(), expiresAt: plus(at, limits.loginMs) });
@@ -318,18 +290,21 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               return ORGANIZATION as ColdOutcome;
             case 'rate_limited':
               openBreaker(r.retryAfterSeconds * 1000);
-              logger.warn({ event: 'lookup.upstream_rate_limited', retryAfterSeconds: r.retryAfterSeconds }, 'the provider rate-limited the lookup token');
+              logger.warn(
+                { event: 'lookup.upstream_rate_limited', provider: adapter.provider, retryAfterSeconds: r.retryAfterSeconds },
+                adapter.tokenName === null ? 'the provider rate-limited anonymous lookups' : 'the provider rate-limited the lookup token',
+              );
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: r.retryAfterSeconds };
             case 'unauthorized':
               openBreaker(limits.unauthorizedOpenMs);
               if (r.reason === 'scoped') {
                 logger.error(
-                  { event: 'lookup.token_scoped' },
-                  'the lookup token has OAuth scopes, so its answers were discarded; ODW_GITHUB_LOOKUP_TOKEN must be a token without scopes',
+                  { event: 'lookup.token_scoped', provider: adapter.provider },
+                  `the lookup token has OAuth scopes, so its answers were discarded; ${adapter.tokenName ?? 'the lookup token'} must be a token without scopes`,
                 );
               } else {
-                logger.error({ event: 'lookup.token_refused' }, 'the provider refused the lookup token; check ODW_GITHUB_LOOKUP_TOKEN');
+                logger.error({ event: 'lookup.token_refused', provider: adapter.provider }, `the provider refused the lookup token; check ${adapter.tokenName ?? 'the lookup token'}`);
               }
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: Math.ceil(limits.unauthorizedOpenMs / 1000) };
@@ -337,7 +312,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               breaker.failures += 1;
               if (breaker.failures >= limits.breakerFailures) {
                 openBreaker(limits.breakerOpenMs);
-                logger.warn({ event: 'lookup.breaker_open' }, 'provider lookups keep failing; cold lookups pause for a minute');
+                logger.warn({ event: 'lookup.breaker_open', provider: adapter.provider }, 'provider lookups keep failing; cold lookups pause for a minute');
               }
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: 30 };
@@ -358,15 +333,14 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
     // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
     // lookup, so nothing their token can see beyond the public profile reaches the report.
-    const fetchAs = (login: string) =>
-      fetchPublicContributions({ http, token: req.token, login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
-    let r: PublicLookupResult;
+    const fetchAs = (login: string) => adapter.fetchOwn({ http, token: req.token, login, year: req.year, now: at, signal });
+    let r: AdapterResult;
     try {
       r = await fetchAs(req.login);
       // The stored login no longer names this account (renamed, or the old name now belongs to someone else): the
       // current login is resolved by the numeric account id, which never changes, and fetched once more.
-      if (r.kind === 'not_found' || r.kind === 'organization' || (r.kind === 'ok' && r.externalId !== req.externalId)) {
-        const byId = await fetchLoginById({ http, token: req.token, externalId: req.externalId, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+      if (r.kind === 'not_found' || r.kind === 'organization' || r.kind === 'blocked' || (r.kind === 'ok' && r.externalId !== req.externalId)) {
+        const byId = await adapter.fetchLoginById({ http, token: req.token, externalId: req.externalId, now: at, signal });
         switch (byId.kind) {
           case 'ok':
             if (byId.login === req.login) return { kind: 'mismatch' };
@@ -389,9 +363,10 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       case 'ok':
         // Same account id as the claim, checked again after a rename lookup.
         if (r.externalId !== req.externalId) return { kind: 'mismatch' };
-        return { kind: 'ok', login: r.login, ...project(r, req.year, at) };
+        return { kind: 'ok', login: r.login, ...project(r, at) };
       case 'not_found':
       case 'organization':
+      case 'blocked':
         return { kind: 'mismatch' };
       case 'rate_limited':
         return { kind: 'rate_limited', retryAfterSeconds: r.retryAfterSeconds };
@@ -403,11 +378,11 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   }
 
   return {
-    provider: LOOKUP_PROVIDER.provider,
-    instance: LOOKUP_PROVIDER.instance,
+    provider: adapter.provider,
+    instance: adapter.instance,
     turnstileSiteKey: deps.turnstile?.siteKey ?? null,
-    canonicalLogin,
-    years: () => ({ min: LOOKUP_MIN_YEAR, max: now().getUTCFullYear() }),
+    canonicalLogin: (raw) => adapter.canonicalLogin(raw),
+    years: () => ({ min: adapter.minYear, max: now().getUTCFullYear() }),
 
     async fetchOwn(req: OwnFetchRequest): Promise<OwnFetchOutcome> {
       const at = now();
@@ -455,7 +430,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
           if (ownBreaker.counted.size >= limits.breakerFailures) {
             ownBreaker.openUntil = t + limits.breakerOpenMs;
             ownBreaker.counted.clear();
-            logger.warn({ event: 'lookup.own_breaker_open' }, 'refreshes with own tokens keep failing; they pause for a minute');
+            logger.warn({ event: 'lookup.own_breaker_open', provider: adapter.provider }, 'refreshes with own tokens keep failing; they pause for a minute');
           }
         }
         return unavailable();

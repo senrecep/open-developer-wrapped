@@ -15,7 +15,7 @@ import {
   type ResolvedCapabilities,
 } from '@odw/domain';
 import { computeAnalytics, type AnalyticsInput, type AnalyticsParams } from '@odw/analytics';
-import { LOOKUP_UNAVAILABLE_METRICS, LOOKUP_VIEW_VERSION, type LookupViewModel } from './lookup-types.js';
+import { LOOKUP_EVENTS_UNAVAILABLE_METRICS, LOOKUP_UNAVAILABLE_METRICS, LOOKUP_VIEW_VERSION, type LookupBasis, type LookupViewModel } from './lookup-types.js';
 
 export interface LookupSource {
   provider: ProviderId;
@@ -35,6 +35,11 @@ export interface LookupSource {
   totals: { commits: number; pullRequests: number; reviews: number; issues: number; restricted: number; repositoriesWithCommits: number };
   topRepositories: ReadonlyArray<{ nameWithOwner: string; commits: number; language: string | null }>;
   repositoriesTruncated: boolean;
+  /**
+   * Set when the figures are counted from a public event feed instead of a contribution calendar (see LookupBasis).
+   * `coverageStart` is a civil date (YYYY-MM-DD) or null.
+   */
+  basis?: Omit<LookupBasis, 'coverageStart'> & { coverageStart: string | null };
 }
 
 const CAPABILITY_KEYS: readonly CapabilityKey[] = [
@@ -173,7 +178,7 @@ export function buildLookupViewModel(s: LookupSource): LookupViewModel {
   let busiest: { date: CivilDate; count: number } | null = null;
   for (const d of daily) if (d.count > 0 && (busiest === null || d.count > busiest.count)) busiest = d;
 
-  return {
+  const view: LookupViewModel = {
     version: LOOKUP_VIEW_VERSION,
     lane: 'aggregate',
     account: { login: s.login, profileUrl: s.profileUrl },
@@ -203,6 +208,25 @@ export function buildLookupViewModel(s: LookupSource): LookupViewModel {
       lowerBound: s.repositoriesTruncated,
       repositoriesWithCommits: s.totals.repositoriesWithCommits,
     },
-    unavailable: LOOKUP_UNAVAILABLE_METRICS,
+    unavailable: s.basis === undefined ? LOOKUP_UNAVAILABLE_METRICS : LOOKUP_EVENTS_UNAVAILABLE_METRICS,
   };
+  // Added last and only for an event-feed report, so a calendar report's stored bytes (and ETag) stay as they were.
+  if (s.basis !== undefined) {
+    const b = s.basis;
+    view.basis = {
+      kind: 'events',
+      approximate: true,
+      partial: b.partial,
+      coverageStart: b.coverageStart === null ? null : parseCivilDate(b.coverageStart),
+      noData: b.noData,
+      retentionLabel: b.retentionLabel,
+      countLabels: {
+        commits: [b.countLabels.commits[0], b.countLabels.commits[1]],
+        pullRequests: [b.countLabels.pullRequests[0], b.countLabels.pullRequests[1]],
+        reviews: [b.countLabels.reviews[0], b.countLabels.reviews[1]],
+        issues: [b.countLabels.issues[0], b.countLabels.issues[1]],
+      },
+    };
+  }
+  return view;
 }

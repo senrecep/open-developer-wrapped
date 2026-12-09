@@ -64,3 +64,12 @@ export interface LookupService {
   /** Stops the prune timer and aborts requests in flight. */
   close(): void;
 }
+
+/** One service, or one per provider lane (ODW_GITLAB_LOOKUP=on adds gitlab.com after github.com). */
+export type LookupLanes = LookupService | readonly LookupService[];
+
+/** The lanes as a list, in display order (the first is the default lane); empty when the lookup is off. */
+export function lookupLanes(lanes: LookupLanes | undefined): readonly LookupService[] {
+  if (lanes === undefined) return [];
+  return Array.isArray(lanes) ? (lanes as readonly LookupService[]) : [lanes as LookupService];
+}

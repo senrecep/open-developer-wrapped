@@ -8,6 +8,7 @@ import {
   lookupYears,
   monthText,
   readLookupMarker,
+  readLookupProviders,
   unavailableMetricLabel,
   waitText,
 } from "./model";
@@ -71,5 +72,31 @@ describe("lookup wording", () => {
     expect(dayText("2026-03-04")).toBe("March 4, 2026");
     expect(dayText("2026-03-04T23:00:00.000Z")).toBe("March 4, 2026");
     expect(lastDayText("2026-06-02")).toBe("June 1, 2026");
+  });
+});
+
+describe("lookup lanes on the marker (P3)", () => {
+  it("reads the server's lane list, and nothing when it is absent, malformed or the lookup is off", () => {
+    expect(readLookupProviders(doc({ content: "on" }))).toBeNull();
+    expect(readLookupProviders(doc({ content: "on", "data-providers": '["example-forge","acme"]' }))).toEqual(["example-forge", "acme"]);
+    expect(readLookupProviders(doc({ content: "off", "data-providers": '["acme"]' }))).toBeNull();
+    expect(readLookupProviders(doc(null))).toBeNull();
+    for (const bad of ["not json", "{}", "[]", '["<script>"]', '[1]', '["Acme"]', JSON.stringify(Array(9).fill("a"))]) {
+      expect(readLookupProviders(doc({ content: "on", "data-providers": bad })), bad).toBeNull();
+    }
+  });
+
+  it("checks the login with the provider's rule and offers years from the provider's first", () => {
+    const underscore = (t: string) => /^[a-z_]+$/i.test(t);
+    expect(canonicalLookupLogin("Octo_Cat", underscore)).toBe("octo_cat");
+    expect(canonicalLookupLogin("octo-cat", underscore)).toBeNull();
+    expect(lookupYears(NOW, 2012).at(-1)).toBe(2012);
+    expect(lookupYearParam("2011", NOW, 2012)).toBeNull();
+    expect(lookupYearParam("2012", NOW, 2012)).toBe(2012);
+  });
+
+  it("names the metrics an event feed lacks", () => {
+    expect(unavailableMetricLabel("private_contributions")).toMatch(/^Private contributions/);
+    expect(unavailableMetricLabel("top_repositories")).toMatch(/^Repositories with the most commits/);
   });
 });

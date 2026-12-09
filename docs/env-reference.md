@@ -31,6 +31,7 @@ All configuration is by environment variable. Values are never committed; `.env.
 | `ODW_TURNSTILE` | `on` | With `ODW_PUBLIC_LOOKUP=on` only: `on` or `off`. `on` requires a Cloudflare Turnstile check before every lookup that has to ask GitHub (cached answers need none) and fails closed: when the check cannot be verified the lookup is refused. A check is accepted only when it was made by the lookup page (action `lookup`) on one of this instance's host names (`ODW_ALLOWED_HOSTS`, or the host of `ODW_PUBLIC_URL`); Cloudflare's testing secret keys skip the host-name check, because their answers always name `example.com`. `off` is accepted only when `ODW_PUBLIC_URL` is `http://` (local testing); with an `https://` URL it stops startup with a `ConfigError`. |
 | `ODW_TURNSTILE_SITE_KEY` | unset | With `ODW_PUBLIC_LOOKUP=on` and `ODW_TURNSTILE=on` (required there): the Turnstile widget's site key. It is public: the server puts it in the page so the browser can render the widget, and the page's Content-Security-Policy then allows `https://challenges.cloudflare.com` for scripts and frames. |
 | `ODW_TURNSTILE_SECRET_KEY` | unset | With `ODW_PUBLIC_LOOKUP=on` and `ODW_TURNSTILE=on` (required there): the Turnstile secret key. Used only for the server's verification request; never logged or sent to the browser. |
+| `ODW_GITLAB_LOOKUP` | `off` | With `ODW_PUBLIC_LOOKUP=on` only: `on` or `off`. `off` (the default) keeps the lookup GitHub-only, exactly as before. `on` adds a second lane for gitlab.com usernames: `/lookup` offers a choice of code host and `GET /api/lookup/gitlab/<login>?year=` answers from GitLab's public event feed, read **without any token** (no new secret). Such a report is counted from public events, so every figure is labelled approximate; see "GitLab lookup lane" below. The GitHub lookup token and the Turnstile keys are still required, and the daily limit, the bot check and the per-address limits are shared by both lanes. Any other value stops startup with a `ConfigError`. |
 | `ODW_LOOKUP_DAILY_LIMIT` | `1000` | With `ODW_PUBLIC_LOOKUP=on` only: lookups that may ask GitHub per day across all visitors (a 24-hour window that starts with the first counted lookup) (integer, `1` to `100000`). Cached answers do not count. When the limit is reached, uncached lookups answer `503 {"error":"unavailable"}` with `Retry-After` until the window ends. A value outside the range stops startup with a `ConfigError`. |
 | `ODW_PUBLIC_SIGNUP` | `off` | `on` or `off`. `on` turns the audit log on (`ODW_AUDIT`) and lets a first OAuth sign-in (`ODW_GITHUB_LOGIN_CLIENT_ID` / `ODW_GITLAB_LOGIN_CLIENT_ID`) create a new account with the role `user`. `off`: an OAuth sign-in from an unknown identity is refused (redirect to `/login?error=signup_disabled`); identities that already have an account can still sign in. Password sign-up stays disabled either way; the owner is created at setup or with `odw admin create`. |
 | `ODW_PROCESS_ROLE` | `all` | `all`, `web` or `worker`. `all` runs the web app, the sync jobs, the sync schedule and the daily maintenance in one process, as before. **Experimental:** `web` serves HTTP only and migrates the database at startup; "Sync now" queues a job in the database for the worker to run. `worker` runs the job queue, the sync schedule and the daily maintenance, serves no public HTTP and never migrates: it waits up to 5 minutes for the web process to bring the schema up to date and then stops with an error. Both processes must share one data volume and run the same image; see [docker.md](docker.md), "Separate web and worker processes". Any other value stops startup with a `ConfigError` naming the variable. |
@@ -141,10 +142,37 @@ check and pass; the ids of claims last seen under that login are printed as
 hints, never used on their own). It deletes the account's
 stored reports, and from then on lookups of it answer the same `404` as an unknown login. With claimed reports on, it
 also takes the account's published `/u` pages down while the block stands, and replaces the account holder's own
-`self` opt-out so they cannot lift it. `odw lookup unblock <login>` (or `--id`) lifts the block.
+`self` opt-out so they cannot lift it. `odw lookup unblock <login>` (or `--id`) lifts the block. Both take
+`--provider <id>` (default `github`): `--provider gitlab` blocks or unblocks a gitlab.com account (by login, or `--id`
+with its numeric GitLab user id), and a block of one provider's account never affects another provider's account with
+the same number.
 Both are audited (`lookup.block`, `lookup.unblock`). The block list survives "Delete everything". A block takes
 effect on this server at once, but a fresh report carries `s-maxage=600`: a CDN in front of the instance may keep
 serving its copy for up to 10 minutes unless you purge the account's `/api/lookup/github/<login>` URLs there.
+
+### GitLab lookup lane
+
+Only with `ODW_PUBLIC_LOOKUP=on` and `ODW_GITLAB_LOOKUP=on`. `GET /api/lookup/gitlab/<login>?year=<year>` answers like
+the GitHub route above (same statuses, headers, caches, limits and bot check), with these differences:
+
+- **Source.** gitlab.com only. The server sends `GET /api/v4/users?username=<login>` and then
+  `GET /api/v4/users/<id>/events` (oldest first, 100 per page) with no token and no cookie: only public events are
+  read. Accounts are keyed by their numeric GitLab user id, so a renamed account keeps its block and its claim.
+- **Logins.** Letters, digits, `_`, `.` and `-` (no `..`, no `.git` or `.atom` ending), at most 39 characters; longer
+  GitLab usernames are refused (`400 invalid_login`). Years from 2012.
+- **Approximate figures.** The report carries `report.basis` (`kind: "events"`, `approximate: true`): the totals are
+  counted from events (pushed commits, merge requests opened, approvals, issues opened), not GitLab's own totals.
+  There is no private-contribution count and no repository list; both are listed in `unavailable`, never shown as 0.
+  Nothing is ranked.
+- **Budget.** One lookup reads at most 20 pages within 12 seconds. A feed cut short by either limit is stored with
+  `basis.partial: true` (every figure is a lower bound, labelled "at least") and kept fresh for 1 hour only. An empty
+  page does not end the read; the next page from `x-next-page` (or the `Link` header) does.
+- **Retention.** GitLab keeps events for about three years. A period that starts earlier carries
+  `basis.coverageStart` (the first day still kept); a year entirely older says "No data (GitLab event retention)"
+  (`basis.noData: true`), never zero, and asks GitLab for nothing but the account.
+- **Rate limits.** A `429` from GitLab (with or without `Retry-After`; when absent, until `RateLimit-Reset`, else 60 seconds) answers
+  `503 {"error":"unavailable"}` with `Retry-After` and pauses the GitLab lane for that long; the GitHub lane is not
+  affected.
 
 ## Owner health API
 

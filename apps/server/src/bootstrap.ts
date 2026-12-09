@@ -437,38 +437,46 @@ export async function startServer(
           })
         : undefined;
     // Public username lookup (ODW_PUBLIC_LOOKUP=on): loaded on demand so an instance with it off never loads it.
-    let lookup: LookupService | undefined;
+    let lookup: LookupService[] | undefined;
     if (config.capabilities.publicLookup && options.lookup !== undefined) {
       const lc = options.lookup;
-      const [{ createLookupService }, { createTurnstileVerifier, turnstileHostnames, TURNSTILE_TIMEOUT_MS }] = await Promise.all([
+      const [{ createLookupService }, { githubLookupAdapter, gitlabLookupAdapter }, { createTurnstileVerifier, turnstileHostnames, TURNSTILE_TIMEOUT_MS }] = await Promise.all([
         import('./lookup/service.js'),
+        import('./lookup/adapters.js'),
         import('./lookup/turnstile.js'),
       ]);
       const lookupHttp = (timeoutMs: number) =>
         createFetchHttpClient({ clock: wiring.clock, userAgent: LOOKUP_USER_AGENT, maxRetries: 0, timeoutMs, maxResponseBytes: 2 * 1024 * 1024 });
       const clientKey = keys.active.subKey('lookupClient');
-      lookup = createLookupService({
-        store: createLookupStore(handle.sqlite),
-        http: lookupHttp(20_000),
-        token: lc.token,
-        turnstile:
-          lc.turnstile === null
-            ? null
-            : {
-                siteKey: lc.turnstile.siteKey,
-                verifier: createTurnstileVerifier({
-                  http: lookupHttp(TURNSTILE_TIMEOUT_MS),
-                  secretKey: lc.turnstile.secretKey,
-                  hostnames: turnstileHostnames(config.allowedHosts),
-                }),
-              },
-        dailyLimit: lc.dailyLimit,
-        clientHash: (k) => createHmac('sha256', clientKey).update(k, 'utf8').digest('hex').slice(0, 32),
-        audit,
-        logger: logger.child({ component: 'lookup' }),
-        now: () => new Date(wiring.clock.now()),
-      });
-      logger.info({ event: 'lookup.enabled', challenge: lc.turnstile !== null }, 'public username lookup is on');
+      const turnstile =
+        lc.turnstile === null
+          ? null
+          : {
+              siteKey: lc.turnstile.siteKey,
+              verifier: createTurnstileVerifier({
+                http: lookupHttp(TURNSTILE_TIMEOUT_MS),
+                secretKey: lc.turnstile.secretKey,
+                hostnames: turnstileHostnames(config.allowedHosts),
+              }),
+            };
+      // One service per lane (own gate, breakers and cooldowns); the store, the challenge and the per-client and
+      // global daily quotas are shared, so a second lane adds no capacity beyond ODW_LOOKUP_DAILY_LIMIT.
+      const lane = (adapter: typeof githubLookupAdapter, token: string | null) =>
+        createLookupService({
+          store: createLookupStore(handle.sqlite),
+          adapter,
+          http: lookupHttp(20_000),
+          token,
+          turnstile,
+          dailyLimit: lc.dailyLimit,
+          clientHash: (k) => createHmac('sha256', clientKey).update(k, 'utf8').digest('hex').slice(0, 32),
+          audit,
+          logger: logger.child({ component: 'lookup', provider: adapter.provider }),
+          now: () => new Date(wiring.clock.now()),
+        });
+      // The gitlab.com lane reads the public event feed anonymously: no token of the instance or of anyone is sent.
+      lookup = [lane(githubLookupAdapter, lc.token), ...(lc.gitlab === true ? [lane(gitlabLookupAdapter, null)] : [])];
+      logger.info({ event: 'lookup.enabled', challenge: lc.turnstile !== null, lanes: lookup.map((l) => l.provider) }, 'public username lookup is on');
     }
     // P2: a public user's claimed-report refresh reads their own sealed sign-in token (opened here, server-side only).
     const loginTokens = lookup !== undefined && auth.socialProviderIds.length > 0 ? createLoginTokenReader({ sqlite: handle.sqlite, keyring: keys.keyring, now: () => new Date() }) : undefined;
@@ -504,7 +512,7 @@ export async function startServer(
           await stopJobs();
           service.clearFlows();
           await analytics?.close();
-          lookup?.close();
+          for (const l of lookup ?? []) l.close();
           await renderPool?.close();
           await new Promise<void>((resolve) => {
             server.close(() => resolve());

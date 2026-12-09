@@ -12,12 +12,12 @@ import {
   type DatabaseHandle,
   type WalCheckpointStatus,
 } from '@odw/db';
-import { canonicalLogin, LOOKUP_PROVIDER } from '@odw/provider-github';
 import { ZodError } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import { AuditUnavailableError, createAuditLog, type AuditEntry } from '../audit/audit-log.js';
 import { ConfigError, loadConfig } from '../config.js';
 import { createLogger } from '../logger.js';
+import { LOOKUP_ADAPTERS, lookupAdapter, type LookupAdapter } from '../lookup/adapters.js';
 import { ProviderConfigError } from '../providers.js';
 import { generateKeyMaterial, KeyBootstrapError, MasterKey, writeNewKeyFile } from '../secrets/index.js';
 import { backupNow, backupVerify, LifecycleCliError, restore } from './lifecycle.js';
@@ -60,13 +60,14 @@ Commands:
   backup verify <file>
       Check a backup: SQLite integrity, migrations this build can run, and that a master key (key file, rotation
       files or APP_ENCRYPTION_KEY) exists for every stored credential. Missing key ids are listed. Exit 0 or 1.
-  lookup block <login> | --id <id> [--reason subject_request|operator]
+  lookup block <login> | --id <id> [--reason subject_request|operator] [--provider <id>]
       Public lookup opt-out: delete every stored snapshot of the account and refuse future lookups of it (they
       answer "not found"). <login> works while the server still maps it to an account id (as long as a stored
       report of that login is kept: up to 24 hours after a lookup of the current year, up to 30 days for a past
       year) and, for block, only when it was resolved in the last 10 minutes; otherwise give the numeric account
-      id with --id. The default reason is subject_request.
-  lookup unblock <login> | --id <id>
+      id with --id. The default reason is subject_request. --provider picks the lookup lane (${LOOKUP_ADAPTERS.map((a) => a.provider).join(', ')};
+      default ${LOOKUP_ADAPTERS[0]!.provider}): account ids are numbers of that provider only.
+  lookup unblock <login> | --id <id> [--provider <id>]
       Lift a block set with lookup block.
   restore <file> [--yes]
       Verify <file>, then replace the database with it. Without --yes, prints the plan and changes nothing.
@@ -271,6 +272,7 @@ export function purgeCredentials(handle: DatabaseHandle): { deleted: number; con
  */
 function lookupSubjectId(
   store: ReturnType<typeof createLookupStore>,
+  adapter: LookupAdapter,
   login: string | undefined,
   id: string | undefined,
   now: string,
@@ -281,9 +283,9 @@ function lookupSubjectId(
     if (!/^[1-9][0-9]{0,19}$/.test(id)) throw new CliError('--id must be a numeric account id', 64);
     return { id };
   }
-  const canonical = canonicalLogin(login as string);
+  const canonical = adapter.canonicalLogin(login as string);
   if (canonical === null) throw new CliError('invalid login', 64);
-  const row = store.getLogin(LOOKUP_PROVIDER, canonical, now);
+  const row = store.getLogin({ provider: adapter.provider, instance: adapter.instance }, canonical, now);
   if (row === null || row.externalId === null) {
     // A claim keeps the login it last saw, which can be stale (renamed, or reused by another account): it is never
     // used to pick the account, only shown so the operator can check it and pass the id with --id.
@@ -304,13 +306,18 @@ const LOOKUP_BLOCK_LOGIN_MAX_AGE_MS = 10 * 60_000;
 function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): number {
   const { values, positionals } = parseArgs({
     args,
-    options: { id: { type: 'string' }, ...(sub === 'block' ? { reason: { type: 'string' } } : {}) },
+    options: { id: { type: 'string' }, provider: { type: 'string' }, ...(sub === 'block' ? { reason: { type: 'string' } } : {}) },
     allowPositionals: true,
     strict: true,
   });
   if (positionals.length > 1) throw new CliError(`usage: odw lookup ${sub} <login> | --id <id>`, 64);
   const reason = (values as { reason?: string }).reason ?? 'subject_request';
   if (reason !== 'subject_request' && reason !== 'operator') throw new CliError('--reason must be subject_request or operator', 64);
+  const adapter = values.provider === undefined ? LOOKUP_ADAPTERS[0]! : lookupAdapter(values.provider);
+  if (adapter === undefined) throw new CliError(`--provider must be one of ${LOOKUP_ADAPTERS.map((a) => a.provider).join(', ')}`, 64);
+  const key = { provider: adapter.provider, instance: adapter.instance };
+  // The lane is named in the audit row only when it is not the default one (the default lane's rows stay as before).
+  const laneDetail = adapter === LOOKUP_ADAPTERS[0] ? {} : { provider: adapter.provider };
   const handle = openDb(io);
   try {
     const store = createLookupStore(handle.sqlite);
@@ -319,9 +326,9 @@ function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): numbe
       (
         handle.sqlite
           .prepare('SELECT external_id AS id FROM lookup_claim WHERE provider = ? AND instance = ? AND login = ? ORDER BY external_id')
-          .all(LOOKUP_PROVIDER.provider, LOOKUP_PROVIDER.instance, canonical) as { id: string }[]
+          .all(key.provider, key.instance, canonical) as { id: string }[]
       ).map((r) => r.id);
-    const subject = lookupSubjectId(store, positionals[0], values.id, now, claimedIds);
+    const subject = lookupSubjectId(store, adapter, positionals[0], values.id, now, claimedIds);
     const externalId = subject.id;
     if (sub === 'block' && subject.resolvedAt !== undefined && !(Date.parse(now) - Date.parse(subject.resolvedAt) <= LOOKUP_BLOCK_LOGIN_MAX_AGE_MS)) {
       throw new CliError(
@@ -335,15 +342,15 @@ function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): numbe
     try {
       entry =
         sub === 'block'
-          ? audit.begin({ action: 'lookup.block', target: { kind: 'lookup_subject', id: externalId }, detail: { reason } })
-          : audit.begin({ action: 'lookup.unblock', target: { kind: 'lookup_subject', id: externalId }, detail: {} });
+          ? audit.begin({ action: 'lookup.block', target: { kind: 'lookup_subject', id: externalId }, detail: { reason, ...laneDetail } })
+          : audit.begin({ action: 'lookup.unblock', target: { kind: 'lookup_subject', id: externalId }, detail: { ...laneDetail } });
     } catch (err) {
       if (err instanceof AuditUnavailableError) throw new CliError('the audit log could not be written; nothing was changed');
       throw err;
     }
     let changed: boolean;
     try {
-      changed = sub === 'block' ? store.block(LOOKUP_PROVIDER, externalId, reason, now) : store.unblock(LOOKUP_PROVIDER, externalId);
+      changed = sub === 'block' ? store.block(key, externalId, reason, now) : store.unblock(key, externalId);
     } catch (err) {
       entry.finish('error');
       throw err;

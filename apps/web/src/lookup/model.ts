@@ -17,21 +17,41 @@ export function readLookupMarker(doc: Pick<Document, "querySelector"> | undefine
   return { enabled: true, siteKey: key !== null && key.trim() !== "" ? key : null };
 }
 
+/**
+ * The lookup lanes the server lists on the marker (`data-providers`, a JSON array of provider ids), only when it serves
+ * more than one; null when absent or malformed (the page then offers its default provider).
+ */
+export function readLookupProviders(doc: Pick<Document, "querySelector"> | undefined = typeof document === "undefined" ? undefined : document): string[] | null {
+  const meta = doc?.querySelector('meta[name="odw-lookup"]') ?? null;
+  const raw = meta?.getAttribute("content") === "on" ? meta.getAttribute("data-providers") : null;
+  if (raw === null || raw === undefined) return null;
+  try {
+    const list: unknown = JSON.parse(raw);
+    if (!Array.isArray(list) || list.length === 0 || list.length > 8) return null;
+    return list.every((id): id is string => typeof id === "string" && /^[a-z0-9-]{1,32}$/.test(id)) ? list : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The provider's login shape (letters, digits, single inner hyphens, at most 39); the server checks it again. */
 const LOGIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 
-/** The lower-case login, or null when `raw` (trimmed, one leading "@" allowed) is not a valid login. */
-export function canonicalLookupLogin(raw: string): string | null {
+/**
+ * The lower-case login, or null when `raw` (trimmed, one leading "@" allowed) is not a valid login. `isLogin` is the
+ * provider's username rule (see lookupProviderRules); the default is the shape above.
+ */
+export function canonicalLookupLogin(raw: string, isLogin: (login: string) => boolean = (t) => LOGIN_PATTERN.test(t)): string | null {
   const t = raw.trim().replace(/^@/, "");
-  return LOGIN_PATTERN.test(t) ? t.toLowerCase() : null;
+  return isLogin(t) ? t.toLowerCase() : null;
 }
 
 export const LOOKUP_MIN_YEAR = 2008;
 
 /** Years the form offers, newest first: the current UTC year back to the provider's first. */
-export function lookupYears(now: Date = new Date()): number[] {
+export function lookupYears(now: Date = new Date(), minYear: number = LOOKUP_MIN_YEAR): number[] {
   const out: number[] = [];
-  for (let y = now.getUTCFullYear(); y >= LOOKUP_MIN_YEAR; y -= 1) out.push(y);
+  for (let y = now.getUTCFullYear(); y >= minYear; y -= 1) out.push(y);
   return out;
 }
 
@@ -42,11 +62,11 @@ export function lookupReportPath(provider: string, login: string, year: number, 
 }
 
 /** The year asked for in `?year=`, or the current year when absent; null when present but malformed or out of range. */
-export function lookupYearParam(raw: string | null, now: Date = new Date()): number | null {
+export function lookupYearParam(raw: string | null, now: Date = new Date(), minYear: number = LOOKUP_MIN_YEAR): number | null {
   if (raw === null) return now.getUTCFullYear();
   if (!/^\d{4}$/.test(raw)) return null;
   const y = Number(raw);
-  return y >= LOOKUP_MIN_YEAR && y <= now.getUTCFullYear() ? y : null;
+  return y >= minYear && y <= now.getUTCFullYear() ? y : null;
 }
 
 /** What the page says for each metric the aggregate cannot support (it lists them as not available, never as zero). */
@@ -56,6 +76,8 @@ export const UNAVAILABLE_METRIC_LABELS: Readonly<Record<LookupUnavailableMetric,
   commit_times: "Commit times of day",
   languages_by_size: "Languages by code written",
   pull_request_lifetimes: "Pull request lifetimes",
+  private_contributions: "Private contributions (the public event feed has no private count)",
+  top_repositories: "Repositories with the most commits (the public event feed names none)",
 });
 
 export function unavailableMetricLabel(id: string): string {

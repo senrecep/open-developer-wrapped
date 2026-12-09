@@ -35,6 +35,6 @@ export * from './share/index.js';
 export { SHARE_BUCKET_FLOORS, SHARE_MAX_LANGUAGES, SHARE_MAX_TOP_REPOS, buildShareViewModel, type ShareBuildContext } from './share/build.js';
 // Public lookup fast lane (P1): the allow-listed view model and its builder.
 export type * from './lookup-types.js';
-export { LOOKUP_UNAVAILABLE_METRICS, LOOKUP_VIEW_VERSION } from './lookup-types.js';
+export { LOOKUP_EVENTS_UNAVAILABLE_METRICS, LOOKUP_UNAVAILABLE_METRICS, LOOKUP_VIEW_VERSION } from './lookup-types.js';
 export { buildLookupViewModel, type LookupSource } from './lookup.js';
 export { layoutLookupCard, lookupCardData, renderLookupCardSvg, type LookupCardData } from './lookup-card.js';

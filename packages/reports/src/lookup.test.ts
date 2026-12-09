@@ -80,3 +80,34 @@ describe('buildLookupViewModel', () => {
     expect(text).not.toMatch(/rank|percentile|archetype/i);
   });
 });
+
+describe('buildLookupViewModel: events basis (an event-feed provider)', () => {
+  const basis = {
+    kind: 'events' as const,
+    approximate: true as const,
+    partial: true,
+    coverageStart: '2023-06-16',
+    noData: false,
+    retentionLabel: 'Example event retention',
+    countLabels: { commits: ['pushed commit', 'pushed commits'], pullRequests: ['merge request', 'merge requests'], reviews: ['approval', 'approvals'], issues: ['issue', 'issues'] },
+  } as const;
+
+  it('a calendar report has no basis key at all (its stored bytes and ETag stay as before)', () => {
+    const vm = buildLookupViewModel(source());
+    expect('basis' in vm).toBe(false);
+    expect(Object.keys(vm)).not.toContain('basis');
+    expect(JSON.stringify(vm)).not.toContain('basis');
+  });
+
+  it('carries the events and approximate labels, partial and coverage, and lists private and repository figures as unavailable', () => {
+    const vm = buildLookupViewModel(source({ basis }));
+    expect(vm.basis).toEqual({ ...basis, countLabels: { ...basis.countLabels } });
+    expect(Object.keys(vm).at(-1)).toBe('basis');
+    expect(vm.unavailable).toEqual(expect.arrayContaining(['private_contributions', 'top_repositories']));
+    expect(JSON.stringify(vm)).not.toMatch(/rank|percentile|archetype/i);
+  });
+
+  it('refuses a malformed coverage date', () => {
+    expect(() => buildLookupViewModel(source({ basis: { ...basis, coverageStart: '2023-13-40' } }))).toThrow();
+  });
+});

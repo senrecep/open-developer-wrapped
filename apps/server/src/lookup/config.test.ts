@@ -53,6 +53,14 @@ describe('loadLookupConfig', () => {
     for (const bad of ['0', '-1', '1.5', 'many', '100001']) expect(error({ ...full, ODW_LOOKUP_DAILY_LIMIT: bad }).message).toContain('ODW_LOOKUP_DAILY_LIMIT');
   });
 
+  it('adds the gitlab.com lane only with ODW_GITLAB_LOOKUP=on (default off, nothing added)', () => {
+    expect(Object.keys(loadLookupConfig(full, { secure: true }))).toEqual(['token', 'turnstile', 'dailyLimit']);
+    expect(Object.keys(loadLookupConfig({ ...full, ODW_GITLAB_LOOKUP: 'off' }, { secure: true }))).toEqual(['token', 'turnstile', 'dailyLimit']);
+    expect(loadLookupConfig({ ...full, ODW_GITLAB_LOOKUP: 'on' }, { secure: true }).gitlab).toBe(true);
+    expect(loadLookupConfig({ ...full, ODW_GITLAB_LOOKUP: ' ON ' }, { secure: true }).gitlab).toBe(true);
+    expect(error({ ...full, ODW_GITLAB_LOOKUP: 'yes' }).message).toContain('ODW_GITLAB_LOOKUP must be');
+  });
+
   it('never echoes a value in an error', () => {
     const odd = { ODW_GITHUB_LOOKUP_TOKEN: 'has space-synthetic-9876', ODW_TURNSTILE_SITE_KEY: 'site key-5432', ODW_TURNSTILE_SECRET_KEY: 'secret key-1098' };
     for (const env of [odd, { ...full, ODW_TURNSTILE_SITE_KEY: 'site key-5432' }, { ...full, ODW_TURNSTILE_SECRET_KEY: 'secret key-1098' }]) {

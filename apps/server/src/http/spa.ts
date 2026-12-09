@@ -15,6 +15,14 @@ function looksLikeFile(path: string): boolean {
   return last.includes('.');
 }
 
+/**
+ * `/lookup/:provider/:login`: a client route of the lookup even when the login has a dot (GitLab usernames may), so
+ * the fallback below must not take it for a missing file. Only consulted while the lookup is on.
+ */
+function isLookupReportPath(path: string): boolean {
+  return /^\/lookup\/[a-z0-9-]{1,32}\/[^/]+$/.test(path);
+}
+
 /** Link-preview fields of a live public page; every value is allow-listed text or a URL built from the slug. */
 export interface PublicPageMeta {
   title: string;
@@ -38,7 +46,7 @@ export interface SpaOptions {
    * ODW_PUBLIC_LOOKUP=on: every served `index.html` carries {@link lookupMeta} (the web client shows the lookup form
    * only with it), and `/lookup` pages are `X-Robots-Tag: noindex`. Absent (the default) changes nothing.
    */
-  lookup?: { turnstileSiteKey: string | null };
+  lookup?: { turnstileSiteKey: string | null; providers?: readonly string[] };
   /**
    * OAuth sign-in configured (P2): every served `index.html` carries {@link signInMeta}, the only source of the
    * sign-in buttons of the web client (no provider list is built into the bundle); `/me` pages are
@@ -62,10 +70,14 @@ export function withAnalyticsMeta(html: string): string {
   return `<head>${ANALYTICS_META}</head>${html}`;
 }
 
-/** Marker telling the web client that the public lookup is on, with the Turnstile site key (public by design). */
-export function lookupMeta(turnstileSiteKey: string | null): string {
+/**
+ * Marker telling the web client that the public lookup is on, with the Turnstile site key (public by design) and,
+ * only when more than the default lane is on, the provider lanes in display order (absent: the default lane only).
+ */
+export function lookupMeta(turnstileSiteKey: string | null, providers?: readonly string[]): string {
   const key = turnstileSiteKey === null ? '' : ` data-turnstile-sitekey="${escapeHtml(turnstileSiteKey)}"`;
-  return `<meta name="odw-lookup" content="on"${key} />`;
+  const lanes = providers !== undefined && providers.length > 1 ? ` data-providers="${escapeHtml(JSON.stringify(providers))}"` : '';
+  return `<meta name="odw-lookup" content="on"${key}${lanes} />`;
 }
 
 /** Marker naming the configured OAuth sign-in providers (id and display name) and whether claims are on. */
@@ -156,7 +168,7 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
   const signIn = options.signIn;
   const page = (html: string): string => {
     let marked = options.analytics === true ? withAnalyticsMeta(html) : html;
-    if (lookup !== undefined) marked = withHeadTag(marked, lookupMeta(lookup.turnstileSiteKey));
+    if (lookup !== undefined) marked = withHeadTag(marked, lookupMeta(lookup.turnstileSiteKey, lookup.providers));
     return signIn !== undefined ? withHeadTag(marked, signInMeta(signIn)) : marked;
   };
   const marks = options.analytics === true || lookup !== undefined || signIn !== undefined;
@@ -211,7 +223,8 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
   app.on(['GET', 'HEAD'], '*', serveStatic({ root: webDist }));
 
   app.on(['GET', 'HEAD'], '*', async (c) => {
-    if (c.req.path.startsWith('/assets/') || looksLikeFile(c.req.path)) return c.text('Not Found', 404);
+    const lookupPage = lookup !== undefined && isLookupReportPath(c.req.path);
+    if (c.req.path.startsWith('/assets/') || (looksLikeFile(c.req.path) && !lookupPage)) return c.text('Not Found', 404);
     const html = await readIndex(indexPath);
     if (html === undefined) return c.text(MISSING_UI, 503);
     c.header('Cache-Control', 'no-cache');

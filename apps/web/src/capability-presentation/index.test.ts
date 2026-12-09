@@ -25,6 +25,7 @@ import {
   tokenExpiryNote,
   writeScopeWarning,
 } from "./index";
+import { LOOKUP_PROVIDER_IDS, lookupProviderIds, lookupProviderRules } from "./index";
 
 const TOKEN_SHAPE = { kind: "token", access: "read_only", coverage: "all_accessible" } as const;
 const OAUTH_SHAPE = { kind: "oauth", access: "read_only", coverage: "all_accessible" } as const;
@@ -374,5 +375,27 @@ describe("coverage reasons and caveats (P8)", () => {
   it("falls back to readable text for an unknown code", () => {
     expect(coverageCaveatLabel("some_new_caveat")).not.toContain("_");
     expect(coverageReasonLabel("some_new_reason")).not.toContain("_");
+  });
+});
+
+describe("lookup providers (P3)", () => {
+  it("offers the marker's lanes this bundle knows, in the server's order, else the default lane", () => {
+    expect(LOOKUP_PROVIDER_IDS).toEqual(["github"]);
+    expect(lookupProviderIds(null)).toEqual(["github"]);
+    expect(lookupProviderIds([])).toEqual(["github"]);
+    expect(lookupProviderIds(["example-forge"])).toEqual(["github"]);
+    expect(lookupProviderIds(["github", "gitlab"])).toEqual(["github", "gitlab"]);
+    expect(lookupProviderIds(["gitlab", "example-forge", "gitlab", "github"])).toEqual(["gitlab", "github"]);
+  });
+
+  it("checks GitLab usernames like the server (dots and underscores, no .git or .atom ending, at most 39)", () => {
+    const gl = lookupProviderRules("gitlab");
+    expect(gl?.minYear).toBe(2012);
+    for (const ok of ["octocat", "example_user", "example.user", "_x", "a".repeat(39)]) expect(gl?.isLogin(ok), ok).toBe(true);
+    for (const bad of ["", "-x", "x-", "x.", "a..b", "x.git", "x.atom", "a".repeat(40), "a/b"]) expect(gl?.isLogin(bad), bad).toBe(false);
+    const gh = lookupProviderRules("github");
+    expect(gh?.minYear).toBe(2008);
+    expect(gh?.isLogin("example_user")).toBe(false);
+    expect(lookupProviderRules("example-forge")).toBeNull();
   });
 });

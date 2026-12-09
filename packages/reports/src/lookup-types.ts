@@ -11,7 +11,36 @@ export interface LookupProviderCount {
 
 /** Metrics the fast lane cannot compute from an aggregate; the page lists them as not available, never as zero. */
 export const LOOKUP_UNAVAILABLE_METRICS = ['commit_streaks', 'lines_changed', 'commit_times', 'languages_by_size', 'pull_request_lifetimes'] as const;
-export type LookupUnavailableMetric = (typeof LOOKUP_UNAVAILABLE_METRICS)[number];
+/**
+ * Also not available when the report is counted from a public event feed (`basis.kind === 'events'`): the feed has no
+ * private-contribution count and names no repositories, so neither is shown (never as zero).
+ */
+export const LOOKUP_EVENTS_UNAVAILABLE_METRICS = [...LOOKUP_UNAVAILABLE_METRICS, 'private_contributions', 'top_repositories'] as const;
+export type LookupUnavailableMetric = (typeof LOOKUP_EVENTS_UNAVAILABLE_METRICS)[number];
+
+/** Singular and plural label of one provider count, e.g. ["merge request", "merge requests"]. */
+export type LookupCountLabel = readonly [one: string, many: string];
+
+/**
+ * How a report was counted when it is not the provider's own contribution calendar (absent: the calendar and the
+ * provider's own totals, the P1 shape, unchanged). `events`: counted here from the provider's public event feed, so
+ * every figure is approximate and labelled as such.
+ */
+export interface LookupBasis {
+  kind: 'events';
+  /** Always true for events: a feed count is not the provider's own total (bulk pushes carry no commit count). */
+  approximate: true;
+  /** The feed was cut short by the page or time budget: every figure is a lower bound. */
+  partial: boolean;
+  /** First day the provider still keeps events for, when the period starts before it (the period starts there). */
+  coverageStart: CivilDate | null;
+  /** The whole year is older than the provider's event retention: there is no data, which is never shown as zero. */
+  noData: boolean;
+  /** Why data is missing before `coverageStart` or for a `noData` year, e.g. "GitLab event retention". */
+  retentionLabel: string;
+  /** Labels of the provider counts as this provider names them. */
+  countLabels: { commits: LookupCountLabel; pullRequests: LookupCountLabel; reviews: LookupCountLabel; issues: LookupCountLabel };
+}
 
 export interface LookupViewModel {
   version: typeof LOOKUP_VIEW_VERSION;
@@ -49,4 +78,6 @@ export interface LookupViewModel {
   /** Public repositories with the most commit contributions. `lowerBound`: the provider listed only some of them. */
   topRepositories: { items: Array<{ name: string; commits: number; language: string | null }>; lowerBound: boolean; repositoriesWithCommits: number };
   unavailable: readonly LookupUnavailableMetric[];
+  /** Present only when the report is not the provider's contribution calendar (see {@link LookupBasis}). */
+  basis?: LookupBasis;
 }

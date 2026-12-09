@@ -10,7 +10,8 @@ export const LOOKUP_LIMIT_PER_MIN = 10;
 export const LOOKUP_CACHE_CONTROL = 'public, max-age=0, s-maxage=600';
 
 export interface LookupRouteDeps {
-  service: LookupService;
+  /** One service per provider lane; `:provider` picks one, any other provider is 404. */
+  services: readonly LookupService[];
   limiter: SlidingWindowLimiter;
   trustedProxies: readonly Cidr[];
 }
@@ -31,7 +32,6 @@ function notFound(c: Context<ApiEnv>): Response {
  */
 export function lookupRoutes(deps: LookupRouteDeps): Hono<ApiEnv> {
   const r = new Hono<ApiEnv>();
-  const { service } = deps;
 
   r.use('*', async (c, next) => {
     await next();
@@ -41,7 +41,9 @@ export function lookupRoutes(deps: LookupRouteDeps): Hono<ApiEnv> {
   r.get('/:provider/:login', async (c) => {
     const limited = rateLimited(c, deps.limiter, deps.trustedProxies);
     if (limited !== undefined) return limited;
-    if (c.req.param('provider') !== service.provider) return notFound(c);
+    const provider = c.req.param('provider');
+    const service = deps.services.find((s) => s.provider === provider);
+    if (service === undefined) return notFound(c);
     const raw = c.req.param('login');
     const login = service.canonicalLogin(raw);
     if (login === null) return c.json({ error: 'invalid_login' }, 400);

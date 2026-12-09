@@ -241,7 +241,10 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
 - **No claim by identifier.** Every claim route takes an empty body (`{}`; any key is a `400`). The claimed subject
   is the provider's numeric account id read on the server from the session user's own sealed sign-in row
   (`account.account_id`), so no request can name another account. One provider account can be claimed by one user
-  (`UNIQUE(provider, instance, external_id)`); a claim never moves to another user.
+  (`UNIQUE(provider, instance, external_id)`); a claim never moves to another user. The subject is always the pair
+  (provider, numeric id): a GitLab sign-in only ever claims or refreshes a GitLab report, and a claim row of another
+  provider is never refreshed with this sign-in's token, even when the numbers match
+  (`apps/server/src/connections/claims-gitlab.test.ts`).
 - **Isolation.** Every handler reads and writes only rows keyed by the session's user id. Tests sign in two users and
   the owner and call every claim route as each: no answer contains another account's data and no row changes. Owner
   routes stay `403` for `user` accounts.
@@ -309,6 +312,16 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
 - **No account enumeration through the opt-out.** A blocked account answers byte-for-byte the same `404` as an
   unknown login (`apps/server/src/http/routes/lookup.test.ts`).
 - **No indexing.** `X-Robots-Tag: noindex` on every lookup answer and on the `/lookup` pages.
+- **GitLab lane (`ODW_GITLAB_LOOKUP=on`).** gitlab.com only, read with no `Authorization`, `Private-Token` or cookie
+  header, so only public events can be counted (`apps/server/src/lookup/service-gitlab.test.ts`). It has its own
+  service (gate, breaker, cooldowns) and shares the store, the bot check and every daily quota with the GitHub lane,
+  so it adds no capacity. A read is bounded by 20 pages of 100 events and 12 seconds; a capped read is stored as
+  `partial` and kept fresh for 1 hour. A `429` opens that lane's breaker for `Retry-After`, else until `RateLimit-Reset`, else 60 seconds. A
+  GitLab own-token refresh first checks the token with `GET /oauth/token/info` and uses it only when every scope is
+  in `read_user openid profile`, sends it only as `Authorization: Bearer` to gitlab.com, resolves a rename with
+  `GET /users/<id>`, and uses the own-token breaker and the quarter-of-the-gate cap like GitHub refreshes. Blocks are
+  per (provider, id): `odw lookup block --provider gitlab` never blocks a GitHub account with the same number, and a
+  blocked GitLab account answers the same `404` bytes as an unknown one.
 
 ## Known limitations
 
@@ -335,7 +348,7 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
   repositories, owned by a dedicated account with no organization memberships and no private repositories) for
   `ODW_GITHUB_LOOKUP_TOKEN`, keep
   Turnstile on, set `ODW_TRUSTED_PROXIES` so the limits see real client addresses, and handle opt-out requests with
-  `odw lookup block <login> --reason subject_request`.
+  `odw lookup block <login> --reason subject_request` (add `--provider gitlab` for a gitlab.com account).
 - Public pages: `ODW_PUBLIC_URL` must be the origin visitors use (for example `https://wrapped.example.invalid`).
   Public links, embed snippets and link-preview images are built from it, and the `Host` check rejects other names.
 - Public pages: if your reverse proxy caches, cache `/embed/*` for no longer than the `Cache-Control` the app sends

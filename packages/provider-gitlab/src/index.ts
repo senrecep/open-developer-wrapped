@@ -57,3 +57,27 @@ export function createGitlabProvider(o: GitlabProviderOptions = {}): ProviderFac
 export const gitlabProvider: ProviderFactory = createGitlabProvider();
 
 export default gitlabProvider;
+
+// Public lookup fast lane (P3): public event counts of one gitlab.com user for one year.
+export {
+  EVENT_RETENTION_YEARS,
+  EVENTS_PER_PAGE,
+  LOOKUP_LABELS,
+  LOOKUP_MAX_PAGES,
+  LOOKUP_MIN_YEAR,
+  LOOKUP_PROVIDER,
+  LOOKUP_TIME_BUDGET_MS,
+  OWN_TOKEN_SCOPES,
+  RETENTION_LABEL,
+  canonicalLogin,
+  fetchLoginById,
+  fetchPublicEvents,
+  lookupRange,
+  publicProfileUrl,
+  type EventsCoverage,
+  type LoginByIdResult,
+  type LookupBudget,
+  type PublicEventsAggregate,
+  type PublicEventsRequest,
+  type PublicEventsResult,
+} from './lookup.js';

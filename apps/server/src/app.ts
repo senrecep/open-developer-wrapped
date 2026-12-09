@@ -18,7 +18,7 @@ import { embedRoutes } from './http/routes/embed.js';
 import { mountSpa, USER_PAGE_PREFIX } from './http/spa.js';
 import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
 import type { Logger } from './logger.js';
-import type { LookupService } from './lookup/types.js';
+import { lookupLanes, type LookupLanes } from './lookup/types.js';
 import { providerDisplayLabel } from './providers.js';
 import type { SetupToken } from './setup-token.js';
 
@@ -49,9 +49,9 @@ export interface AppDeps {
   analytics?: AnalyticsForwarder;
   /**
    * Public username lookup (ODW_PUBLIC_LOOKUP=on). Absent (the default): no lookup route, no lookup marker in the HTML
-   * and the v1.2.5 Content-Security-Policy.
+   * and the v1.2.5 Content-Security-Policy. One service per provider lane (the first is the default lane).
    */
-  lookup?: LookupService;
+  lookup?: LookupLanes;
   /**
    * Reads a public user's own sealed sign-in access token for a provider (connections/login-tokens.ts), for the P2
    * refresh of their claimed report. Server-side only: the token goes to the provider request and nowhere else.
@@ -69,7 +69,9 @@ export function createApp(deps: AppDeps): Hono {
   const { config, logger } = deps;
   const app = new Hono();
 
-  const turnstile = deps.lookup !== undefined && deps.lookup.turnstileSiteKey !== null;
+  const lanes = lookupLanes(deps.lookup);
+  const firstLane = lanes[0];
+  const turnstile = lanes.some((l) => l.turnstileSiteKey !== null);
   app.use('*', securityHeaders({ secure: config.secure, ...(turnstile ? { turnstile } : {}) }));
   app.use('*', async (c, next) => {
     const start = performance.now();
@@ -110,7 +112,7 @@ export function createApp(deps: AppDeps): Hono {
     }),
   );
   // Claimed reports (P2) only with OAuth sign-in and the public lookup, so the flags-off route table is unchanged.
-  const claims = deps.auth.socialProviderIds.length > 0 && deps.lookup !== undefined ? createClaimStore(deps.handle.sqlite) : undefined;
+  const claims = deps.auth.socialProviderIds.length > 0 && firstLane !== undefined ? createClaimStore(deps.handle.sqlite) : undefined;
   // A published claimed report's card, before `/embed` (whose catch-all answers 404 for anything it does not serve).
   if (claims !== undefined) {
     app.route(
@@ -126,9 +128,9 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/_e', beaconHandler({ forwarder: deps.analytics, trustedProxies, ...(deps.clock !== undefined ? { clock: deps.clock } : {}) }));
   mountSpa(app, config.webDist, {
     analytics: deps.analytics !== undefined,
-    ...(deps.lookup !== undefined ? { lookup: { turnstileSiteKey: deps.lookup.turnstileSiteKey } } : {}),
+    ...(firstLane !== undefined ? { lookup: { turnstileSiteKey: firstLane.turnstileSiteKey, providers: lanes.map((l) => l.provider) } } : {}),
     ...(deps.auth.socialProviderIds.length > 0
-      ? { signIn: { providers: deps.auth.socialProviderIds.map((id) => ({ id, name: providerDisplayLabel(id) })), claims: deps.lookup !== undefined } }
+      ? { signIn: { providers: deps.auth.socialProviderIds.map((id) => ({ id, name: providerDisplayLabel(id) })), claims: firstLane !== undefined } }
       : {}),
     publicPageMeta: (slug) => {
       const pub = readPublicShare(deps.handle.db, slug, now(), shareDeps, publicGuards.shareCache);

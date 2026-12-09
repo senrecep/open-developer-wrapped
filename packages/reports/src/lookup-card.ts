@@ -26,6 +26,16 @@ export interface LookupCardData {
   partial: boolean;
   /** Contributions per month, in calendar order. */
   months: number[];
+  /**
+   * Counted from a public event feed (the view model's `basis`): every figure is labelled approximate, a cut-short
+   * feed says so, and the provider's own names of the counts are used. Absent: the provider's calendar and totals.
+   */
+  events?: {
+    partial: boolean;
+    coverageStart: string | null;
+    retentionLabel: string;
+    countLabels: { commits: [string, string]; pullRequests: [string, string]; reviews: [string, string]; issues: [string, string] };
+  };
 }
 
 const CARD_REPOS = 3;
@@ -41,6 +51,29 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 
  */
 export function lookupCardData(payload: unknown): LookupCardData | null {
   if (!isObj(payload) || payload['version'] !== LOOKUP_VIEW_VERSION || payload['lane'] !== 'aggregate') return null;
+  const basis = payload['basis'];
+  let events: LookupCardData['events'];
+  if (basis !== undefined) {
+    // A year with no data (older than the provider's event retention) has no card: its figures would read as zero.
+    if (!isObj(basis) || basis['kind'] !== 'events' || basis['noData'] !== false || typeof basis['partial'] !== 'boolean') return null;
+    const retentionLabel = str(basis['retentionLabel']);
+    const coverageStart = basis['coverageStart'] === null ? null : str(basis['coverageStart']);
+    const labels = isObj(basis['countLabels']) ? basis['countLabels'] : null;
+    const pair = (k: string): [string, string] | null => {
+      const v = labels?.[k];
+      if (!Array.isArray(v) || v.length !== 2) return null;
+      const one = str(v[0]);
+      const many = str(v[1]);
+      return one === null || many === null ? null : [one, many];
+    };
+    const commits = pair('commits');
+    const pullRequests = pair('pullRequests');
+    const reviews = pair('reviews');
+    const issues = pair('issues');
+    if (retentionLabel === null || (basis['coverageStart'] !== null && coverageStart === null)) return null;
+    if (commits === null || pullRequests === null || reviews === null || issues === null) return null;
+    events = { partial: basis['partial'], coverageStart, retentionLabel, countLabels: { commits, pullRequests, reviews, issues } };
+  }
   const { account, period, contributions: c, providerCounts: pc, topRepositories: top } = payload;
   if (!isObj(account) || !isObj(period) || !isObj(c) || !isObj(pc) || !isObj(top)) return null;
   const login = str(account['login']);
@@ -88,6 +121,7 @@ export function lookupCardData(payload: unknown): LookupCardData | null {
     repositories,
     partial: top['lowerBound'],
     months,
+    ...(events !== undefined ? { events } : {}),
   };
 }
 
@@ -109,7 +143,8 @@ export function layoutLookupCard(d: LookupCardData, opts: { size: ShareSize; the
 
   // Header: wordmark and what this card is.
   text(x0, pad + 26 * s, 26 * s, 600, p.display, 'Open Developer Wrapped', { font: 'display' });
-  text(W - pad, pad + 24 * s, 18 * s, 500, p.label, 'Fast report · public totals', { anchor: 'end' });
+  const kind = d.events === undefined ? 'Fast report · public totals' : d.events.partial ? 'Fast report · public events · partial' : 'Fast report · public events';
+  text(W - pad, pad + 24 * s, 18 * s, 500, p.label, kind, { anchor: 'end' });
   nodes.push({ type: 'line', x1: x0, y1: pad + 46 * s, x2: W - pad, y2: pad + 46 * s, stroke: p.rule, width: 2 * s });
 
   // Left column: who, which year, the provider's own total and its label.
@@ -138,12 +173,14 @@ export function layoutLookupCard(d: LookupCardData, opts: { size: ShareSize; the
 
   // Right column: the provider's own counts, then the top public repositories.
   y = pad + 104 * s;
-  text(x1, y, 18 * s, 600, p.label, clipText(`Counted by ${d.providerName}`, 18 * s, colW, 600));
+  const by = d.events === undefined ? `Counted by ${d.providerName}` : `Approximate, from ${d.providerName}'s public events`;
+  text(x1, y, 18 * s, 600, p.label, clipText(by, 18 * s, colW, 600));
+  const L = d.events?.countLabels;
   const grid: Array<[number, string, string]> = [
-    [d.counts.commits, 'commit', 'commits'],
-    [d.counts.pullRequests, 'pull request', 'pull requests'],
-    [d.counts.reviews, 'review', 'reviews'],
-    [d.counts.issues, 'issue', 'issues'],
+    [d.counts.commits, ...(L?.commits ?? ['commit', 'commits'])],
+    [d.counts.pullRequests, ...(L?.pullRequests ?? ['pull request', 'pull requests'])],
+    [d.counts.reviews, ...(L?.reviews ?? ['review', 'reviews'])],
+    [d.counts.issues, ...(L?.issues ?? ['issue', 'issues'])],
   ];
   grid.forEach(([n, one, many], i) => {
     const gx = x1 + (i % 2) * half;
@@ -152,7 +189,7 @@ export function layoutLookupCard(d: LookupCardData, opts: { size: ShareSize; the
     text(gx, gy + 26 * s, 16 * s, 400, p.muted, plural(n, one, many));
   });
   y += 56 * s + 82 * s + 26 * s + 54 * s;
-  if (d.repositories.length > 0) {
+  if (d.events === undefined && d.repositories.length > 0) {
     text(x1, y, 18 * s, 600, p.label, d.partial ? 'Top public repositories · partial list' : 'Top public repositories');
     for (const r of d.repositories) {
       y += 34 * s;
@@ -166,7 +203,9 @@ export function layoutLookupCard(d: LookupCardData, opts: { size: ShareSize; the
 
   // Footer: the provider's caveat, verbatim, on at most two lines.
   const footSize = 15 * s;
-  const lines = d.caveat === null ? [] : wrap(d.caveat, footSize, W - 2 * pad, 2);
+  const coverage = d.events?.coverageStart != null ? ` No data before ${d.events.coverageStart} (${d.events.retentionLabel}).` : '';
+  const foot = d.caveat === null ? (coverage === '' ? null : coverage.trim()) : `${d.caveat}${coverage}`;
+  const lines = foot === null ? [] : wrap(foot, footSize, W - 2 * pad, 2);
   const footTop = H - pad - (lines.length - 1) * 22 * s - footSize;
   lines.forEach((l, i) => text(x0, H - pad - (lines.length - 1 - i) * 22 * s, footSize, 400, p.muted, l));
 
@@ -177,7 +216,7 @@ export function layoutLookupCard(d: LookupCardData, opts: { size: ShareSize; the
   if (d.months.length > 0 && bottom - top >= 80 * s && max > 0) {
     const gap = 8 * s;
     const bw = (W - 2 * pad - gap * (d.months.length - 1)) / d.months.length;
-    text(x0, top, 18 * s, 600, p.label, 'Contributions per month');
+    text(x0, top, 18 * s, 600, p.label, d.events === undefined ? 'Contributions per month' : 'Public events per month');
     // Capped so tall sizes keep the bars at a readable proportion instead of filling the card.
     const room = Math.min(bottom - top - 24 * s, 320 * s);
     const base = top + 24 * s + room;

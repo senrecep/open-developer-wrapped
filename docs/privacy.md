@@ -354,20 +354,27 @@ token; its email is a synthetic `<provider>-<id>@oauth.odw.invalid`.
 
 ## Claimed reports of public users
 
-Only with both OAuth sign-in (`ODW_GITHUB_LOGIN_CLIENT_ID`) and the public lookup (`ODW_PUBLIC_LOOKUP=on`). Without
-either, none of the routes or pages below exist.
+Only with both OAuth sign-in (`ODW_GITHUB_LOGIN_CLIENT_ID`, or `ODW_GITLAB_LOGIN_CLIENT_ID` together with
+`ODW_GITLAB_LOOKUP=on`) and the public lookup (`ODW_PUBLIC_LOOKUP=on`). Without either, none of the routes or pages
+below exist. A GitLab sign-in claims the GitLab lookup report of the same numeric GitLab user id, a GitHub sign-in the
+GitHub one: an account of one provider never reaches a report of another, even when both have the same number.
 
 - **Claim.** A signed-in account can claim the public lookup report of the provider account it signed in with, and no
   other: the account id comes from the server's own sign-in record, never from the request. Claiming copies the
   cached report years to the account (`lookup_claim`, `lookup_claim_report`); the copies are exactly the fields the
   public lookup page shows and survive the lookup cache's expiry. A claimed report is private until published.
-- **Refresh.** "Refresh" asks the provider again with the user's own sign-in token (scope `read:user`, read-only).
-  An answer for a token with any wider scope, or for another account, is discarded. The result is stored on the
+- **Refresh.** "Refresh" asks the provider again with the user's own sign-in token (scope `read:user` on GitHub,
+  `read_user openid profile` on GitLab; read-only, never GitLab's `read_api`). An answer for a token with any wider
+  scope, or for another account, is discarded; on GitLab the token's scopes are checked first
+  (`GET /oauth/token/info`) and a token with any other scope is used for nothing else. The result is stored on the
   claim only, never in the public lookup cache. The token stays on the server. The provider may count more for the
   account holder's own token than it shows the public (private contributions in the calendar and totals; private
   repository names are still dropped), and this has not been measured. So a refreshed copy is private to the account
   holder: it can never be published, and refreshing a published year unpublishes its page first. A refreshed year
   stays unpublishable until a public lookup copy replaces it: unclaim, look the account up once, and claim again.
+  On GitLab the own token reads the account's own event feed, which can include events of private projects the
+  public feed hides; the same rule applies (private to the holder, never published). GitLab's sign-in token expires
+  after about 2 hours and ODW does not refresh it, so a later refresh asks to sign in again.
 - **Publish.** Only a copy of the public lookup can be published. Publishing serves the stored copy at `/u/<22-character random slug>`, the same allow-listed fields as
   the lookup page, `noindex`, and `Cache-Control: public, no-cache` with an ETag: every view asks the server again, so
   unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one. A published page
@@ -388,8 +395,8 @@ either, none of the routes or pages below exist.
   so the account holder cannot lift it. Lifting the block brings the pages back under their slugs. Lifting it
   (`odw lookup unblock`) removes the block row, so an opt-out the holder chose before the operator's block is gone
   as well: the account is in the public lookup again until the holder opts out again.
-- **Opt-out.** "Remove me from the public lookup" blocks the own provider account (reason `self`) and deletes its
-  cached lookup reports, like `odw lookup block`. Only a `self` block can be lifted by the account holder; an
+- **Opt-out.** "Remove me from the public lookup" blocks the own provider account (reason `self`, for the provider
+  signed in with only) and deletes its cached lookup reports, like `odw lookup block`. Only a `self` block can be lifted by the account holder; an
   operator block cannot. A published page of the claimed report stays published until unpublished. An account that
   opts out before it ever claimed cannot claim afterwards (a claim needs a cached public lookup report, and the
   lookup refuses a blocked account): lift the opt-out, look the account up once, claim, then opt out again.
@@ -481,6 +488,26 @@ repositories with the most commits. Organizations are refused.
   [env-reference.md](env-reference.md#public-username-lookup).
 - **No rankings.** A report shows the account's own totals, named as GitHub's counts, and marks lists that GitHub cut
   short as partial. It never ranks, compares or scores anyone.
+
+### GitLab lookup lane
+
+Off by default, and only with `ODW_PUBLIC_LOOKUP=on`: with `ODW_GITLAB_LOOKUP=off` the server sends nothing to
+GitLab for the lookup. With `ODW_GITLAB_LOOKUP=on` anyone can also ask for a fast report of a gitlab.com account's
+year. The server reads, **without any token or cookie**, only what gitlab.com shows the public: the account
+(`GET /api/v4/users?username=`: its numeric id, username and state) and its public event feed
+(`GET /api/v4/users/<id>/events`). Events of private projects, and every event of an account whose profile is
+private, are not in the public feed, so such an account looks quiet, not absent.
+
+- **What is stored.** The same allow-listed report as for GitHub, counted from the events: daily event counts and
+  totals of pushed commits, merge requests opened, approvals and issues opened. No event body, project name, commit
+  message or comment is kept or shown, there is no private count and no repository list. Every figure is labelled
+  approximate; a read cut short by the page or time budget is labelled "at least" and kept fresh for 1 hour only.
+  Keyed by GitLab's numeric user id; caches, the `lookup.cold` audit row and the daily limits are as above.
+- **Retention.** GitLab keeps events for about three years. Older years say "No data (GitLab event retention)", never
+  zero.
+- **Opt-out.** `odw lookup block <login> --provider gitlab` (or `--id <numeric GitLab user id> --provider gitlab`)
+  works as above for the GitLab account only; a GitHub account with the same number is not affected, and the other
+  way round.
 
 ## Analytics
 

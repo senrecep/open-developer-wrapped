@@ -42,7 +42,7 @@ import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createPublicGuards, PUBLIC_WINDOW_MS, SlidingWindowLimiter, type PublicGuards } from './public-rate-limit.js';
-import type { LookupService } from '../lookup/types.js';
+import { lookupLanes, type LookupLanes } from '../lookup/types.js';
 import { createReauthVerifier } from './reauth.js';
 import { claimRoutes, ownSubject, userPageRoutes } from './routes/claims.js';
 import { meRoutes } from './routes/me.js';
@@ -106,8 +106,8 @@ export interface ApiDeps {
   renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer | Promise<Buffer>;
   /** An analytics sink is configured (reported by GET /api/owner/health only). */
   analyticsEnabled?: boolean;
-  /** Public username lookup (ODW_PUBLIC_LOOKUP=on). Absent: `/api/lookup/*` is not registered (404 like any path). */
-  lookup?: LookupService;
+  /** Public username lookup (ODW_PUBLIC_LOOKUP=on), one service per lane. Absent: `/api/lookup/*` is not registered (404 like any path). */
+  lookup?: LookupLanes;
   /** A public user's own sign-in access token, read server-side (app.ts `readOwnToken`); P2 refresh only. */
   readOwnToken?: (userId: string, providerId: string) => string | null;
 }
@@ -646,10 +646,11 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     publicRoutes({ db, now, publicOrigin: deps.publicOrigin, limiter: publicGuards.api, shareCache: publicGuards.shareCache, trustedProxies, ...reportBuild, ...reportDigest }),
   );
   // Public username lookup (ODW_PUBLIC_LOOKUP=on only): access.ts LOOKUP_API_ROUTES. Off registers nothing.
-  if (deps.lookup !== undefined) {
+  const lanes = lookupLanes(deps.lookup);
+  if (lanes.length > 0) {
     api.route(
       '/lookup',
-      lookupRoutes({ service: deps.lookup, limiter: new SlidingWindowLimiter(LOOKUP_LIMIT_PER_MIN, PUBLIC_WINDOW_MS, deps.clock ?? Date.now), trustedProxies }),
+      lookupRoutes({ services: lanes, limiter: new SlidingWindowLimiter(LOOKUP_LIMIT_PER_MIN, PUBLIC_WINDOW_MS, deps.clock ?? Date.now), trustedProxies }),
     );
   }
   owner.route('/reports', reportRoutes({ db, now, ...reportBuild }));
@@ -726,13 +727,12 @@ export function createApi(deps: ApiDeps): Hono<Env> {
         auditTombstone: audit.tombstone,
         logger,
         now: () => new Date(),
-        ...(deps.lookup !== undefined ? { ownSubject: (userId: string) => ownSubject(handle, deps.lookup!, userId) } : {}),
+        ...(lanes.length > 0 ? { ownSubject: (userId: string) => ownSubject(handle, lanes, userId) } : {}),
       }),
     );
     // P2 claimed reports: also only with the public lookup on (claims are of lookup subjects). access.ts
     // CLAIM_API_ROUTES; every handler is scoped to the session's own user id and own sign-in account.
-    const lookup = deps.lookup;
-    if (lookup !== undefined) {
+    if (lanes.length > 0) {
       const claims = createClaimStore(handle.sqlite);
       const sessionUser = (c: Context<Env>) => (c.get('session') as AuthSession).user.id;
       // Every claim action names the session's own user id, never the provider account id: the subject follows from
@@ -749,7 +749,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       me.post('/me/lookup-unblock', auditRoute(audit, (c) => ({ action: 'lookup.self_unblock', target: ownTarget(c) })));
       me.route(
         '/',
-        claimRoutes({ handle, claims, lookupStore: createLookupStore(handle.sqlite), lookup, readOwnToken: deps.readOwnToken, logger, now: () => new Date() }),
+        claimRoutes({ handle, claims, lookupStore: createLookupStore(handle.sqlite), lookups: lanes, readOwnToken: deps.readOwnToken, logger, now: () => new Date() }),
       );
       // The published page: no session, rate limited like the owner's public pages (access.ts USER_PAGE_API_ROUTES).
       api.route('/u', userPageRoutes({ claims, limiter: publicGuards.api, trustedProxies }));

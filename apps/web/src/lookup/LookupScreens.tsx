@@ -6,7 +6,7 @@ import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { track } from "../analytics";
 import { fetchLookup, type LookupAnswer } from "../api-client/lookup";
-import { LOOKUP_PROVIDER_IDS, providerLabel } from "../capability-presentation";
+import { lookupProviderIds, lookupProviderRules, providerLabel } from "../capability-presentation";
 import { ThemeMenu } from "../components/shell/ThemeMenu";
 import {
   Banner,
@@ -32,6 +32,7 @@ import {
   lookupYears,
   monthText,
   readLookupMarker,
+  readLookupProviders,
   unavailableMetricLabel,
   waitText,
 } from "./model";
@@ -69,7 +70,18 @@ function LookupHeader() {
  * What the fast report is, said on the form and under every report. `ownToken`: a claimed copy the account holder
  * refreshed with their own sign-in, which may count more than the public profile shows (it is never published).
  */
-function LaneNote({ ownToken = false }: { ownToken?: boolean }) {
+function LaneNote({ ownToken = false, events = false }: { ownToken?: boolean; events?: boolean }) {
+  if (events) {
+    return (
+      <p className="lookup-lane-note" data-lookup-basis="events">
+        {ownToken
+          ? "A fast report counted from the events the provider returned to your own sign-in. It can count activity your public profile does not show, so it stays private to you and cannot be published."
+          : "A fast report counted from the public events the provider shows for an account."}{" "}
+        Every figure is approximate: an event feed is not the provider's own total. It is not a full sync of commits and
+        it ranks no one.
+      </p>
+    );
+  }
   if (ownToken) {
     return (
       <p className="lookup-lane-note">
@@ -90,12 +102,16 @@ function LaneNote({ ownToken = false }: { ownToken?: boolean }) {
 /** /lookup: a username, a year, the bot check when the instance uses one. */
 export function LookupFormPage() {
   const marker = useMemo(() => readLookupMarker(), []);
-  const provider = LOOKUP_PROVIDER_IDS[0] ?? "";
+  // The lanes the server serves, in its order; one lane (the default) shows no provider choice.
+  const providers = useMemo(() => lookupProviderIds(readLookupProviders()), []);
+  const [provider, setProvider] = useState(providers[0] ?? "");
+  const rules = lookupProviderRules(provider);
   const navigate = useNavigate();
+  const providerId = useId();
   const loginId = useId();
   const yearId = useId();
   const errorId = useId();
-  const years = useMemo(() => lookupYears(), []);
+  const years = useMemo(() => lookupYears(new Date(), rules?.minYear), [rules]);
   const [login, setLogin] = useState("");
   const [year, setYear] = useState(years[0] ?? new Date().getUTCFullYear());
   const [token, setToken] = useState<string | null>(null);
@@ -108,9 +124,9 @@ export function LookupFormPage() {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const canonical = canonicalLookupLogin(login);
+    const canonical = canonicalLookupLogin(login, rules?.isLogin);
     if (canonical === null) {
-      setError("Enter a username: letters, digits and single hyphens, up to 39 characters.");
+      setError(`Enter a username: ${rules?.loginHint ?? "letters, digits and single hyphens, up to 39 characters"}.`);
       return;
     }
     if (marker.siteKey !== null && token === null) {
@@ -130,8 +146,34 @@ export function LookupFormPage() {
       <section className="public-hero">
         <h1 className="public-name">Look up a developer's year</h1>
         <LaneNote />
+        {providers.length > 1 && (
+          <p className="lookup-lane-note">Where a provider has no public totals, the report is counted from its public events and is approximate.</p>
+        )}
       </section>
       <form className="lookup-form" onSubmit={submit} noValidate aria-describedby={error !== null ? errorId : undefined}>
+        {providers.length > 1 && (
+          <div className="field">
+            <label htmlFor={providerId}>Code host</label>
+            <select
+              id={providerId}
+              name="provider"
+              value={provider}
+              onChange={(e) => {
+                const next = e.target.value;
+                const min = lookupProviderRules(next)?.minYear;
+                setProvider(next);
+                setError(null);
+                if (min !== undefined && year < min) setYear(new Date().getUTCFullYear());
+              }}
+            >
+              {providers.map((id) => (
+                <option key={id} value={id}>
+                  {providerLabel(id)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="field">
           <label htmlFor={loginId}>{providerLabel(provider)} username</label>
           <input
@@ -143,7 +185,7 @@ export function LookupFormPage() {
             maxLength={40}
             value={login}
             onChange={(e) => setLogin(e.target.value)}
-            aria-invalid={error !== null && canonicalLookupLogin(login) === null}
+            aria-invalid={error !== null && canonicalLookupLogin(login, rules?.isLogin) === null}
             {...(error !== null ? { "aria-errormessage": errorId } : {})}
           />
         </div>
@@ -182,10 +224,12 @@ export function LookupReportPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const marker = useMemo(() => readLookupMarker(), []);
+  const providers = useMemo(() => lookupProviderIds(readLookupProviders()), []);
+  const rules = lookupProviderRules(provider);
   const yearRaw = params.get("year");
-  const year = lookupYearParam(yearRaw);
-  const login = canonicalLookupLogin(rawLogin);
-  const known = LOOKUP_PROVIDER_IDS.includes(provider);
+  const year = lookupYearParam(yearRaw, new Date(), rules?.minYear);
+  const login = canonicalLookupLogin(rawLogin, rules?.isLogin);
+  const known = rules !== null && providers.includes(provider);
   const path = login !== null && year !== null ? lookupReportPath(provider, login, year) : "";
   const [view, setView] = useState<View>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -345,6 +389,7 @@ export function LookupReportPage() {
 }
 
 export function LookupReport({ report, stale, ownToken = false }: { report: LookupViewModel; stale: boolean; ownToken?: boolean }) {
+  if (report.basis !== undefined) return <EventsReport report={report} basis={report.basis} stale={stale} ownToken={ownToken} />;
   const c = report.contributions;
   const p = report.providerCounts;
   const name = report.providerName;
@@ -471,6 +516,158 @@ export function LookupReport({ report, stale, ownToken = false }: { report: Look
       <footer className="public-footer">
         <p>
           Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · public data only · <Link to="/lookup">New lookup</Link>
+        </p>
+      </footer>
+    </article>
+  );
+}
+
+const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/**
+ * A report counted from the provider's public event feed (`basis.kind === "events"`): every figure is labelled
+ * approximate, a cut-short feed reads "at least", a year past the provider's event retention says "No data", never 0,
+ * and neither a private count nor a repository list is drawn (the feed has neither).
+ */
+function EventsReport({ report, basis, stale, ownToken }: { report: LookupViewModel; basis: NonNullable<LookupViewModel["basis"]>; stale: boolean; ownToken: boolean }) {
+  const c = report.contributions;
+  const p = report.providerCounts;
+  const name = report.providerName;
+  const fetched = dayText(report.fetchedAt);
+  const through = report.period.complete ? null : lastDayText(report.period.endExclusive);
+  const count = (n: number) => NUMBER.format(n);
+  const state = (n: number) => (n === 0 ? ("zero" as const) : basis.partial ? ("partial" as const) : ("value" as const));
+  const labels = basis.countLabels;
+  const noDataTitle = `No data (${basis.retentionLabel})`;
+
+  return (
+    <article
+      className="public-page lookup-page"
+      data-lookup-state="ok"
+      data-stale={stale ? "true" : "false"}
+      data-lookup-basis="events"
+      data-lookup-nodata={basis.noData ? "true" : "false"}
+    >
+      <LookupHeader />
+      <section className="public-hero" aria-labelledby="lookup-name">
+        <h1 id="lookup-name" className="public-name">
+          {report.account.login}
+        </h1>
+        <p className="public-lede">
+          {basis.noData ? (
+            <>
+              {noDataTitle} for {report.year}
+            </>
+          ) : (
+            <>
+              {basis.partial ? "At least" : "About"} {count(c.total)} public {c.total === 1 ? "event" : "events"} in {report.year} (approximate)
+              {through !== null && <span className="lookup-through"> (through {through})</span>}
+            </>
+          )}
+        </p>
+        <p className="lookup-profile">
+          <a href={report.account.profileUrl} rel="noopener noreferrer nofollow" target="_blank" onClick={() => track("outbound_click", "provider")}>
+            Profile on {name}
+          </a>
+        </p>
+      </section>
+
+      {stale && (
+        <Banner tone="warning" title="Saved copy" data-lookup-stale="">
+          <p>
+            These numbers were read on <time dateTime={report.fetchedAt}>{fetched}</time>. A fresh read is not possible right now.
+          </p>
+        </Banner>
+      )}
+      <Banner tone="info" title="Fast report · public events">
+        <LaneNote ownToken={ownToken} events />
+        {basis.partial && !basis.noData && (
+          <p className="lookup-partial" data-lookup-partial="">
+            {name} returned more events than one lookup reads, so the feed was cut short: every figure is a lower bound.
+          </p>
+        )}
+        {basis.coverageStart !== null && !basis.noData && (
+          <p className="lookup-coverage" data-lookup-coverage="">
+            Events before {dayText(basis.coverageStart)} are not kept any more ({basis.retentionLabel}); the report starts there.
+          </p>
+        )}
+      </Banner>
+
+      {basis.noData ? (
+        <EmptyState title={noDataTitle}>
+          <p>
+            {name} no longer keeps events for {report.year}, so there is nothing to count. This is not a count of zero.
+          </p>
+        </EmptyState>
+      ) : (
+        <>
+          <InstrumentPanel
+            title="Public events"
+            meta={<span className="num">{report.year}</span>}
+            footnotes={
+              c.caveat !== null && (
+                <FootnoteList>
+                  <Footnote id="lookup-calendar" n={1}>
+                    {c.caveat}
+                  </Footnote>
+                </FootnoteList>
+              )
+            }
+          >
+            <ReadingRow label="Event readings">
+              <Reading
+                label={c.label}
+                value={count(c.total)}
+                detail="approximate"
+                state={state(c.total)}
+                {...(c.caveat !== null ? { footnoteRef: <FootnoteRef id="lookup-calendar" n={1} /> } : {})}
+              />
+              <Reading label="Active days" value={count(c.activeDays)} unit={c.activeDays === 1 ? "day" : "days"} state={state(c.activeDays)} />
+              <Reading label="Longest run of active days" value={count(c.longestStreak)} unit={c.longestStreak === 1 ? "day" : "days"} state={state(c.longestStreak)} />
+              {c.busiestDay !== null ? (
+                <Reading label="Busiest day" value={count(c.busiestDay.count)} detail={dayText(c.busiestDay.date)} state={state(c.busiestDay.count)} />
+              ) : (
+                <Reading label="Busiest day" value="0" state="zero" />
+              )}
+            </ReadingRow>
+          </InstrumentPanel>
+
+          <InstrumentPanel title="Counted from public events" meta={<span className="num">{report.year}</span>}>
+            <ReadingRow label="Counts from public events">
+              <Reading label={capitalize(labels.commits[1])} value={count(p.commits.value)} detail="approximate" state={state(p.commits.value)} />
+              <Reading label={capitalize(labels.pullRequests[1])} value={count(p.pullRequests.value)} detail="approximate" state={state(p.pullRequests.value)} />
+              <Reading label={capitalize(labels.reviews[1])} value={count(p.reviews.value)} detail="approximate" state={state(p.reviews.value)} />
+              <Reading label={capitalize(labels.issues[1])} value={count(p.issues.value)} detail="approximate" state={state(p.issues.value)} />
+            </ReadingRow>
+          </InstrumentPanel>
+
+          <div className="public-tables lookup-tables">
+            <RuledTable
+              caption="Public events by month"
+              captionVisible
+              columns={[
+                { key: "month", header: "Month" },
+                { key: "count", header: "Events", numeric: true },
+              ]}
+              rows={c.byMonth.map((m) => ({ month: monthText(m.month), count: count(m.count) }))}
+              rowKey={(_, i) => i}
+            />
+          </div>
+        </>
+      )}
+
+      <InstrumentPanel title="Not in a fast report">
+        <p>The public event feed does not carry these, and a lookup does not sync the account's history:</p>
+        <ul className="lookup-unavailable">
+          {report.unavailable.map((m) => (
+            <li key={m}>{unavailableMetricLabel(m)}</li>
+          ))}
+        </ul>
+      </InstrumentPanel>
+
+      <footer className="public-footer">
+        <p>
+          Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · public events only · <Link to="/lookup">New lookup</Link>
         </p>
       </footer>
     </article>

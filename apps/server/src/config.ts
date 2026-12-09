@@ -473,6 +473,11 @@ export interface LookupConfig {
   turnstile: { siteKey: string; secretKey: string } | null;
   /** ODW_LOOKUP_DAILY_LIMIT: cold lookups per day across all clients. */
   dailyLimit: number;
+  /**
+   * ODW_GITLAB_LOOKUP=on: a second lookup lane for gitlab.com usernames, read from the public event feed without any
+   * token (default off: the lookup stays GitHub-only, exactly as before). Present only when on.
+   */
+  gitlab?: true;
 }
 
 function blank(v: string | undefined): string | undefined {
@@ -520,5 +525,7 @@ export function loadLookupConfig(env: NodeJS.ProcessEnv, config: Pick<ServerConf
     }
     dailyLimit = n;
   }
-  return { token, turnstile, dailyLimit };
+  const gitlabMode = (blank(env['ODW_GITLAB_LOOKUP']) ?? 'off').toLowerCase();
+  if (gitlabMode !== 'on' && gitlabMode !== 'off') throw new ConfigError('ODW_GITLAB_LOOKUP must be one of on, off');
+  return { token, turnstile, dailyLimit, ...(gitlabMode === 'on' ? { gitlab: true as const } : {}) };
 }
