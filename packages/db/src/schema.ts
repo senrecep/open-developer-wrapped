@@ -1459,3 +1459,115 @@ export const auditIpRaw = sqliteTable(
   },
   (t) => [index('audit_ip_raw_ts_idx').on(t.ts), instantCheck('audit_ip_raw_instants_check', [t.ts])],
 );
+
+// ---------------------------------------------------------------------------------------------------------------
+// Public lookup (P1 fast lane, ODW_PUBLIC_LOOKUP; empty while the flag is off)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Largest stored lookup payload (characters of JSON). The fetcher's response cap keeps real payloads far below it. */
+export const LOOKUP_PAYLOAD_MAX_CHARS = 262_144;
+/** What a login resolved to: a user account, no account, or an organization (not looked up). */
+export const LOOKUP_LOGIN_KINDS = ['user', 'unknown', 'organization'] as const;
+export type LookupLoginKind = (typeof LOOKUP_LOGIN_KINDS)[number];
+/** Why a subject is blocked from public lookups. */
+export const LOOKUP_BLOCK_REASONS = ['subject_request', 'operator'] as const;
+export type LookupBlockReason = (typeof LOOKUP_BLOCK_REASONS)[number];
+
+/**
+ * Login → provider account resolution of the public lookup, keyed by the lower-cased login. `external_id` is the
+ * provider's numeric account id, NULL for an `unknown` login (negative cache). Rows expire (`expires_at`) and are
+ * pruned; the table is capped by the lookup store. Public provider data only; not exported.
+ */
+export const lookupLogin = sqliteTable(
+  'lookup_login',
+  {
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    login: text('login').notNull(),
+    kind: text('kind', { enum: LOOKUP_LOGIN_KINDS }).notNull(),
+    externalId: text('external_id'),
+    resolvedAt: text('resolved_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.instance, t.login] }),
+    index('lookup_login_external_idx').on(t.provider, t.instance, t.externalId),
+    index('lookup_login_expires_idx').on(t.expiresAt),
+    check('lookup_login_kind_check', inList(t.kind, LOOKUP_LOGIN_KINDS)),
+    check('lookup_login_external_check', sql`(${t.kind} = 'unknown') = (${t.externalId} IS NULL)`),
+    check('lookup_login_login_check', sql`${t.login} = lower(${t.login}) AND length(${t.login}) BETWEEN 1 AND 39`),
+    instantCheck('lookup_login_instants_check', [t.resolvedAt, t.expiresAt]),
+  ],
+);
+
+/**
+ * Aggregate report of one public account for one year (the fast lane's only stored data), keyed by the provider's
+ * numeric account id, never by the login. `payload_json` is the allow-listed view model, capped in size. Fresh until
+ * `fresh_until`, served as stale until `stale_until`, then pruned.
+ */
+export const lookupSnapshot = sqliteTable(
+  'lookup_snapshot',
+  {
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    externalId: text('external_id').notNull(),
+    year: integer('year').notNull(),
+    scope: text('scope').notNull(),
+    login: text('login').notNull(),
+    schemaVersion: integer('schema_version').notNull(),
+    payloadJson: text('payload_json').notNull(),
+    etag: text('etag').notNull(),
+    fetchedAt: text('fetched_at').notNull(),
+    freshUntil: text('fresh_until').notNull(),
+    staleUntil: text('stale_until').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.instance, t.externalId, t.year, t.scope] }),
+    index('lookup_snapshot_stale_idx').on(t.staleUntil),
+    check('lookup_snapshot_scope_check', inList(t.scope, ['aggregate'])),
+    check(
+      'lookup_snapshot_payload_check',
+      sql`json_valid(${t.payloadJson}) AND length(${t.payloadJson}) <= ${sql.raw(String(LOOKUP_PAYLOAD_MAX_CHARS))}`,
+    ),
+    instantCheck('lookup_snapshot_instants_check', [t.fetchedAt, t.freshUntil, t.staleUntil]),
+  ],
+);
+
+/**
+ * Accounts that must never be looked up (opt-out), keyed by the provider's numeric account id so a rename does not
+ * lift the block. A blocked account gets the same answer as an unknown login. Kept by a `data` wipe.
+ */
+export const lookupBlock = sqliteTable(
+  'lookup_block',
+  {
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    externalId: text('external_id').notNull(),
+    reason: text('reason', { enum: LOOKUP_BLOCK_REASONS }).notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.instance, t.externalId] }),
+    check('lookup_block_reason_check', inList(t.reason, LOOKUP_BLOCK_REASONS)),
+    instantCheck('lookup_block_instants_check', [t.createdAt]),
+  ],
+);
+
+/**
+ * Fixed-window counters of the public lookup (per keyed client hash, global, per-login cooldown). They live in the
+ * database so a restart does not reset them. `key` never holds a raw address. Expired rows are pruned.
+ */
+export const lookupQuota = sqliteTable(
+  'lookup_quota',
+  {
+    key: text('key').primaryKey(),
+    windowStart: text('window_start').notNull(),
+    count: integer('count').notNull(),
+    expiresAt: text('expires_at').notNull(),
+  },
+  (t) => [
+    index('lookup_quota_expires_idx').on(t.expiresAt),
+    check('lookup_quota_count_check', sql`${t.count} >= 0`),
+    instantCheck('lookup_quota_instants_check', [t.windowStart, t.expiresAt]),
+  ],
+);

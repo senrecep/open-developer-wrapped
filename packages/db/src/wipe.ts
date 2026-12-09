@@ -59,8 +59,11 @@ export interface DeleteEverythingOptions {
 export const WIPE_SCOPES = ['instance', 'data'] as const;
 export type WipeScope = (typeof WIPE_SCOPES)[number];
 
-/** Tables a `data` wipe keeps in addition to {@link KEPT_TABLES}: accounts, their credentials and instance settings. */
-const ACCOUNT_TABLES = ['user', 'session', 'account', 'verification', 'passkey', 'step_up_token', 'app_settings', 'rate_limit'];
+/**
+ * Tables a `data` wipe keeps in addition to {@link KEPT_TABLES}: accounts, their credentials, instance settings, and the
+ * public lookup's opt-out list (a data wipe must not lift anybody's opt-out).
+ */
+const ACCOUNT_TABLES = ['user', 'session', 'account', 'verification', 'passkey', 'step_up_token', 'app_settings', 'rate_limit', 'lookup_block'];
 
 function ephemeralTombstone(): (accountId: string) => string {
   const key = randomBytes(32);

@@ -221,3 +221,12 @@ export {
   type OAuthTokenRowRecord,
   type UnusedOAuthToken,
 } from './oauth-account-tokens.js';
+export {
+  LOOKUP_CAPS,
+  createLookupStore,
+  type LookupLoginRow,
+  type LookupQuotaHit,
+  type LookupSnapshotRow,
+  type LookupStore,
+  type LookupSubjectKey,
+} from './lookup.js';
