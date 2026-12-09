@@ -325,6 +325,28 @@ describe('self opt-out from the public lookup', () => {
     expect(refused.status).toBe(403);
     expect(count(w, 'SELECT count(*) AS n FROM lookup_block WHERE external_id = ?', OCTOCAT_ID)).toBe(1);
   });
+
+  it('an account that opted out before claiming cannot claim (docs/privacy.md); lift, look up, claim, opt out again keeps the page', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    // The opt-out deletes the cached public report, so there is nothing to copy: no claim from stale data.
+    await w.h.post('/api/me/lookup-block', {}, alice.jar);
+    const refused = await w.h.post('/api/me/claim', {}, alice.jar);
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toEqual({ error: 'no_report' });
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim')).toBe(0);
+    // The documented way back: lift the opt-out, look the account up once, claim and publish, then opt out again.
+    await w.h.post('/api/me/lookup-unblock', {}, alice.jar);
+    w.clock.t += 24 * 3600_000;
+    await lookupAlice(w);
+    expect((await w.h.post('/api/me/claim', {}, alice.jar)).status).toBe(200);
+    const { slug } = (await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).json()) as { slug: string };
+    expect(await (await w.h.post('/api/me/lookup-block', {}, alice.jar)).json()).toEqual({ lookupBlock: 'self' });
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(200);
+    w.clock.t += 24 * 3600_000;
+    expect((await w.h.get(`/api/lookup/${P}/octocat?year=${YEAR}`)).status).toBe(404);
+  });
 });
 
 describe('export and delete', () => {
