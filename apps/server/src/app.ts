@@ -17,6 +17,7 @@ import { mountSpa } from './http/spa.js';
 import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
 import type { Logger } from './logger.js';
 import type { LookupService } from './lookup/types.js';
+import { providerDisplayLabel } from './providers.js';
 import type { SetupToken } from './setup-token.js';
 
 export type { KeyInfo, P2Deps } from './http/api.js';
@@ -49,6 +50,11 @@ export interface AppDeps {
    * and the v1.2.5 Content-Security-Policy.
    */
   lookup?: LookupService;
+  /**
+   * Reads a public user's own sealed sign-in access token for a provider (connections/login-tokens.ts), for the P2
+   * refresh of their claimed report. Server-side only: the token goes to the provider request and nowhere else.
+   */
+  readOwnToken?: (userId: string, providerId: string) => string | null;
 }
 
 /**
@@ -108,6 +114,9 @@ export function createApp(deps: AppDeps): Hono {
   mountSpa(app, config.webDist, {
     analytics: deps.analytics !== undefined,
     ...(deps.lookup !== undefined ? { lookup: { turnstileSiteKey: deps.lookup.turnstileSiteKey } } : {}),
+    ...(deps.auth.socialProviderIds.length > 0
+      ? { signIn: { providers: deps.auth.socialProviderIds.map((id) => ({ id, name: providerDisplayLabel(id) })), claims: deps.lookup !== undefined } }
+      : {}),
     publicPageMeta: (slug) => {
       const pub = readPublicShare(deps.handle.db, slug, now(), shareDeps, publicGuards.shareCache);
       if (pub.status !== 'ok') return undefined;

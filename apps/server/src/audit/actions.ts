@@ -28,6 +28,19 @@ export const AUDIT_ACTIONS = [
   /** An account blocked from the public lookup (`odw lookup block`): its cached data is deleted. */
   'lookup.block',
   'lookup.unblock',
+  /** P2: a public user claims the lookup subject that is their own sign-in account (target: the subject's id). */
+  'lookup.claim',
+  'lookup.unclaim',
+  /** P2: a claimed report fetched with the user's own read-only sign-in token (`started` before the provider call). */
+  'lookup.refresh',
+  /** P2: a claimed report published at `/u/<slug>`, or unpublished. */
+  'lookup.publish',
+  'lookup.unpublish',
+  /** P2: the account holder opts their own account out of the public lookup, or lifts their own opt-out. */
+  'lookup.self_block',
+  'lookup.self_unblock',
+  /** A public user deletes their own account (`/api/me/delete`); the owner's instance wipe is `account.delete_everything`. */
+  'account.delete',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -55,6 +68,8 @@ const oneOf =
 /** Lower-case slugs only (provider and auth method ids): mixed-case or long strings, like tokens, never pass. */
 const SLUG = /^[a-z][a-z0-9_-]{0,31}$/;
 const slug: Check = (v) => typeof v === 'string' && SLUG.test(v);
+/** A report year (four digits, as the year path parameter): never free text. */
+const year: Check = (v) => typeof v === 'string' && /^\d{4}$/.test(v);
 
 /** Per action, the detail keys kept and the values each accepts. */
 export const AUDIT_DETAIL_ALLOW_LIST: Readonly<Record<AuditAction, Readonly<Record<string, Check>>>> = {
@@ -74,6 +89,14 @@ export const AUDIT_DETAIL_ALLOW_LIST: Readonly<Record<AuditAction, Readonly<Reco
   'lookup.cold': {},
   'lookup.block': { reason: oneOf('subject_request', 'operator') },
   'lookup.unblock': {},
+  'lookup.claim': {},
+  'lookup.unclaim': {},
+  'lookup.refresh': { year },
+  'lookup.publish': { year },
+  'lookup.unpublish': { year },
+  'lookup.self_block': {},
+  'lookup.self_unblock': {},
+  'account.delete': {},
 };
 
 /** The allow-listed part of `detail` for `action` as JSON text, or null when nothing is left. */

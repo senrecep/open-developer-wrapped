@@ -1,9 +1,9 @@
 // Server-side read of a user's OAuth sign-in token (P1.5-e). The only place a sealed `account` token is opened; the
 // plaintext goes to the caller's outbound provider request and is never logged, returned over HTTP or set in a cookie.
-// Each read stamps `token_last_used_at`, which the 90-day unused-token sweep reads. No server code calls
-// createLoginTokenReader yet (nothing makes provider requests with a sign-in token), so `token_last_used_at` stays
-// unset on every row until a caller exists; the sweep then measures from the last write (`updated_at`, which each
-// sign-in rewrites), i.e. a public user's tokens go after 90 days without a sign-in.
+// Each read stamps `token_last_used_at`, which the 90-day unused-token sweep reads. The one caller is the P2 refresh
+// of a public user's claimed report (bootstrap.ts `readOwnToken`, only with the public lookup and OAuth sign-in on);
+// a user who never refreshes keeps `token_last_used_at` unset, and the sweep then measures from the last write
+// (`updated_at`, which each sign-in rewrites).
 import {
   clearUnusedOAuthToken,
   listUnusedOAuthTokens,

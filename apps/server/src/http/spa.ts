@@ -39,6 +39,12 @@ export interface SpaOptions {
    * only with it), and `/lookup` pages are `X-Robots-Tag: noindex`. Absent (the default) changes nothing.
    */
   lookup?: { turnstileSiteKey: string | null };
+  /**
+   * OAuth sign-in configured (P2): every served `index.html` carries {@link signInMeta}, the only source of the
+   * sign-in buttons of the web client (no provider list is built into the bundle); `claims` adds the claimed-report
+   * pages (`/me`, `/u/:slug`), which are `X-Robots-Tag: noindex`. Absent (the default) changes nothing.
+   */
+  signIn?: { providers: readonly { id: string; name: string }[]; claims: boolean };
 }
 
 /** Marker telling the web client that the first-party analytics beacon `/_e` is on. */
@@ -56,6 +62,15 @@ export function lookupMeta(turnstileSiteKey: string | null): string {
   const key = turnstileSiteKey === null ? '' : ` data-turnstile-sitekey="${escapeHtml(turnstileSiteKey)}"`;
   return `<meta name="odw-lookup" content="on"${key} />`;
 }
+
+/** Marker naming the configured OAuth sign-in providers (id and display name) and whether claims are on. */
+export function signInMeta(signIn: NonNullable<SpaOptions['signIn']>): string {
+  const providers = escapeHtml(JSON.stringify(signIn.providers.map((p) => ({ id: p.id, name: p.name }))));
+  return `<meta name="odw-sign-in" content="on" data-providers="${providers}" data-claims="${signIn.claims ? 'on' : 'off'}" />`;
+}
+
+/** Path prefix of a public user's published report page (P2). */
+export const USER_PAGE_PREFIX = '/u/';
 
 /** `html` with `tag` in its head (a document without a head gets one). */
 function withHeadTag(html: string, tag: string): string {
@@ -129,15 +144,20 @@ const MISSING_UI = 'Web UI not found: build apps/web or set ODW_WEB_DIST';
 export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): void {
   const indexPath = join(webDist, 'index.html');
   const lookup = options.lookup;
+  const signIn = options.signIn;
   const page = (html: string): string => {
-    const marked = options.analytics === true ? withAnalyticsMeta(html) : html;
-    return lookup !== undefined ? withHeadTag(marked, lookupMeta(lookup.turnstileSiteKey)) : marked;
+    let marked = options.analytics === true ? withAnalyticsMeta(html) : html;
+    if (lookup !== undefined) marked = withHeadTag(marked, lookupMeta(lookup.turnstileSiteKey));
+    return signIn !== undefined ? withHeadTag(marked, signInMeta(signIn)) : marked;
   };
-  const marks = options.analytics === true || lookup !== undefined;
+  const marks = options.analytics === true || lookup !== undefined || signIn !== undefined;
 
   app.on(['GET', 'HEAD'], '*', async (c, next) => {
     if (isHiddenPath(c.req.path)) return c.text('Not Found', 404);
     if (lookup !== undefined && (c.req.path === LOOKUP_PAGE_PREFIX || c.req.path.startsWith(`${LOOKUP_PAGE_PREFIX}/`))) {
+      c.header('X-Robots-Tag', 'noindex');
+    }
+    if (signIn?.claims === true && (c.req.path === '/me' || c.req.path.startsWith('/me/') || c.req.path.startsWith(USER_PAGE_PREFIX))) {
       c.header('X-Robots-Tag', 'noindex');
     }
     // With analytics or the lookup on, the static handler must not serve index.html unmarked: the root and the file

@@ -17,6 +17,7 @@ import {
   LOOKUP_PROVIDER,
   canonicalLogin,
   fetchPublicContributions,
+  OWN_TOKEN_SCOPES,
   publicProfileUrl,
   type LookupBudget,
   type PublicLookupResult,
@@ -27,7 +28,7 @@ import { GateFullError, LruCache } from '../http/public-rate-limit.js';
 import type { Logger } from '../logger.js';
 import type { TurnstileVerifier } from './turnstile.js';
 import { plausibleTurnstileToken, TURNSTILE_TIMEOUT_MS } from './turnstile.js';
-import type { LookupOutcome, LookupRequest, LookupService } from './types.js';
+import type { LookupOutcome, LookupRequest, LookupService, OwnFetchOutcome, OwnFetchRequest } from './types.js';
 
 export interface LookupLimits {
   perClientPerDay: number;
@@ -204,7 +205,8 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     }
   }
 
-  function store200(login: string, year: number, at: Date, r: Extract<PublicLookupResult, { kind: 'ok' }>): ColdOutcome {
+  /** The allow-listed view model of a provider answer, as stored and served. */
+  function project(r: Extract<PublicLookupResult, { kind: 'ok' }>, year: number, at: Date): { payloadJson: string; etag: string; fetchedAt: string } {
     const fetchedAt = at.toISOString();
     const a = r.aggregate;
     const view = buildLookupViewModel({
@@ -234,6 +236,11 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     });
     const payloadJson = JSON.stringify(view);
     const etag = lookupEtag(payloadJson);
+    return { payloadJson, etag, fetchedAt };
+  }
+
+  function store200(login: string, year: number, at: Date, r: Extract<PublicLookupResult, { kind: 'ok' }>): ColdOutcome {
+    const { payloadJson, etag, fetchedAt } = project(r, year, at);
     const current = year >= at.getUTCFullYear();
     const staleUntil = plus(at, current ? limits.currentStaleMs : limits.pastYearMs);
     // The login -> account mapping lives only as long as a current-year snapshot is fresh: a login can be renamed
@@ -335,9 +342,42 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
 
   return {
     provider: LOOKUP_PROVIDER.provider,
+    instance: LOOKUP_PROVIDER.instance,
     turnstileSiteKey: deps.turnstile?.siteKey ?? null,
     canonicalLogin,
     years: () => ({ min: LOOKUP_MIN_YEAR, max: now().getUTCFullYear() }),
+
+    async fetchOwn(req: OwnFetchRequest): Promise<OwnFetchOutcome> {
+      const at = now();
+      const key = `own:${req.externalId}`;
+      const until = cooldown.get(key);
+      if (until !== undefined && until > at.getTime()) return { kind: 'rate_limited', retryAfterSeconds: Math.ceil((until - at.getTime()) / 1000) };
+      cooldown.set(key, at.getTime() + limits.cooldownMs);
+      const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
+      let r: PublicLookupResult;
+      try {
+        // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
+        // lookup and never written to the public cache (the caller stores it on the user's own claim only).
+        r = await fetchPublicContributions({ http: deps.http, token: req.token, login: req.login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+      } catch {
+        return { kind: 'unavailable' };
+      }
+      switch (r.kind) {
+        case 'ok':
+          // The login may have been renamed and reused: only the account the claim names is accepted.
+          if (r.externalId !== req.externalId) return { kind: 'mismatch' };
+          return { kind: 'ok', login: r.login, ...project(r, req.year, at) };
+        case 'not_found':
+        case 'organization':
+          return { kind: 'mismatch' };
+        case 'rate_limited':
+          return { kind: 'rate_limited', retryAfterSeconds: r.retryAfterSeconds };
+        case 'unauthorized':
+          return { kind: 'refused' };
+        default:
+          return { kind: 'unavailable' };
+      }
+    },
 
     async lookup(req: LookupRequest): Promise<LookupOutcome> {
       const { login, year } = req;

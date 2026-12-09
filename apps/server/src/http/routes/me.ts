@@ -1,7 +1,7 @@
 // A public user's own account (P1.5-e): export of their own rows, sign-out of their other sessions, and self-delete.
 // Mounted only when OAuth sign-in is configured (no public user can exist otherwise), behind a signed-in guard that
 // admits any role. Every handler is scoped to the session's user id; the owner uses /api/account instead.
-import { countOtherSessions, deleteUserAccount, OwnerAccountDeleteError, type DatabaseHandle } from '@odw/db';
+import { countOtherSessions, createClaimStore, deleteUserAccount, OwnerAccountDeleteError, type ClaimSubject, type DatabaseHandle } from '@odw/db';
 import { Hono, type Context } from 'hono';
 import type { Logger } from '../../logger.js';
 import type { ApiEnv } from '../env.js';
@@ -19,6 +19,8 @@ export interface MeRouteDeps {
   auditTombstone?: (accountId: string) => string;
   logger: Logger;
   now: () => Date;
+  /** P2 (OAuth sign-in and the public lookup on): the session user's own lookup subject, for the export's opt-out state. */
+  ownSubject?: (userId: string) => ClaimSubject | null;
 }
 
 function iso(ms: number | null): string | null {
@@ -29,7 +31,7 @@ function iso(ms: number | null): string | null {
  * The user's own rows as an allow-list projection: no token, password, session token, key material or other user's
  * data. Exported for the projection test.
  */
-export function userExport(handle: DatabaseHandle, userId: string) {
+export function userExport(handle: DatabaseHandle, userId: string, subject: ClaimSubject | null = null) {
   const user = handle.sqlite.prepare('SELECT id, name, role, created_at AS createdAt FROM "user" WHERE id = ?').get(userId) as
     | { id: string; name: string; role: string; createdAt: number }
     | undefined;
@@ -46,7 +48,31 @@ export function userExport(handle: DatabaseHandle, userId: string) {
     }>
   ).map((p) => ({ name: p.name, createdAt: iso(p.createdAt) }));
   const sessions = (handle.sqlite.prepare('SELECT count(*) AS n FROM session WHERE user_id = ?').get(userId) as { n: number }).n;
-  return { user: { id: user.id, name: user.name, role: user.role, createdAt: iso(user.createdAt) }, signIns, passkeys, sessions };
+  const base = { user: { id: user.id, name: user.name, role: user.role, createdAt: iso(user.createdAt) }, signIns, passkeys, sessions };
+  // P2: the claimed report (claim, per-year source/fetch/publication; the report data itself is the public view model
+  // the user can read at /api/me/report/:year) and the own-account opt-out. Absent unless the claim tables hold rows
+  // for this user or the caller passed the user's own subject.
+  const claims = createClaimStore(handle.sqlite);
+  const claim = claims.get(userId);
+  const own = subject ?? claim;
+  if (claim === null && own === null) return base;
+  return {
+    ...base,
+    claim:
+      claim === null
+        ? null
+        : {
+            login: claim.login,
+            createdAt: claim.createdAt,
+            reports: claims.reports(userId).map((r) => ({
+              year: r.year,
+              source: r.source,
+              fetchedAt: r.fetchedAt,
+              publication: r.slug === null ? null : { slug: r.slug, path: `/u/${r.slug}`, publishedAt: r.publishedAt },
+            })),
+          },
+    lookupBlock: own === null ? null : claims.blockState(own),
+  };
 }
 
 export function meRoutes(deps: MeRouteDeps): Hono<ApiEnv> {
@@ -60,7 +86,8 @@ export function meRoutes(deps: MeRouteDeps): Hono<ApiEnv> {
     if (isReauthFailure(body)) return reauthFailureResponse(c, body);
     const verdict = await deps.verifyReauth(c, body.password);
     if (verdict !== 'ok') return reauthFailureResponse(c, verdict);
-    const data = userExport(handle, c.get('session').user.id);
+    const sessionUser = c.get('session').user.id;
+    const data = userExport(handle, sessionUser, deps.ownSubject?.(sessionUser) ?? null);
     if (data === null) return c.json({ error: 'not_found' }, 404);
     logger.info({ event: 'account.user_exported' }, 'account export');
     c.header('Content-Disposition', 'attachment; filename="odw-account.json"');

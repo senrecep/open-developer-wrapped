@@ -6,7 +6,7 @@ import { createFakeClock } from '@odw/provider-sdk/testkit';
 import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { canonicalLogin, fetchPublicContributions, grantedScopes, lookupRange, publicProfileUrl } from './lookup.js';
+import { canonicalLogin, fetchPublicContributions, grantedScopes, lookupRange, OWN_TOKEN_SCOPES, publicProfileUrl } from './lookup.js';
 
 const TOKEN = ['synthetic', randomBytes(12).toString('hex')].join('-');
 const NOW = new Date('2026-06-15T10:00:00.000Z');
@@ -173,6 +173,17 @@ describe('token scopes', () => {
   it('discards the answer of a token with scopes, whatever the status', async () => {
     expect(await run(fake({ headers: { 'x-oauth-scopes': 'read:user' }, bodyText: userBody() }))).toEqual({ kind: 'unauthorized', reason: 'scoped' });
     expect(await run(fake({ status: 429, headers: { 'x-oauth-scopes': 'repo' } }))).toEqual({ kind: 'unauthorized', reason: 'scoped' });
+  });
+
+  it('accepts exactly the own-token scope when asked, and still refuses any wider scope', async () => {
+    const own = (http: HttpClient) =>
+      fetchPublicContributions({ http, token: TOKEN, login: 'octocat', year: 2026, now: NOW, signal: new AbortController().signal, allowedScopes: OWN_TOKEN_SCOPES });
+    const ok = await own(fake({ headers: { 'x-oauth-scopes': 'read:user' }, bodyText: userBody() }));
+    expect(ok.kind).toBe('ok');
+    // The private-repository filter still applies to an own token.
+    expect(ok.kind === 'ok' && ok.aggregate.topRepositories.map((r) => r.nameWithOwner)).not.toContain('example-org/secret');
+    expect(await own(fake({ headers: { 'x-oauth-scopes': 'read:user, repo' }, bodyText: userBody() }))).toEqual({ kind: 'unauthorized', reason: 'scoped' });
+    expect(await own(fake({ headers: { 'x-oauth-scopes': 'user' }, bodyText: userBody() }))).toEqual({ kind: 'unauthorized', reason: 'scoped' });
   });
 
   describe('through the real transport (MSW)', () => {

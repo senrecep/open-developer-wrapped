@@ -17,6 +17,9 @@ export const LOOKUP_LABELS = {
 } as const;
 
 /** First year a contribution calendar can hold data. */
+/** The only scope a user's own sign-in token may carry when it refreshes their claimed report (P2). */
+export const OWN_TOKEN_SCOPES: readonly string[] = ['read:user'];
+
 export const LOOKUP_MIN_YEAR = 2008;
 /** Public repositories kept from the provider's per-repository list (private ones are dropped first). */
 export const LOOKUP_TOP_REPOSITORIES = 5;
@@ -157,8 +160,13 @@ export type PublicLookupResult =
 
 export interface PublicLookupRequest {
   http: HttpClient;
-  /** Instance-level read-only token. */
+  /** Instance-level read-only token, or (with {@link OWN_TOKEN_SCOPES}) the account holder's own sign-in token. */
   token: string;
+  /**
+   * Scopes the token may carry. Default: none (the instance token must be unscoped). A user's own sign-in token is
+   * requested with `read:user` only; it may pass exactly that. Any other scope (`repo` above all) is refused unread.
+   */
+  allowedScopes?: readonly string[];
   /** Canonical login (see {@link canonicalLogin}). */
   login: string;
   year: number;
@@ -244,7 +252,8 @@ export async function fetchPublicContributions(req: PublicLookupRequest): Promis
 
   // A token with any scope is refused before anything of the response is read: the lookup must see only what GitHub
   // shows an anonymous visitor, and a scoped token can add private contributions to the counts.
-  if (grantedScopes(res).length > 0) return { kind: 'unauthorized', reason: 'scoped' };
+  const allowed = req.allowedScopes ?? [];
+  if (grantedScopes(res).some((s) => !allowed.includes(s))) return { kind: 'unauthorized', reason: 'scoped' };
   const budget = headerBudget(res);
   if (res.status === 401) return { kind: 'unauthorized', reason: 'refused' };
   if (res.status === 429 || (res.status === 403 && (header(res, 'x-ratelimit-remaining') === 0 || res.headers['retry-after'] !== undefined))) {

@@ -1,6 +1,16 @@
 import { rethrowAuthBusy } from '../db-busy.js';
 import { getConnInfo } from '@hono/node-server/conninfo';
-import { anyPasskeyEnrolled, deleteVerifications, ping, setupState, users, verificationLive, type DatabaseHandle } from '@odw/db';
+import {
+  anyPasskeyEnrolled,
+  createClaimStore,
+  createLookupStore,
+  deleteVerifications,
+  ping,
+  setupState,
+  users,
+  verificationLive,
+  type DatabaseHandle,
+} from '@odw/db';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -34,6 +44,7 @@ import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createPublicGuards, PUBLIC_WINDOW_MS, SlidingWindowLimiter, type PublicGuards } from './public-rate-limit.js';
 import type { LookupService } from '../lookup/types.js';
 import { createReauthVerifier } from './reauth.js';
+import { claimRoutes, ownSubject, userPageRoutes } from './routes/claims.js';
 import { meRoutes } from './routes/me.js';
 import { ownerHealthRoutes } from './routes/owner-health.js';
 import { accountRoutes } from './routes/account.js';
@@ -97,6 +108,8 @@ export interface ApiDeps {
   analyticsEnabled?: boolean;
   /** Public username lookup (ODW_PUBLIC_LOOKUP=on). Absent: `/api/lookup/*` is not registered (404 like any path). */
   lookup?: LookupService;
+  /** A public user's own sign-in access token, read server-side (app.ts `readOwnToken`); P2 refresh only. */
+  readOwnToken?: (userId: string, providerId: string) => string | null;
 }
 
 export interface LifecycleDeps {
@@ -701,7 +714,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     const me = new Hono<Env>();
     me.post('/me/export', auditRoute(audit, { action: 'account.export' }));
     me.post('/me/sessions/revoke-others', auditRoute(audit, { action: 'settings.change', detail: { setting: 'sessions' } }));
-    me.post('/me/delete', auditRoute(audit, (c) => ({ action: 'account.delete_everything', target: { kind: 'user', id: (c.get('session') as AuthSession).user.id } })));
+    me.post('/me/delete', auditRoute(audit, (c) => ({ action: 'account.delete', target: { kind: 'user', id: (c.get('session') as AuthSession).user.id } })));
     me.route(
       '/',
       meRoutes({
@@ -713,8 +726,31 @@ export function createApi(deps: ApiDeps): Hono<Env> {
         auditTombstone: audit.tombstone,
         logger,
         now: () => new Date(),
+        ...(deps.lookup !== undefined ? { ownSubject: (userId: string) => ownSubject(handle, deps.lookup!, userId) } : {}),
       }),
     );
+    // P2 claimed reports: also only with the public lookup on (claims are of lookup subjects). access.ts
+    // CLAIM_API_ROUTES; every handler is scoped to the session's own user id and own sign-in account.
+    const lookup = deps.lookup;
+    if (lookup !== undefined) {
+      const claims = createClaimStore(handle.sqlite);
+      const sessionUser = (c: Context<Env>) => (c.get('session') as AuthSession).user.id;
+      const subjectTarget = (c: Context<Env>) => ({ kind: 'lookup_subject' as const, id: ownSubject(handle, lookup, sessionUser(c))?.externalId ?? null });
+      const yearDetail = (c: Context<Env>) => ({ year: c.req.param('year') });
+      me.post('/me/claim', auditRoute(audit, (c) => ({ action: 'lookup.claim', target: subjectTarget(c) })));
+      me.post('/me/unclaim', auditRoute(audit, (c) => ({ action: 'lookup.unclaim', target: { kind: 'user', id: sessionUser(c) } })));
+      me.post('/me/report/:year/refresh', auditRoute(audit, (c) => ({ action: 'lookup.refresh', target: subjectTarget(c), detail: yearDetail(c) })));
+      me.post('/me/report/:year/publish', auditRoute(audit, (c) => ({ action: 'lookup.publish', target: { kind: 'user', id: sessionUser(c) }, detail: yearDetail(c) })));
+      me.post('/me/report/:year/unpublish', auditRoute(audit, (c) => ({ action: 'lookup.unpublish', target: { kind: 'user', id: sessionUser(c) }, detail: yearDetail(c) })));
+      me.post('/me/lookup-block', auditRoute(audit, (c) => ({ action: 'lookup.self_block', target: subjectTarget(c) })));
+      me.post('/me/lookup-unblock', auditRoute(audit, (c) => ({ action: 'lookup.self_unblock', target: subjectTarget(c) })));
+      me.route(
+        '/',
+        claimRoutes({ handle, claims, lookupStore: createLookupStore(handle.sqlite), lookup, readOwnToken: deps.readOwnToken, logger, now: () => new Date() }),
+      );
+      // The published page: no session, rate limited like the owner's public pages (access.ts USER_PAGE_API_ROUTES).
+      api.route('/u', userPageRoutes({ claims, limiter: publicGuards.api, trustedProxies }));
+    }
     const signedIn = signedInGuard((headers) => auth.getSession(headers));
     mountGuarded(api, me, (c, next) =>
       signedIn(c, async () => {

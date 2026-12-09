@@ -31,6 +31,30 @@ export const PUBLIC_API_ROUTES: readonly string[] = [
 export const LOOKUP_API_ROUTES: readonly string[] = ['GET /api/lookup/:provider/:login', 'ALL /api/lookup/*'];
 
 /**
+ * Public routes of a published claimed report (P2), registered only with both OAuth sign-in and the public lookup
+ * configured: the allow-listed lookup view model a user chose to publish, no session read, one 404 for every slug
+ * that is not live.
+ */
+export const USER_PAGE_API_ROUTES: readonly string[] = ['GET /api/u/:slug', 'ALL /api/u/*'];
+
+/**
+ * Signed-in routes of a public user's claimed report (P2), registered only with both OAuth sign-in and the public
+ * lookup configured. Any signed-in account may call them; each handler reads and writes only the session user's
+ * own rows, and the claimed subject is the session user's own sign-in account (no identifier in the request).
+ */
+export const CLAIM_API_ROUTES: readonly string[] = [
+  'GET /api/me/claim',
+  'GET /api/me/report/:year',
+  'POST /api/me/claim',
+  'POST /api/me/unclaim',
+  'POST /api/me/report/:year/refresh',
+  'POST /api/me/report/:year/publish',
+  'POST /api/me/report/:year/unpublish',
+  'POST /api/me/lookup-block',
+  'POST /api/me/lookup-unblock',
+];
+
+/**
  * Non-API routes, all public: app middleware and catch-all, the health check, embeddable cards, public page HTML, the
  * analytics beacon (`POST /_e`: 404 with ODW_ANALYTICS_SINK=off, otherwise an allow-listed event name in, nothing out)
  * and the SPA (static assets and index.html). None of them reads owner data except a published page's allow-listed

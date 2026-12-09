@@ -60,6 +60,7 @@ export {
   canonicalLogin,
   fetchPublicContributions,
   lookupRange,
+  OWN_TOKEN_SCOPES,
   publicProfileUrl,
   type LookupBudget,
   type PublicContributionAggregate,

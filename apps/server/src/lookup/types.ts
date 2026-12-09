@@ -25,9 +25,33 @@ export type LookupOutcome =
   /** The instance cannot serve a cold lookup now (capacity, upstream limits, upstream failure). */
   | { kind: 'unavailable'; retryAfterSeconds: number };
 
+export interface OwnFetchRequest {
+  /** The account holder's own sign-in token (read server-side, never logged or returned). */
+  token: string;
+  /** Canonical login of the claimed account. */
+  login: string;
+  year: number;
+  /** The claimed account's provider id; an answer for any other account is refused. */
+  externalId: string;
+}
+
+export type OwnFetchOutcome =
+  | { kind: 'ok'; login: string; payloadJson: string; etag: string; fetchedAt: string }
+  /** The login now names another account (or none): the claim's account cannot be fetched by it. */
+  | { kind: 'mismatch' }
+  | { kind: 'rate_limited'; retryAfterSeconds: number }
+  /** The provider refused the token, or it carries a scope wider than read-only profile access. */
+  | { kind: 'refused' }
+  | { kind: 'unavailable' };
+
 export interface LookupService {
-  /** Provider id in the route (`/api/lookup/:provider/:login`). */
+  /**
+   * Provider id in the route (`/api/lookup/:provider/:login`); also the id of the sign-in provider whose accounts
+   * are lookup subjects (a public user's claim reads their own `account` row of this provider).
+   */
   readonly provider: string;
+  /** Instance of the lookup subjects (with `provider`, the key of every lookup row). */
+  readonly instance: string;
   /** Turnstile site key for the browser, or null when the challenge is off (http instances only). */
   readonly turnstileSiteKey: string | null;
   /** The canonical login, or null when `raw` cannot be a login. */
@@ -35,6 +59,8 @@ export interface LookupService {
   /** Years that can be looked up, inclusive. */
   years(): { min: number; max: number };
   lookup(req: LookupRequest): Promise<LookupOutcome>;
+  /** Fetches the claimed account's report with the account holder's own token (P2 refresh); at most once a minute per account. */
+  fetchOwn(req: OwnFetchRequest): Promise<OwnFetchOutcome>;
   /** Stops the prune timer and aborts requests in flight. */
   close(): void;
 }

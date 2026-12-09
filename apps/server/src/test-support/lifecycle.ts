@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
 import type { Hono } from 'hono';
-import { createApp } from '../app.js';
+import { createApp, type AppDeps } from '../app.js';
 import { createAuth, type CreateAuthOptions, type OdwAuth } from '../auth.js';
 import { loadConfig, type ServerConfig } from '../config.js';
 import { MaintenanceLock } from '../jobs/maintenance-lock.js';
@@ -30,6 +30,8 @@ export interface LifecycleHarnessOptions {
   /** Clock of the login throttle (ms). */
   clock?: () => number;
   now?: () => Date;
+  /** Extra application dependencies built per database (the P2 lookup service and own-token reader). */
+  appDeps?: (handle: DatabaseHandle, logger: Logger) => Pick<AppDeps, 'lookup' | 'readOwnToken'>;
 }
 
 export interface LifecycleHarness {
@@ -54,7 +56,7 @@ export interface LifecycleHarness {
    * Better Auth instance and a new app (fresh in-memory state). `app`, `auth` and `handle` then refer to the new ones.
    */
   restart(): void;
-  get(path: string, cookie?: string): Promise<Response>;
+  get(path: string, cookie?: string, headers?: Record<string, string>): Promise<Response>;
   post(path: string, body?: unknown, cookie?: string, headers?: Record<string, string>): Promise<Response>;
   /** Creates the admin from the setup token file and signs in; returns the Cookie header. */
   signIn(): Promise<string>;
@@ -101,6 +103,7 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
       ...(o.clock !== undefined ? { clock: o.clock } : {}),
       p2: emptyP2(handle.db),
       lifecycle: { backupDir, lock, ...(o.now !== undefined ? { now: o.now } : {}) },
+      ...(o.appDeps !== undefined ? o.appDeps(handle, logger) : {}),
     });
     return { handle, auth, app };
   };
@@ -143,7 +146,7 @@ export function createLifecycleHarness(o: LifecycleHarnessOptions = {}): Lifecyc
       current.handle.close();
       current = build(openDatabase(dbPath));
     },
-    get: (path, cookie) => request(path, { headers: cookie !== undefined ? { cookie } : {} }),
+    get: (path, cookie, headers) => request(path, { headers: { ...headers, ...(cookie !== undefined ? { cookie } : {}) } }),
     post,
     async signIn() {
       const token = readFileSync(setupTokenPath, 'utf8').trim();

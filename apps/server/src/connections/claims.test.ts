@@ -1,0 +1,353 @@
+// P2 claimed reports end to end through the application, with OAuth sign-in (MSW fake provider) and the public
+// lookup (fake provider transport) on: claim from the session's own sign-in account only, refresh with the user's own
+// read-only token (never into the public cache), publish/unpublish with the allow-listed view model, the self
+// opt-out, export and delete. Two public users and the owner walk every new route (IDOR): nobody reaches another
+// account's rows.
+import { randomBytes } from 'node:crypto';
+import { createLookupStore, setupState } from '@odw/db';
+import { LOOKUP_PROVIDER } from '@odw/provider-github';
+import { setupServer } from 'msw/node';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { createAuditLog } from '../audit/audit-log.js';
+import { FRESH_SESSION_MS } from '../http/reauth.js';
+import { CLAIM_API_ROUTES, USER_PAGE_API_ROUTES } from '../http/access.js';
+import { USER_PAGE_CACHE_CONTROL } from '../http/routes/claims.js';
+import { SELF_DELETE_CONFIRMATION } from '../http/routes/me.js';
+import { createLookupService } from '../lookup/service.js';
+import { LOGIN_PROVIDER_IDS, socialProvidersConfig, type LoginProviderClient } from '../providers.js';
+import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
+import { oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
+import { fakeLookupHttp, lookupUserBody, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN, type FakeLookupHttp } from '../test-support/fixtures/lookup.js';
+import { createLifecycleHarness, jarFrom, type LifecycleHarness } from '../test-support/lifecycle.js';
+import { createLoginTokenReader } from './login-tokens.js';
+
+const [GH] = LOGIN_PROVIDER_IDS;
+const P = LOOKUP_PROVIDER.provider;
+const BOB_ID = 9919;
+const YEAR = 2026;
+const state: FakeOAuthState = { identity: { id: 1, login: 'octocat', email: null, accessToken: 'x' }, tokenRequests: [] };
+const server = setupServer(...oauthProviderHandlers(state));
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterAll(() => server.close());
+
+const clients: LoginProviderClient[] = [{ id: GH, clientId: 'gh-client-id', clientSecret: 'gh-client-secret' }];
+
+interface World {
+  h: LifecycleHarness;
+  http: FakeLookupHttp;
+  clock: { t: number };
+}
+let world: World | undefined;
+afterEach(() => {
+  world?.h.close();
+  world = undefined;
+});
+
+function setup(opts: { lookup?: boolean } = {}): World {
+  const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
+  const http = fakeLookupHttp();
+  const clock = { t: Date.parse('2026-06-01T00:00:00.000Z') };
+  const h = createLifecycleHarness({
+    secure: true,
+    auth: { socialProviders: socialProvidersConfig(clients, { signUp: true }), tokenCipher: oauthTokenCipher(keyring) },
+    ...(opts.lookup === false
+      ? {}
+      : {
+          appDeps: (handle, logger) => {
+            const reader = createLoginTokenReader({ sqlite: handle.sqlite, keyring, now: () => new Date() });
+            return {
+              lookup: createLookupService({
+                store: createLookupStore(handle.sqlite),
+                http,
+                token: SYNTHETIC_LOOKUP_TOKEN,
+                turnstile: null,
+                dailyLimit: 1000,
+                clientHash: (k) => k,
+                audit: createAuditLog({ sqlite: handle.sqlite, logger }),
+                logger,
+                now: () => new Date(clock.t),
+              }),
+              readOwnToken: (userId, providerId) => reader.read(userId, providerId)?.accessToken ?? null,
+            };
+          },
+        }),
+  });
+  world = { h, http, clock };
+  return world;
+}
+
+async function owner(h: LifecycleHarness): Promise<string> {
+  const jar = await h.signIn();
+  setupState.complete(h.handle.db, 'UTC');
+  return jar;
+}
+
+async function oauthUser(h: LifecycleHarness, id: number, login: string): Promise<{ jar: string; userId: string }> {
+  state.identity = { id, login, email: null, accessToken: `token-${id}` };
+  const start = await h.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/me' });
+  const { url } = (await start.json()) as { url: string };
+  const st = new URL(url).searchParams.get('state')!;
+  const cb = await h.get(`/api/auth/callback/${GH}?code=c&state=${encodeURIComponent(st)}`, jarFrom(start.headers.getSetCookie()));
+  expect(cb.status).toBe(302);
+  const jar = jarFrom(cb.headers.getSetCookie());
+  const me = await h.get('/api/auth/get-session', jar);
+  return { jar, userId: ((await me.json()) as { user: { id: string } }).user.id };
+}
+
+/** Three accounts: the owner, Alice (the octocat account, with a cached public report) and Bob (no report). */
+async function cast(w: World) {
+  const ownerJar = await owner(w.h);
+  const alice = await oauthUser(w.h, Number(OCTOCAT_ID), 'octocat');
+  const bob = await oauthUser(w.h, BOB_ID, 'example-user');
+  return { ownerJar, alice, bob };
+}
+
+/** Puts Alice's public report in the lookup cache, as an anonymous visitor's lookup does. */
+async function lookupAlice(w: World): Promise<void> {
+  expect((await w.h.get(`/api/lookup/${P}/octocat?year=${YEAR}`)).status).toBe(200);
+}
+
+const count = (w: World, sql: string, ...args: unknown[]) => (w.h.handle.sqlite.prepare(sql).get(...args) as { n: number }).n;
+
+describe('P2 routes exist only with OAuth sign-in and the public lookup both on', () => {
+  it('adds exactly the claim and user-page routes to the sign-in-only table', () => {
+    const keys = (h: LifecycleHarness) => new Set(h.app.routes.map((r) => `${r.method} ${r.path}`));
+    const signInOnly = keys(setup({ lookup: false }).h);
+    world!.h.close();
+    world = undefined;
+    const both = keys(setup().h);
+    const added = [...both].filter((k) => !signInOnly.has(k) && !k.includes('/api/lookup'));
+    expect(added.sort()).toEqual([...CLAIM_API_ROUTES, ...USER_PAGE_API_ROUTES].sort());
+    expect([...signInOnly].filter((k) => k.includes('/api/u/') || k.includes('/me/claim'))).toEqual([]);
+  });
+});
+
+describe('claim', () => {
+  it('claims only the session account own report, copied durably and private', async () => {
+    const w = setup();
+    const { alice, bob } = await cast(w);
+    expect(await (await w.h.post('/api/me/claim', {}, alice.jar)).json()).toEqual({ error: 'no_report' });
+    await lookupAlice(w);
+    // The body cannot name an account: any key is refused.
+    expect((await w.h.post('/api/me/claim', { externalId: OCTOCAT_ID }, bob.jar)).status).toBe(400);
+    expect((await w.h.post('/api/me/claim', { login: 'octocat' }, bob.jar)).status).toBe(400);
+    // Bob's own account has no report; he never gets Alice's.
+    expect((await w.h.post('/api/me/claim', {}, bob.jar)).status).toBe(404);
+    const ok = await w.h.post('/api/me/claim', {}, alice.jar);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ claimed: true, copied: 1 });
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim WHERE user_id = ? AND external_id = ?', alice.userId, OCTOCAT_ID)).toBe(1);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim WHERE user_id = ?', bob.userId)).toBe(0);
+
+    const mine = await w.h.get(`/api/me/report/${YEAR}`, alice.jar);
+    expect(mine.status).toBe(200);
+    expect(mine.headers.get('cache-control')).toBe('no-store');
+    expect(await mine.json()).toMatchObject({ year: YEAR, source: 'lookup', publication: null, report: { account: { login: 'octocat' } } });
+    expect((await w.h.get(`/api/me/report/${YEAR}`, bob.jar)).status).toBe(404);
+    expect(await (await w.h.get('/api/me/claim', bob.jar)).json()).toMatchObject({ linked: true, claim: null, reports: [] });
+  });
+
+  it('the owner (no sign-in account of the provider) cannot claim; owner routes stay 403 for users', async () => {
+    const w = setup();
+    const { ownerJar, alice } = await cast(w);
+    await lookupAlice(w);
+    expect(await (await w.h.post('/api/me/claim', {}, ownerJar)).json()).toEqual({ error: 'no_linked_account' });
+    for (const path of ['/api/me', '/api/dashboard', '/api/publications', '/api/account/export']) {
+      expect((await w.h.get(path, alice.jar)).status, path).toBe(403);
+    }
+  });
+});
+
+describe('refresh with the own token', () => {
+  it('uses the user own token, stores on the claim only and never touches the public cache', async () => {
+    const w = setup();
+    const { alice, bob } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    const cache = w.h.handle.sqlite.prepare('SELECT payload_json AS p, fetched_at AS f FROM lookup_snapshot').all();
+    w.clock.t += 3600_000;
+    const sentBefore = w.http.sent.length;
+    w.http.answer(() => ({ headers: { 'x-oauth-scopes': 'read:user' }, bodyText: lookupUserBody() }));
+    const res = await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain(`token-${OCTOCAT_ID}`);
+    expect(JSON.parse(body)).toMatchObject({ source: 'own_token' });
+    expect(w.http.sent.slice(sentBefore).map((r) => r.headers['authorization'])).toEqual([`Bearer token-${OCTOCAT_ID}`]);
+    expect(w.h.handle.sqlite.prepare('SELECT payload_json AS p, fetched_at AS f FROM lookup_snapshot').all()).toEqual(cache);
+    // Bob has no claim: no provider call with anyone's token.
+    const n = w.http.sent.length;
+    expect((await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, bob.jar)).status).toBe(404);
+    expect(w.http.sent.length).toBe(n);
+    expect(w.h.logs.join('\n')).not.toContain(`token-${OCTOCAT_ID}`);
+  });
+
+  it('refuses a token with a wider scope and an answer for another account', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    w.http.answer(() => ({ headers: { 'x-oauth-scopes': 'read:user, repo' }, bodyText: lookupUserBody() }));
+    expect(await (await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).json()).toEqual({ error: 'sign_in_again' });
+    w.clock.t += 120_000;
+    w.http.answer(() => ({ bodyText: lookupUserBody('octocat', BOB_ID) }));
+    expect(await (await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).json()).toEqual({ error: 'account_changed' });
+    expect(count(w, `SELECT count(*) AS n FROM lookup_claim_report WHERE source = 'own_token'`)).toBe(0);
+  });
+});
+
+describe('publish', () => {
+  it('serves only the allow-listed view model, revalidated, and unpublish is immediate', async () => {
+    const w = setup();
+    const { alice, bob, ownerJar } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    const stored = (await (await w.h.get(`/api/me/report/${YEAR}`, alice.jar)).json()) as { report: unknown };
+    // Bob and the owner cannot publish Alice's report (they have none of their own for this year).
+    for (const jar of [bob.jar, ownerJar]) expect((await w.h.post(`/api/me/report/${YEAR}/publish`, {}, jar)).status).toBe(404);
+    const pub = await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar);
+    const { slug, path } = (await pub.json()) as { slug: string; path: string };
+    expect(slug).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(path).toBe(`/u/${slug}`);
+
+    const page = await w.h.get(`/api/u/${slug}`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('cache-control')).toBe(USER_PAGE_CACHE_CONTROL);
+    const etag = page.headers.get('etag')!;
+    const text = await page.text();
+    expect(JSON.parse(text)).toEqual(stored.report);
+    for (const leak of ['private-thing', OCTOCAT_ID, alice.userId, 'token-', 'odw$v1$', '@']) expect(text).not.toContain(leak);
+    expect((await w.h.get(`/api/u/${slug}`, undefined, { 'if-none-match': etag })).status).toBe(304);
+
+    // Neither Bob nor the owner can unpublish it.
+    for (const jar of [bob.jar, ownerJar]) expect((await w.h.post(`/api/me/report/${YEAR}/unpublish`, {}, jar)).status).toBe(404);
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(200);
+    expect(await (await w.h.post(`/api/me/report/${YEAR}/unpublish`, {}, alice.jar)).json()).toEqual({ unpublished: true });
+    const gone = await w.h.get(`/api/u/${slug}`);
+    expect(gone.status).toBe(404);
+    expect(gone.headers.get('cache-control')).toBe('no-store');
+    expect((await w.h.get('/api/u/not-a-slug')).status).toBe(404);
+  });
+
+  it('cannot publish without a claim', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    expect((await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).status).toBe(404);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim_report')).toBe(0);
+  });
+});
+
+describe('self opt-out from the public lookup', () => {
+  it('blocks only the own account, and lifts only the own opt-out', async () => {
+    const w = setup();
+    const { alice, bob } = await cast(w);
+    await lookupAlice(w);
+    expect(await (await w.h.post('/api/me/lookup-block', {}, alice.jar)).json()).toEqual({ lookupBlock: 'self' });
+    w.clock.t += 24 * 3600_000; // past the per-subject cooldown of the lookup above
+    expect((await w.h.get(`/api/lookup/${P}/octocat?year=${YEAR}`)).status).toBe(404);
+    // Bob's call blocks his own account, never Alice's; his unblock cannot lift hers.
+    await w.h.post('/api/me/lookup-unblock', {}, bob.jar);
+    expect(count(w, `SELECT count(*) AS n FROM lookup_block WHERE external_id = ? AND reason = 'self'`, OCTOCAT_ID)).toBe(1);
+    expect(await (await w.h.post('/api/me/lookup-unblock', {}, alice.jar)).json()).toEqual({ lookupBlock: null });
+    // An operator block is not the account holder's to lift.
+    createLookupStore(w.h.handle.sqlite).block({ provider: P, instance: LOOKUP_PROVIDER.instance }, OCTOCAT_ID, 'operator', new Date().toISOString());
+    const refused = await w.h.post('/api/me/lookup-unblock', {}, alice.jar);
+    expect(refused.status).toBe(403);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_block WHERE external_id = ?', OCTOCAT_ID)).toBe(1);
+  });
+});
+
+describe('export and delete', () => {
+  it('exports the own claim; deleting removes claim, reports and pages but keeps a chosen opt-out', async () => {
+    const w = setup();
+    const { alice, bob } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    const { slug } = (await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).json()) as { slug: string };
+    await w.h.post('/api/me/lookup-block', {}, alice.jar);
+
+    const exp = (await (await w.h.post('/api/me/export', {}, alice.jar)).json()) as Record<string, unknown>;
+    expect(exp).toMatchObject({ claim: { login: 'octocat', reports: [{ year: YEAR, source: 'lookup', publication: { slug } }] }, lookupBlock: 'self' });
+    expect(JSON.stringify(exp)).not.toContain('payload');
+    const bobExp = JSON.stringify(await (await w.h.post('/api/me/export', {}, bob.jar)).json());
+    expect(bobExp).not.toContain(slug);
+    expect(bobExp).not.toContain('octocat');
+
+    // Step-up: a stale session must sign in again first.
+    w.h.handle.sqlite.prepare('UPDATE session SET created_at = created_at - ? WHERE user_id = ?').run(FRESH_SESSION_MS + 1000, alice.userId);
+    expect(await (await w.h.post('/api/me/delete', { confirm: SELF_DELETE_CONFIRMATION }, alice.jar)).json()).toEqual({ error: 'fresh_sign_in_required' });
+    const again = await oauthUser(w.h, Number(OCTOCAT_ID), 'octocat');
+    expect((await w.h.post('/api/me/delete', { confirm: SELF_DELETE_CONFIRMATION }, again.jar)).status).toBe(200);
+    for (const t of ['lookup_claim', 'lookup_claim_report']) expect(count(w, `SELECT count(*) AS n FROM ${t}`)).toBe(0);
+    expect(count(w, 'SELECT count(*) AS n FROM "user" WHERE id = ?', alice.userId)).toBe(0);
+    expect((await w.h.get(`/api/u/${slug}`)).status).toBe(404);
+    expect(count(w, `SELECT count(*) AS n FROM lookup_block WHERE external_id = ? AND reason = 'self'`, OCTOCAT_ID)).toBe(1);
+    expect(count(w, 'SELECT count(*) AS n FROM "user" WHERE id = ?', bob.userId)).toBe(1);
+    const actions = (w.h.handle.sqlite.prepare('SELECT action FROM audit_events ORDER BY ts').all() as { action: string }[]).map((r) => r.action);
+    expect(actions).toEqual(expect.arrayContaining(['lookup.claim', 'lookup.publish', 'lookup.self_block', 'account.export', 'account.delete']));
+  });
+});
+
+describe('IDOR walk: every claim route as each account', () => {
+  it('Bob and the owner never see or change Alice data through any route', async () => {
+    const w = setup();
+    const { alice, bob, ownerJar } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    const { slug } = (await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar)).json()) as { slug: string };
+    const before = w.h.handle.sqlite.prepare('SELECT * FROM lookup_claim_report').all();
+    for (const jar of [bob.jar, ownerJar]) {
+      for (const route of CLAIM_API_ROUTES) {
+        const [method, template] = route.split(' ') as [string, string];
+        const path = template.replace(':year', String(YEAR));
+        const res = method === 'GET' ? await w.h.get(path, jar) : await w.h.post(path, {}, jar);
+        const text = await res.text();
+        expect(text, route).not.toContain(slug);
+        expect(text, route).not.toContain('octocat');
+        expect(res.status, route).not.toBe(500);
+      }
+    }
+    expect(w.h.handle.sqlite.prepare('SELECT * FROM lookup_claim_report').all()).toEqual(before);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim WHERE user_id = ?', alice.userId)).toBe(1);
+    // Without a session every claim route is 401.
+    for (const route of CLAIM_API_ROUTES) {
+      const [method, template] = route.split(' ') as [string, string];
+      const path = template.replace(':year', String(YEAR));
+      expect((method === 'GET' ? await w.h.get(path) : await w.h.post(path, {})).status, route).toBe(401);
+    }
+  });
+});
+
+describe('audit', () => {
+  it('records each claim action against the own account, and refuses every change when the audit log cannot be written', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    await w.h.post(`/api/me/report/${YEAR}/publish`, {}, alice.jar);
+    await w.h.post(`/api/me/report/${YEAR}/unpublish`, {}, alice.jar);
+    await w.h.post('/api/me/lookup-block', {}, alice.jar);
+    await w.h.post('/api/me/lookup-unblock', {}, alice.jar);
+    await w.h.post('/api/me/unclaim', {}, alice.jar);
+    const rows = w.h.handle.sqlite
+      .prepare(`SELECT action, outcome, target_kind AS kind, target_id AS id, detail_json AS detail FROM audit_events WHERE action LIKE 'lookup.%' AND action != 'lookup.cold' AND outcome != 'started' ORDER BY ts, rowid`)
+      .all() as { action: string; outcome: string; kind: string; id: string; detail: string | null }[];
+    expect(rows.map((r) => [r.action, r.outcome])).toEqual([
+      ['lookup.claim', 'ok'],
+      ['lookup.publish', 'ok'],
+      ['lookup.unpublish', 'ok'],
+      ['lookup.self_block', 'ok'],
+      ['lookup.self_unblock', 'ok'],
+      ['lookup.unclaim', 'ok'],
+    ]);
+    expect(rows[0]).toMatchObject({ kind: 'lookup_subject', id: OCTOCAT_ID });
+    expect(JSON.parse(rows[1]!.detail ?? '{}')).toEqual({ year: String(YEAR) });
+
+    w.h.handle.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END");
+    expect((await w.h.post('/api/me/claim', {}, alice.jar)).status).toBe(503);
+    expect((await w.h.post('/api/me/lookup-block', {}, alice.jar)).status).toBe(503);
+    expect(count(w, 'SELECT count(*) AS n FROM lookup_claim')).toBe(0);
+    expect(count(w, `SELECT count(*) AS n FROM lookup_block WHERE reason = 'self'`)).toBe(0);
+  });
+});

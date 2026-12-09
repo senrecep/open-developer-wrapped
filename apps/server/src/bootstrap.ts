@@ -29,7 +29,7 @@ import type { LookupConfig } from './lookup/config.js';
 import type { LookupService } from './lookup/types.js';
 import { systemClock } from './connections/clock.js';
 import { createCredentialSource } from './connections/credential-source.js';
-import { createOAuthTokenUpkeep } from './connections/login-tokens.js';
+import { createLoginTokenReader, createOAuthTokenUpkeep } from './connections/login-tokens.js';
 import { createRenderPool } from './render/render-pool.js';
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from './connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from './connections/deps-factory.js';
@@ -470,8 +470,11 @@ export async function startServer(
       });
       logger.info({ event: 'lookup.enabled', challenge: lc.turnstile !== null }, 'public username lookup is on');
     }
+    // P2: a public user's claimed-report refresh reads their own sealed sign-in token (opened here, server-side only).
+    const loginTokens = lookup !== undefined && auth.socialProviderIds.length > 0 ? createLoginTokenReader({ sqlite: handle.sqlite, keyring: keys.keyring, now: () => new Date() }) : undefined;
     const app = createApp({
       ...(lookup !== undefined ? { lookup } : {}),
+      ...(loginTokens !== undefined ? { readOwnToken: (userId: string, providerId: string) => loginTokens.read(userId, providerId)?.accessToken ?? null } : {}),
       ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),
       config,
       handle,
