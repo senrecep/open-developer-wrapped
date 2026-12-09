@@ -67,6 +67,19 @@ describe('ReportJobs', () => {
     expect((again as { jobId: string }).jobId).not.toBe(first.jobId);
   });
 
+  it('one running job per user across accounts and years: the same account and year joins, anything else is busy', async () => {
+    const jobs = new ReportJobs();
+    const d = deferred();
+    const first = jobs.start('alice', 'k1', 2026, () => d.promise) as { jobId: string };
+    expect(jobs.start('alice', 'k1', 2026, () => d.promise)).toEqual({ kind: 'joined', jobId: first.jobId });
+    expect(jobs.start('alice', 'k1', 2025, () => d.promise)).toEqual({ kind: 'busy' });
+    expect(jobs.start('alice', 'k2', 2026, () => d.promise)).toEqual({ kind: 'busy' });
+    expect(jobs.start('bob', 'k3', 2026, () => Promise.resolve({ kind: 'done' })).kind).toBe('started');
+    d.resolve({ kind: 'done' });
+    await tick();
+    expect(jobs.start('alice', 'k2', 2026, () => Promise.resolve({ kind: 'done' })).kind).toBe('started');
+  });
+
   it('forgets a finished job after its TTL and refuses new jobs when the table is full', async () => {
     let t = 0;
     const jobs = new ReportJobs({ maxJobs: 2, finishedTtlMs: 1000, now: () => t });

@@ -42,7 +42,7 @@ import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createPublicGuards, PUBLIC_WINDOW_MS, SlidingWindowLimiter, type PublicGuards } from './public-rate-limit.js';
-import { GENERATE_LIMIT_PER_MIN } from './report-jobs.js';
+import { GENERATE_LIMIT_PER_MIN, type ReportJobs } from './report-jobs.js';
 import { lookupLanes, type LookupLanes, type LookupService } from '../lookup/types.js';
 import { createReauthVerifier } from './reauth.js';
 import { claimRoutes, ownSubject, userPageRoutes } from './routes/claims.js';
@@ -114,6 +114,8 @@ export interface ApiDeps {
    * entry; the signed-in user's own report is generated in the background (access.ts OWN_REPORT_JOB_ROUTES).
    */
   ownLookup?: readonly LookupService[];
+  /** Job store of the own-lane generation (tests); a new one by default. */
+  reportJobs?: ReportJobs;
   /** A public user's own sign-in access token, read server-side (app.ts `readOwnToken`); P2 refresh only. */
   readOwnToken?: (userId: string, providerId: string) => string | null;
 }
@@ -780,6 +782,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
           lookupStore: createLookupStore(handle.sqlite),
           lookups: lanes,
           ...(ownLanes.length > 0 ? { ownLookups: ownLanes } : {}),
+          ...(deps.reportJobs !== undefined ? { jobs: deps.reportJobs } : {}),
           readOwnToken: deps.readOwnToken,
           logger,
           now: () => new Date(),

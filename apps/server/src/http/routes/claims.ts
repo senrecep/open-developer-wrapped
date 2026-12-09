@@ -224,7 +224,7 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
   });
 
   if (ownLookups.length > 0) {
-    const jobs = deps.jobs ?? new ReportJobs({ onError: (err) => logger.error({ event: 'lookup.own_job_failed', err }, 'an own-token report job failed') });
+    const jobs = deps.jobs ?? new ReportJobs({ onError: (err) => logger.error({ event: 'lookup.own_job_failed', errName: err instanceof Error ? err.name : 'non-error', errMessage: err instanceof Error ? err.message : String(err) }, 'an own-token report job failed') });
 
     r.post('/me/report/:year/generate', async (c) => {
       if (!(await emptyBody(c))) return badBody(c);
@@ -280,10 +280,11 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
         case 'joined':
           return c.json({ jobId: started.jobId }, 202);
         case 'busy':
-          // Another year of the same account is being generated: one at a time per account.
+          // Another year or account of this user is being generated: one at a time per user.
           c.header('Retry-After', '5');
           return c.json({ error: 'rate_limited', retryAfterSeconds: 5 }, 429);
         case 'full':
+          c.header('Retry-After', '5');
           return c.json({ error: 'unavailable' }, 503);
       }
     });

@@ -504,7 +504,8 @@ export async function startServer(
             audit,
             logger: logger.child({ component: 'lookup', provider: bitbucketLookupAdapter.provider }),
             now: () => new Date(wiring.clock.now()),
-            limits: { providerTimeoutMs: BITBUCKET_PROVIDER_TIMEOUT_MS },
+            // Its own gate: concurrency 16 makes the own-token cap 4, so two accounts cannot keep it busy.
+            limits: { providerTimeoutMs: BITBUCKET_PROVIDER_TIMEOUT_MS, concurrency: 16 },
           }),
         ];
       }

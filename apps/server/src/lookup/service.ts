@@ -335,6 +335,8 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
     // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
     // lookup, so nothing their token can see beyond the public profile reaches the report.
+    // Bitbucket own-token reports name private repositories, which is safe only because own-token rows can never be
+    // published (no public page, card or share serves them); the public profile projection does not apply to that lane.
     const fetchAs = (login: string) => adapter.fetchOwn({ http, token: req.token, login, year: req.year, now: at, signal });
     let r: AdapterResult;
     try {

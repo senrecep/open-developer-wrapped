@@ -21,7 +21,7 @@ import { gitlabLookupAdapter } from '../lookup/adapters.js';
 import { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } from '../lookup/bitbucket-adapter.js';
 import { createLookupService } from '../lookup/service.js';
 import { OWN_REPORT_JOB_ROUTES } from '../http/access.js';
-import { GENERATE_LIMIT_PER_MIN } from '../http/report-jobs.js';
+import { GENERATE_LIMIT_PER_MIN, ReportJobs } from '../http/report-jobs.js';
 import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, socialProvidersConfig, SYNTHETIC_EMAIL_DOMAIN, type LoginProviderClient } from '../providers.js';
 import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
 import { BB_EXAMPLE_UUID, BB_OTHER_UUID, BB_SCOPES_HEADER, fakeBitbucketHttp, type FakeBitbucketHttp } from '../test-support/fixtures/bitbucket-lookup.js';
@@ -65,7 +65,7 @@ afterEach(() => {
   world = undefined;
 });
 
-async function setup(o: { bitbucket?: boolean; complete?: boolean } = {}): Promise<World> {
+async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: ReportJobs } = {}): Promise<World> {
   const on = o.bitbucket !== false;
   const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
   const bb = fakeBitbucketHttp();
@@ -97,6 +97,7 @@ async function setup(o: { bitbucket?: boolean; complete?: boolean } = {}): Promi
       return {
         lookup,
         ...(ownLookup.length > 0 ? { ownLookup } : {}),
+        ...(o.jobs !== undefined ? { reportJobs: o.jobs } : {}),
         readOwnToken: (userId: string, providerId: string) => reader.read(userId, providerId)?.accessToken ?? null,
       };
     },
@@ -310,6 +311,15 @@ describe('own report generation', () => {
     const bobDone = await generated(w, bob.jar);
     expect(bobDone).toMatchObject({ status: 'done', report: { account: { login: 'example-other' } } });
     expect(claimRow(w, bob.userId)).toMatchObject({ id: BB_OTHER_UUID });
+  });
+
+  it('a full job table answers 503 unavailable with Retry-After', async () => {
+    const w = await setup({ jobs: new ReportJobs({ maxJobs: 0 }) });
+    const alice = await bbSignIn(w);
+    const res = await generate(w, alice.jar);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('5');
+    expect(await res.json()).toEqual({ error: 'unavailable' });
   });
 
   it('one job per account: the same year joins it, another year answers 429 with Retry-After; a later job starts anew', async () => {

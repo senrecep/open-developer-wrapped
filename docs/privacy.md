@@ -125,6 +125,8 @@ A connection name you set on the Connections page stays on this server and is ne
   replaces the stored pair.
 - For a Bitbucket API token, the Atlassian account email you enter is stored encrypted inside the credential, as the
   Basic-auth user name. It is used only to authenticate to Bitbucket and is deleted with the credential.
+- A Bitbucket sign-in access token expires after about two hours and is not refreshed. When it has expired, sign in with
+  Bitbucket again to generate a report.
 
 ## Disconnecting
 

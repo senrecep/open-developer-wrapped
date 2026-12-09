@@ -2,7 +2,7 @@
 // minute, longer than an HTTP request should be held, so the POST starts a job and answers 202 with its id, and the
 // browser polls it. In memory only (a restart forgets running jobs; the report itself is stored when a job ends).
 // Each job belongs to the session user that started it: a lookup by id is refused for anyone else with the same 404
-// as an unknown id. Single flight per account: a second start while one runs joins it (same year) or is refused. At
+// as an unknown id. Single flight per account and per user: a second start while one runs joins it (same account and year) or is refused. At
 // most one record per account: a new start replaces that account's finished job, so repeated starts by one user never
 // fill the table for everyone else. The user's token is held only by the running task's closure, never in a job record.
 import { randomBytes } from 'node:crypto';
@@ -53,6 +53,8 @@ export class ReportJobs {
   readonly #jobs = new Map<string, Job>();
   /** Running job id by account subject (single flight). */
   readonly #running = new Map<string, string>();
+  /** Running job id by user (one running job per user across accounts and years). */
+  readonly #runningByUser = new Map<string, string>();
   /** The one job id kept per account subject (running or finished). */
   readonly #latest = new Map<string, string>();
   readonly #maxJobs: number;
@@ -79,6 +81,12 @@ export class ReportJobs {
 
   /** Starts `task` for `subjectKey` (one account), unless a job of that account is running. */
   start(userId: string, subjectKey: string, year: number, task: () => Promise<ReportJobOutcome>): StartResult {
+    const userRunningId = this.#runningByUser.get(userId);
+    const userRunning = userRunningId === undefined ? undefined : this.#jobs.get(userRunningId);
+    if (userRunningId !== undefined && userRunning !== undefined) {
+      if (userRunning.subjectKey === subjectKey && userRunning.state.year === year) return { kind: 'joined', jobId: userRunningId };
+      return { kind: 'busy' };
+    }
     const runningId = this.#running.get(subjectKey);
     if (runningId !== undefined) {
       const running = this.#jobs.get(runningId);
@@ -95,6 +103,7 @@ export class ReportJobs {
     const job: Job = { userId, subjectKey, state: { status: 'running', year }, expiresAt: null };
     this.#jobs.set(jobId, job);
     this.#running.set(subjectKey, jobId);
+    this.#runningByUser.set(userId, jobId);
     this.#latest.set(subjectKey, jobId);
     const finish = (out: ReportJobOutcome) => {
       if (out.kind === 'done') {
@@ -105,6 +114,7 @@ export class ReportJobs {
       }
       job.expiresAt = this.#now() + this.#ttl;
       this.#running.delete(subjectKey);
+      this.#runningByUser.delete(userId);
     };
     // Started on a later tick, so the 202 is answered first.
     void Promise.resolve()

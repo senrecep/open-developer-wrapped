@@ -9,6 +9,7 @@ import { parseCidrList } from './client-ip.js';
 import { isSqliteBusy } from './db-busy.js';
 import type { ServerConfig } from './config.js';
 import { createApi, healthHandler, type KeyInfo, type LifecycleDeps, type P2Deps } from './http/api.js';
+import type { ReportJobs } from './http/report-jobs.js';
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
 import { createPublicGuards, rateLimited } from './http/public-rate-limit.js';
 import { beaconHandler } from './http/routes/beacon.js';
@@ -57,6 +58,8 @@ export interface AppDeps {
    * entry; the signed-in user's own report is generated in the background (access.ts OWN_REPORT_JOB_ROUTES).
    */
   ownLookup?: readonly LookupService[];
+  /** Job store of the own-lane generation (tests); a new one by default. */
+  reportJobs?: ReportJobs;
   /**
    * Reads a public user's own sealed sign-in access token for a provider (connections/login-tokens.ts), for the P2
    * refresh of their claimed report. Server-side only: the token goes to the provider request and nowhere else.
