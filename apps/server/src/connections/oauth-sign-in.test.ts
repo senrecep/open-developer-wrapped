@@ -285,13 +285,30 @@ describe('OAuth sign-in: identities, roles and sign-up', () => {
     expect(ok.callback.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(true);
   });
 
-  it('keeps one account per provider identity across repeated sign-ins (UNIQUE provider_id, account_id)', async () => {
-    const { h: hh } = harness({ signUp: true });
+  it('keeps one account per provider identity across repeated sign-ins (UNIQUE provider_id, account_id), with the new tokens sealed', async () => {
+    const { h: hh, keyring } = harness({ signUp: true });
     state.identity = { id: 5, login: 'octocat', email: null, accessToken: 'gho_first' };
     await signInWith(hh, GH);
-    state.identity = { ...state.identity, accessToken: 'gho_second' };
+    const access = `gho_second-${randomBytes(12).toString('hex')}`;
+    const refresh = `ghr_second-${randomBytes(12).toString('hex')}`;
+    const idToken = `eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiI1In0.${randomBytes(12).toString('hex')}`;
+    state.identity = { ...state.identity, accessToken: access, refreshToken: refresh, idToken };
     await signInWith(hh, GH);
-    expect(accountsOf(hh).filter((a) => a.providerId === GH)).toHaveLength(1);
+    const rows = accountsOf(hh).filter((a) => a.providerId === GH);
+    expect(rows).toHaveLength(1);
+    // The update path of a repeated sign-in seals the new tokens too and still drops the ID token.
+    const [row] = rows;
+    expect(row?.idToken).toBeNull();
+    expect(parseOAuthTokenEnvelope(row!.accessToken!)?.keyId).toBe(keyring.active.keyId);
+    expect(parseOAuthTokenEnvelope(row!.refreshToken!)?.keyId).toBe(keyring.active.keyId);
+    const dbFile = join(hh.dataDir, 'odw.db');
+    for (const file of [dbFile, `${dbFile}-wal`]) {
+      if (!existsSync(file)) continue;
+      const bytes = readFileSync(file);
+      for (const secret of [access, refresh, idToken]) expect(bytes.includes(Buffer.from(secret))).toBe(false);
+    }
+    const reader = createLoginTokenReader({ sqlite: hh.handle.sqlite, keyring, now: () => new Date('2026-07-01T00:00:00Z') });
+    expect(reader.read(row!.userId, GH)).toEqual({ accessToken: access, refreshToken: refresh });
   });
 });
 

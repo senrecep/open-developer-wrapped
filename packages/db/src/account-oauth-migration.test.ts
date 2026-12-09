@@ -63,6 +63,7 @@ describe('migration 0014_account_oauth_hardening', () => {
     const h = v125();
     try {
       runMigrations(h.db);
+      expect(h.sqlite.prepare('SELECT id, user_id FROM session').all()).toEqual([{ id: 's1', user_id: 'u-admin' }]);
       const rows = h.sqlite.prepare('SELECT id, provider_id, account_id, password, token_last_used_at FROM account').all();
       expect(rows).toEqual([{ id: 'a1', provider_id: 'credential', account_id: 'u-admin', password: 'hashed-password', token_last_used_at: null }]);
       const idx = h.sqlite.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'account_provider_account_unique'").get() as { sql: string };
@@ -87,9 +88,16 @@ describe('migration 0014_account_oauth_hardening', () => {
           values ('u1', 'Octo Cat', 'octocat@example.com', 0, ${T}, ${T}, 'user');
         insert into account (id, account_id, provider_id, user_id, created_at, updated_at) values ('old', '583231', 'example-oauth', 'u1', ${T}, ${T});
         insert into account (id, account_id, provider_id, user_id, created_at, updated_at) values ('new', '583231', 'example-oauth', 'u1', ${T + 1}, ${T + 1});
+        insert into session (id, expires_at, token, created_at, updated_at, user_id)
+          values ('s1', ${T + 86_400_000}, 'session-token-1', ${T}, ${T}, 'u1');
+        insert into passkey (id, public_key, user_id, credential_id, counter, device_type, backed_up, created_at)
+          values ('pk1', 'public-key', 'u1', 'credential-1', 0, 'singleDevice', 0, ${T});
       `);
       runMigrations(h.db);
       expect(h.sqlite.prepare('SELECT id FROM account').all()).toEqual([{ id: 'new' }]);
+      // Sessions and passkeys hang off the user, not the account row: dropping the duplicate account keeps them.
+      expect(h.sqlite.prepare('SELECT id, user_id FROM session').all()).toEqual([{ id: 's1', user_id: 'u1' }]);
+      expect(h.sqlite.prepare('SELECT id, user_id FROM passkey').all()).toEqual([{ id: 'pk1', user_id: 'u1' }]);
     } finally {
       h.close();
     }
