@@ -1,8 +1,10 @@
+import { createHmac } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve, type ServerType } from '@hono/node-server';
 import {
   checkpointTruncate,
   createGovernorStore,
+  createLookupStore,
   credentials,
   listOAuthTokenKeyIds,
   newLockOwnerId,
@@ -22,7 +24,9 @@ import { ANALYTICS_USER_AGENT, createUmamiForwarder, UMAMI_TIMEOUT_MS } from './
 import { createApp } from './app.js';
 import { createAuditLog, hmacAuditKeys } from './audit/audit-log.js';
 import { createAuth } from './auth.js';
-import type { SecretEnv, ServerConfig } from './config.js';
+import { ConfigError, type SecretEnv, type ServerConfig } from './config.js';
+import type { LookupConfig } from './lookup/config.js';
+import type { LookupService } from './lookup/types.js';
 import { systemClock } from './connections/clock.js';
 import { createCredentialSource } from './connections/credential-source.js';
 import { createOAuthTokenUpkeep } from './connections/login-tokens.js';
@@ -118,7 +122,25 @@ export interface RunningServer {
  * key bootstrap (may throw KeyBootstrapError before anything is served) -> setup token when no admin exists ->
  * Better Auth -> Hono -> listen.
  */
-export async function startServer(config: ServerConfig, secrets: SecretEnv, logger: Logger, wiring: ServerWiring = defaultWiring): Promise<RunningServer> {
+/** What startServer needs beyond loadConfig: the public lookup's own configuration (lookup/config.ts). */
+export interface StartOptions {
+  /** loadLookupConfig's result; required with ODW_PUBLIC_LOOKUP=on, ignored with it off. */
+  lookup?: LookupConfig;
+}
+
+/** User-Agent of the public lookup's provider and Turnstile requests. */
+export const LOOKUP_USER_AGENT = 'open-developer-wrapped-lookup';
+
+export async function startServer(
+  config: ServerConfig,
+  secrets: SecretEnv,
+  logger: Logger,
+  wiring: ServerWiring = defaultWiring,
+  options: StartOptions = {},
+): Promise<RunningServer> {
+  if (config.capabilities.publicLookup && config.capabilities.processRole !== 'worker' && options.lookup === undefined) {
+    throw new ConfigError('ODW_PUBLIC_LOOKUP=on needs its lookup configuration (loadLookupConfig)');
+  }
   // Providers load first: a base URL the provider refuses (ProviderConfigError, e.g. an API path where the instance
   // root belongs) stops startup before the database, the master key or a setup token is touched.
   const clients: Record<string, ProviderClientConfig> = {};
@@ -414,7 +436,35 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
               ),
           })
         : undefined;
+    // Public username lookup (ODW_PUBLIC_LOOKUP=on): loaded on demand so an instance with it off never loads it.
+    let lookup: LookupService | undefined;
+    if (config.capabilities.publicLookup && options.lookup !== undefined) {
+      const lc = options.lookup;
+      const [{ createLookupService }, { createTurnstileVerifier, TURNSTILE_TIMEOUT_MS }] = await Promise.all([
+        import('./lookup/service.js'),
+        import('./lookup/turnstile.js'),
+      ]);
+      const lookupHttp = (timeoutMs: number) =>
+        createFetchHttpClient({ clock: wiring.clock, userAgent: LOOKUP_USER_AGENT, maxRetries: 0, timeoutMs, maxResponseBytes: 2 * 1024 * 1024 });
+      const clientKey = keys.active.subKey('lookupClient');
+      lookup = createLookupService({
+        store: createLookupStore(handle.sqlite),
+        http: lookupHttp(20_000),
+        token: lc.token,
+        turnstile:
+          lc.turnstile === null
+            ? null
+            : { siteKey: lc.turnstile.siteKey, verifier: createTurnstileVerifier({ http: lookupHttp(TURNSTILE_TIMEOUT_MS), secretKey: lc.turnstile.secretKey }) },
+        dailyLimit: lc.dailyLimit,
+        clientHash: (k) => createHmac('sha256', clientKey).update(k, 'utf8').digest('hex').slice(0, 32),
+        audit,
+        logger: logger.child({ component: 'lookup' }),
+        now: () => new Date(wiring.clock.now()),
+      });
+      logger.info({ event: 'lookup.enabled', challenge: lc.turnstile !== null }, 'public username lookup is on');
+    }
     const app = createApp({
+      ...(lookup !== undefined ? { lookup } : {}),
       ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),
       config,
       handle,
@@ -444,6 +494,7 @@ export async function startServer(config: ServerConfig, secrets: SecretEnv, logg
           await stopJobs();
           service.clearFlows();
           await analytics?.close();
+          lookup?.close();
           await renderPool?.close();
           await new Promise<void>((resolve) => {
             server.close(() => resolve());

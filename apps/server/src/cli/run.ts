@@ -2,7 +2,17 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Readable, Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
-import { checkpointTruncate, credentials, openDatabase, runMigrations, walCheckpointStatus, type DatabaseHandle, type WalCheckpointStatus } from '@odw/db';
+import {
+  checkpointTruncate,
+  createLookupStore,
+  credentials,
+  openDatabase,
+  runMigrations,
+  walCheckpointStatus,
+  type DatabaseHandle,
+  type WalCheckpointStatus,
+} from '@odw/db';
+import { canonicalLogin, LOOKUP_PROVIDER } from '@odw/provider-github';
 import { ZodError } from 'zod';
 import { createAdmin, invalidAdminFields } from '../admin.js';
 import { AuditUnavailableError, createAuditLog, type AuditEntry } from '../audit/audit-log.js';
@@ -50,6 +60,12 @@ Commands:
   backup verify <file>
       Check a backup: SQLite integrity, migrations this build can run, and that a master key (key file, rotation
       files or APP_ENCRYPTION_KEY) exists for every stored credential. Missing key ids are listed. Exit 0 or 1.
+  lookup block <login> | --id <id> [--reason subject_request|operator]
+      Public lookup opt-out: delete every stored snapshot of the account and refuse future lookups of it (they
+      answer "not found"). <login> works while the server knows its account id (it was looked up within the last
+      hour); otherwise give the numeric account id with --id. The default reason is subject_request.
+  lookup unblock <login> | --id <id>
+      Lift a block set with lookup block.
   restore <file> [--yes]
       Verify <file>, then replace the database with it. Without --yes, prints the plan and changes nothing.
       Stop the server first:
@@ -246,6 +262,70 @@ export function purgeCredentials(handle: DatabaseHandle): { deleted: number; con
   return { ...result, walCheckpoint: walCheckpointStatus(checkpointTruncate(sqlite)) };
 }
 
+/** Account id of a lookup subject: `--id` as given, or the login the server resolved recently (no network call). */
+function lookupSubjectId(store: ReturnType<typeof createLookupStore>, login: string | undefined, id: string | undefined, now: string): string {
+  if ((login === undefined) === (id === undefined)) throw new CliError('give either <login> or --id <id>', 64);
+  if (id !== undefined) {
+    if (!/^[1-9][0-9]{0,19}$/.test(id)) throw new CliError('--id must be a numeric account id', 64);
+    return id;
+  }
+  const canonical = canonicalLogin(login as string);
+  if (canonical === null) throw new CliError('invalid login', 64);
+  const row = store.getLogin(LOOKUP_PROVIDER, canonical, now);
+  if (row === null || row.externalId === null) {
+    throw new CliError('this login has no known account id; give the numeric account id with --id');
+  }
+  return row.externalId;
+}
+
+/** `odw lookup block|unblock`: the public lookup's opt-out, audited (lookup.block / lookup.unblock). */
+function lookupBlock(sub: 'block' | 'unblock', args: string[], io: CliIo): number {
+  const { values, positionals } = parseArgs({
+    args,
+    options: { id: { type: 'string' }, ...(sub === 'block' ? { reason: { type: 'string' } } : {}) },
+    allowPositionals: true,
+    strict: true,
+  });
+  if (positionals.length > 1) throw new CliError(`usage: odw lookup ${sub} <login> | --id <id>`, 64);
+  const reason = (values as { reason?: string }).reason ?? 'subject_request';
+  if (reason !== 'subject_request' && reason !== 'operator') throw new CliError('--reason must be subject_request or operator', 64);
+  const handle = openDb(io);
+  try {
+    const store = createLookupStore(handle.sqlite);
+    const now = (io.now ?? (() => new Date()))().toISOString();
+    const externalId = lookupSubjectId(store, positionals[0], values.id, now);
+    const logger = createLogger({ level: 'error', destination: { write: (s: string) => write(io.stderr, s) } });
+    const audit = createAuditLog({ sqlite: handle.sqlite, logger, enabled: loadConfig(io.env, io.cwd).config.capabilities.audit });
+    let entry: AuditEntry;
+    try {
+      entry =
+        sub === 'block'
+          ? audit.begin({ action: 'lookup.block', target: { kind: 'lookup_subject', id: externalId }, detail: { reason } })
+          : audit.begin({ action: 'lookup.unblock', target: { kind: 'lookup_subject', id: externalId }, detail: {} });
+    } catch (err) {
+      if (err instanceof AuditUnavailableError) throw new CliError('the audit log could not be written; nothing was changed');
+      throw err;
+    }
+    let changed: boolean;
+    try {
+      changed = sub === 'block' ? store.block(LOOKUP_PROVIDER, externalId, reason, now) : store.unblock(LOOKUP_PROVIDER, externalId);
+    } catch (err) {
+      entry.finish('error');
+      throw err;
+    }
+    entry.finish('ok');
+    if (sub === 'block') {
+      checkpointTruncate(handle.sqlite);
+      write(io.stdout, changed ? `Blocked account ${externalId}; its stored lookup data was deleted.\n` : `Account ${externalId} was already blocked.\n`);
+    } else {
+      write(io.stdout, changed ? `Unblocked account ${externalId}.\n` : `Account ${externalId} was not blocked.\n`);
+    }
+    return 0;
+  } finally {
+    handle.close();
+  }
+}
+
 /** Runs `odw <args>` and returns the exit code. Never prints passwords or key material (except `keygen --stdout`). */
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const [cmd, sub, ...rest] = argv;
@@ -253,6 +333,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (cmd === 'admin' && sub === 'create') return await adminCreate(rest, io);
     if (cmd === 'keygen') return keygen(sub === undefined ? rest : [sub, ...rest], io);
     if (cmd === 'credentials' && sub === 'purge') return await credentialsPurge(rest, io);
+    if (cmd === 'lookup' && (sub === 'block' || sub === 'unblock')) return lookupBlock(sub, rest, io);
     if (cmd === 'backup' && sub === 'now') {
       const { values } = parseArgs({ args: rest, options: { dir: { type: 'string' } }, strict: true });
       return backupNow(values.dir, io);

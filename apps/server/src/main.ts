@@ -1,8 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { SchemaWaitTimeoutError, startServer, type RunningServer } from './bootstrap.js';
+import { defaultWiring, SchemaWaitTimeoutError, startServer, type RunningServer } from './bootstrap.js';
 import { ConfigError, loadConfig, type ProcessRole } from './config.js';
 import { createLogger, type Logger } from './logger.js';
+import { loadLookupConfig, type LookupConfig } from './lookup/config.js';
 import { ProviderConfigError } from './providers.js';
 import { KeyBootstrapError } from './secrets/index.js';
 
@@ -25,8 +26,11 @@ export function shutdownTimeoutMs(role: ProcessRole): number {
 /** Process entry point: parse env, start the server, stop gracefully on SIGINT/SIGTERM. */
 export async function main(): Promise<void> {
   let loaded: ReturnType<typeof loadConfig>;
+  let lookup: LookupConfig | undefined;
   try {
     loaded = loadConfig();
+    // ODW_PUBLIC_LOOKUP=on only: its token and challenge keys (with it off none of them is read).
+    if (loaded.config.capabilities.publicLookup && loaded.config.capabilities.processRole !== 'worker') lookup = loadLookupConfig(process.env, loaded.config);
   } catch (err) {
     process.stderr.write(`odw: ${err instanceof ConfigError ? err.message : 'invalid configuration'}\n`);
     process.exitCode = 1;
@@ -38,7 +42,7 @@ export async function main(): Promise<void> {
 
   let server: RunningServer;
   try {
-    server = await startServer(config, secrets, logger);
+    server = await startServer(config, secrets, logger, defaultWiring, lookup !== undefined ? { lookup } : {});
   } catch (err) {
     if (err instanceof ProviderConfigError) {
       // Same shape as a ConfigError: the message names the variable and the provider's reason, never the value.

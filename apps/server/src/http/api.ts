@@ -31,7 +31,8 @@ import type { SetupToken } from '../setup-token.js';
 import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
-import { createPublicGuards, type PublicGuards } from './public-rate-limit.js';
+import { createPublicGuards, PUBLIC_WINDOW_MS, SlidingWindowLimiter, type PublicGuards } from './public-rate-limit.js';
+import type { LookupService } from '../lookup/types.js';
 import { createReauthVerifier } from './reauth.js';
 import { meRoutes } from './routes/me.js';
 import { ownerHealthRoutes } from './routes/owner-health.js';
@@ -46,6 +47,7 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { identityRoutes } from './routes/identity.js';
 import { providerRoutes } from './routes/providers.js';
 import { publicRoutes } from './routes/public.js';
+import { LOOKUP_LIMIT_PER_MIN, lookupRoutes } from './routes/lookup.js';
 import { publicationRoutes } from './routes/publications.js';
 import { reportRoutes } from './routes/reports.js';
 import { repoRoutes } from './routes/repos.js';
@@ -93,6 +95,8 @@ export interface ApiDeps {
   renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer | Promise<Buffer>;
   /** An analytics sink is configured (reported by GET /api/owner/health only). */
   analyticsEnabled?: boolean;
+  /** Public username lookup (ODW_PUBLIC_LOOKUP=on). Absent: `/api/lookup/*` is not registered (404 like any path). */
+  lookup?: LookupService;
 }
 
 export interface LifecycleDeps {
@@ -303,7 +307,9 @@ export function createApi(deps: ApiDeps): Hono<Env> {
 
   api.use('*', async (c, next) => {
     await next();
-    c.res.headers.set('Cache-Control', 'no-store');
+    // Only a route that set `cacheControl` (the public lookup's fresh 200 and its 304) is cacheable; every other
+    // answer is no-store.
+    c.res.headers.set('Cache-Control', (c.get('cacheControl') as string | undefined) ?? 'no-store');
   });
   api.use(
     '*',
@@ -312,8 +318,8 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   api.use('*', requireJsonWrites);
 
   // Default deny: every route registered on `owner` is mounted behind the owner guard at the end of this function
-  // (401 without a session, 403 for a non-owner). Only the routes in access.ts PUBLIC_API_ROUTES are registered on
-  // `api` directly.
+  // (401 without a session, 403 for a non-owner). Only the routes in access.ts PUBLIC_API_ROUTES (and, with
+  // ODW_PUBLIC_LOOKUP=on, LOOKUP_API_ROUTES) are registered on `api` directly.
   const owner = new Hono<Env>();
   const ownerOnly = ownerGuard((headers) => auth.getSession(headers));
   const requireOwner: MiddlewareHandler<Env> = (c, next) =>
@@ -626,6 +632,13 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     '/public',
     publicRoutes({ db, now, publicOrigin: deps.publicOrigin, limiter: publicGuards.api, shareCache: publicGuards.shareCache, trustedProxies, ...reportBuild, ...reportDigest }),
   );
+  // Public username lookup (ODW_PUBLIC_LOOKUP=on only): access.ts LOOKUP_API_ROUTES. Off registers nothing.
+  if (deps.lookup !== undefined) {
+    api.route(
+      '/lookup',
+      lookupRoutes({ service: deps.lookup, limiter: new SlidingWindowLimiter(LOOKUP_LIMIT_PER_MIN, PUBLIC_WINDOW_MS, deps.clock ?? Date.now), trustedProxies }),
+    );
+  }
   owner.route('/reports', reportRoutes({ db, now, ...reportBuild }));
   owner.route('/repos', repoRoutes(db, requireOwnerRole));
 

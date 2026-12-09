@@ -25,6 +25,12 @@ export const PUBLIC_API_ROUTES: readonly string[] = [
 ];
 
 /**
+ * Routes of the public username lookup, registered only with ODW_PUBLIC_LOOKUP=on (off: none of them exists and the
+ * paths answer the API catch-all's 404). No session is read; the answer is the allow-listed lookup view model.
+ */
+export const LOOKUP_API_ROUTES: readonly string[] = ['GET /api/lookup/:provider/:login', 'ALL /api/lookup/*'];
+
+/**
  * Non-API routes, all public: app middleware and catch-all, the health check, embeddable cards, public page HTML, the
  * analytics beacon (`POST /_e`: 404 with ODW_ANALYTICS_SINK=off, otherwise an allow-listed event name in, nothing out)
  * and the SPA (static assets and index.html). None of them reads owner data except a published page's allow-listed

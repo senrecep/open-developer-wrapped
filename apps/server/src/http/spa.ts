@@ -34,6 +34,11 @@ export interface SpaOptions {
    * client reads before it sends a beacon. Off (the default) leaves the HTML byte-for-byte as built.
    */
   analytics?: boolean;
+  /**
+   * ODW_PUBLIC_LOOKUP=on: every served `index.html` carries {@link lookupMeta} (the web client shows the lookup form
+   * only with it), and `/lookup` pages are `X-Robots-Tag: noindex`. Absent (the default) changes nothing.
+   */
+  lookup?: { turnstileSiteKey: string | null };
 }
 
 /** Marker telling the web client that the first-party analytics beacon `/_e` is on. */
@@ -45,6 +50,22 @@ export function withAnalyticsMeta(html: string): string {
   if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${ANALYTICS_META}</head>`);
   return `<head>${ANALYTICS_META}</head>${html}`;
 }
+
+/** Marker telling the web client that the public lookup is on, with the Turnstile site key (public by design). */
+export function lookupMeta(turnstileSiteKey: string | null): string {
+  const key = turnstileSiteKey === null ? '' : ` data-turnstile-sitekey="${escapeHtml(turnstileSiteKey)}"`;
+  return `<meta name="odw-lookup" content="on"${key} />`;
+}
+
+/** `html` with `tag` in its head (a document without a head gets one). */
+function withHeadTag(html: string, tag: string): string {
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, () => `  ${tag}\n  </head>`);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${tag}</head>`);
+  return `<head>${tag}</head>${html}`;
+}
+
+/** Path prefix of the lookup pages of the web client. */
+export const LOOKUP_PAGE_PREFIX = '/lookup';
 
 const GENERIC_TITLE = 'Open Developer Wrapped';
 const GENERIC_DESCRIPTION = 'This public page is not available.';
@@ -107,13 +128,21 @@ const MISSING_UI = 'Web UI not found: build apps/web or set ODW_WEB_DIST';
  */
 export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): void {
   const indexPath = join(webDist, 'index.html');
-  const page = (html: string): string => (options.analytics === true ? withAnalyticsMeta(html) : html);
+  const lookup = options.lookup;
+  const page = (html: string): string => {
+    const marked = options.analytics === true ? withAnalyticsMeta(html) : html;
+    return lookup !== undefined ? withHeadTag(marked, lookupMeta(lookup.turnstileSiteKey)) : marked;
+  };
+  const marks = options.analytics === true || lookup !== undefined;
 
   app.on(['GET', 'HEAD'], '*', async (c, next) => {
     if (isHiddenPath(c.req.path)) return c.text('Not Found', 404);
-    // With analytics on, the static handler must not serve index.html unmarked: the root and the file itself are
-    // answered here, like every other client route below.
-    if (options.analytics === true && (c.req.path === '/' || c.req.path === '/index.html')) {
+    if (lookup !== undefined && (c.req.path === LOOKUP_PAGE_PREFIX || c.req.path.startsWith(`${LOOKUP_PAGE_PREFIX}/`))) {
+      c.header('X-Robots-Tag', 'noindex');
+    }
+    // With analytics or the lookup on, the static handler must not serve index.html unmarked: the root and the file
+    // itself are answered here, like every other client route below.
+    if (marks && (c.req.path === '/' || c.req.path === '/index.html')) {
       const html = await readIndex(indexPath);
       if (html === undefined) return c.text(MISSING_UI, 503);
       c.header('Cache-Control', 'no-cache');

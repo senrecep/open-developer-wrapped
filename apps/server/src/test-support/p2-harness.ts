@@ -19,6 +19,7 @@ import type { ConnectionStore, SyncEnginePort } from '../connections/ports.js';
 import { instanceLabelOf, type InstanceRegistry, type ProviderInstance } from '../connections/instances.js';
 import { createConnectionsService, type ConnectionsService } from '../connections/service.js';
 import { createLogger, createRedactingLogger, type Logger } from '../logger.js';
+import type { LookupService } from '../lookup/types.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
 import type { WrappedBuilder, WrappedDigester } from '../read-model/wrapped.js';
 import { SetupToken } from '../setup-token.js';
@@ -72,6 +73,8 @@ export interface P2HarnessOptions {
   analytics?: AnalyticsForwarder;
   /** OAuth sign-in providers and their token cipher, passed to createAuth (absent: no social sign-in, as by default). */
   auth?: Pick<CreateAuthOptions, 'socialProviders' | 'tokenCipher'>;
+  /** Public username lookup (ODW_PUBLIC_LOOKUP=on), built over this harness's database, audit log, logger and clock. */
+  lookup?: (ctx: { handle: DatabaseHandle; audit: AuditLog; logger: Logger; clock: TestClock }) => LookupService;
 }
 
 export interface P2Harness {
@@ -209,7 +212,9 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   const setupToken = new SetupToken(tokenPath, () => Date.now());
   setupToken.issue();
   const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger, ...o.auth });
+  const lookup = o.lookup?.({ handle, audit, logger, clock });
   const app = createApp({
+    ...(lookup !== undefined ? { lookup } : {}),
     config: { publicOrigin: origin, secure: false, allowedHosts: [new URL(origin).host], webDist },
     handle,
     auth,
@@ -294,6 +299,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     del: (path, cookie, headers = {}) => request(path, { method: 'DELETE', headers: { origin, ...withCookie(cookie, headers) } }),
     signIn,
     close() {
+      lookup?.close();
       if (ownsDatabase) handle.close();
       rmSync(dir, { recursive: true, force: true });
     },

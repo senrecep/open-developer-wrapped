@@ -16,6 +16,7 @@ import { embedRoutes } from './http/routes/embed.js';
 import { mountSpa } from './http/spa.js';
 import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
 import type { Logger } from './logger.js';
+import type { LookupService } from './lookup/types.js';
 import type { SetupToken } from './setup-token.js';
 
 export type { KeyInfo, P2Deps } from './http/api.js';
@@ -43,6 +44,11 @@ export interface AppDeps {
    * the served HTML carries no analytics marker.
    */
   analytics?: AnalyticsForwarder;
+  /**
+   * Public username lookup (ODW_PUBLIC_LOOKUP=on). Absent (the default): no lookup route, no lookup marker in the HTML
+   * and the v1.2.5 Content-Security-Policy.
+   */
+  lookup?: LookupService;
 }
 
 /**
@@ -55,7 +61,8 @@ export function createApp(deps: AppDeps): Hono {
   const { config, logger } = deps;
   const app = new Hono();
 
-  app.use('*', securityHeaders({ secure: config.secure }));
+  const turnstile = deps.lookup !== undefined && deps.lookup.turnstileSiteKey !== null;
+  app.use('*', securityHeaders({ secure: config.secure, ...(turnstile ? { turnstile } : {}) }));
   app.use('*', async (c, next) => {
     const start = performance.now();
     await next();
@@ -100,6 +107,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/_e', beaconHandler({ forwarder: deps.analytics, trustedProxies, ...(deps.clock !== undefined ? { clock: deps.clock } : {}) }));
   mountSpa(app, config.webDist, {
     analytics: deps.analytics !== undefined,
+    ...(deps.lookup !== undefined ? { lookup: { turnstileSiteKey: deps.lookup.turnstileSiteKey } } : {}),
     publicPageMeta: (slug) => {
       const pub = readPublicShare(deps.handle.db, slug, now(), shareDeps, publicGuards.shareCache);
       if (pub.status !== 'ok') return undefined;

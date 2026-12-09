@@ -25,6 +25,18 @@ export const CONTENT_SECURITY_POLICY = [
   "form-action 'self'",
 ].join('; ');
 
+/** Origin of the Cloudflare Turnstile widget (lookup/turnstile.ts TURNSTILE_ORIGIN). */
+const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
+
+/**
+ * {@link CONTENT_SECURITY_POLICY} with the Turnstile widget allowed (ODW_PUBLIC_LOOKUP=on with a site key): its script
+ * and its challenge frame load from {@link TURNSTILE_ORIGIN}. Nothing else changes.
+ */
+export const TURNSTILE_CONTENT_SECURITY_POLICY = CONTENT_SECURITY_POLICY.replace("script-src 'self'", `script-src 'self' ${TURNSTILE_ORIGIN}`).replace(
+  "object-src 'none'",
+  `frame-src ${TURNSTILE_ORIGIN}; object-src 'none'`,
+);
+
 export const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()';
 export const HSTS = 'max-age=31536000';
 
@@ -37,13 +49,18 @@ export const EMBED_PATH_PREFIX = '/embed/';
 /** CSP of an embed response: an image document that may load, run, frame and style nothing. */
 export const EMBED_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 
-/** Adds the security headers to every response, including errors and 404s. HSTS only when served over https. */
-export function securityHeaders(options: { secure: boolean }): MiddlewareHandler {
+/**
+ * Adds the security headers to every response, including errors and 404s. HSTS only when served over https.
+ * `turnstile` (public lookup with a challenge) allows the Turnstile widget in the CSP; absent or false keeps the
+ * v1.2.5 policy byte for byte.
+ */
+export function securityHeaders(options: { secure: boolean; turnstile?: boolean }): MiddlewareHandler {
+  const policy = options.turnstile === true ? TURNSTILE_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY;
   return async (c, next) => {
     await next();
     const h = c.res.headers;
     const embed = c.req.path.startsWith(EMBED_PATH_PREFIX);
-    h.set('Content-Security-Policy', embed ? EMBED_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY);
+    h.set('Content-Security-Policy', embed ? EMBED_CONTENT_SECURITY_POLICY : policy);
     h.set('X-Content-Type-Options', 'nosniff');
     h.set('Referrer-Policy', 'no-referrer');
     h.set('X-Frame-Options', 'DENY');

@@ -24,6 +24,8 @@ export const HKDF_INFO = {
   auditTombstone: 'odw/v1/audit-tombstone',
   /** AES-256-GCM key for the OAuth login tokens Better Auth stores in `account` (secrets/oauth-token.ts). */
   oauthToken: 'odw/v1/oauth-token',
+  /** HMAC key for the public lookup's per-client daily quota keys (client addresses are never stored in clear). */
+  lookupClient: 'odw/v1/lookup-client',
 } as const;
 
 export type KeyPurpose = Exclude<keyof typeof HKDF_INFO, 'keyId'>;

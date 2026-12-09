@@ -20,10 +20,18 @@ export const AUDIT_ACTIONS = [
   'share.publish',
   'share.unpublish',
   'settings.change',
+  /**
+   * A public username lookup that reached the provider (ODW_PUBLIC_LOOKUP, cache misses only). The target is the
+   * account's numeric provider id, filled in when the provider named one; the login itself is never stored.
+   */
+  'lookup.cold',
+  /** An account blocked from the public lookup (`odw lookup block`): its cached data is deleted. */
+  'lookup.block',
+  'lookup.unblock',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
-export const AUDIT_TARGET_KINDS = ['user', 'connection', 'report', 'instance'] as const;
+export const AUDIT_TARGET_KINDS = ['user', 'connection', 'report', 'instance', 'lookup_subject'] as const;
 export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number];
 
 /** What `settings.change` names: one fixed word per settings endpoint, never the new value. */
@@ -63,6 +71,9 @@ export const AUDIT_DETAIL_ALLOW_LIST: Readonly<Record<AuditAction, Readonly<Reco
   'share.publish': {},
   'share.unpublish': {},
   'settings.change': { setting: oneOf(...AUDIT_SETTINGS) },
+  'lookup.cold': {},
+  'lookup.block': { reason: oneOf('subject_request', 'operator') },
+  'lookup.unblock': {},
 };
 
 /** The allow-listed part of `detail` for `action` as JSON text, or null when nothing is left. */

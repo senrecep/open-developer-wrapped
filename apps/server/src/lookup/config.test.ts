@@ -1,0 +1,54 @@
+// ODW_PUBLIC_LOOKUP's own variables: required token and challenge keys, ODW_TURNSTILE=off only on http, the daily
+// limit range, and error messages that name the variable but never echo its value.
+import { describe, expect, it } from 'vitest';
+import { ConfigError } from '../config.js';
+import { LOOKUP_DAILY_LIMIT_DEFAULT, loadLookupConfig } from './config.js';
+
+const TOKEN = 'synthetic-token-value-0123';
+const SITE = '1x00000000000000000000AA';
+const SECRET = 'synthetic-secret-value-4567';
+const full = { ODW_GITHUB_LOOKUP_TOKEN: TOKEN, ODW_TURNSTILE_SITE_KEY: SITE, ODW_TURNSTILE_SECRET_KEY: SECRET };
+
+function error(env: NodeJS.ProcessEnv, secure = true): ConfigError {
+  try {
+    loadLookupConfig(env, { secure });
+  } catch (err) {
+    expect(err).toBeInstanceOf(ConfigError);
+    return err as ConfigError;
+  }
+  throw new Error('expected a ConfigError');
+}
+
+describe('loadLookupConfig', () => {
+  it('reads the token, the Turnstile keys and the default daily limit', () => {
+    expect(loadLookupConfig(full, { secure: true })).toEqual({ token: TOKEN, turnstile: { siteKey: SITE, secretKey: SECRET }, dailyLimit: LOOKUP_DAILY_LIMIT_DEFAULT });
+    expect(loadLookupConfig({ ...full, ODW_LOOKUP_DAILY_LIMIT: '25' }, { secure: true }).dailyLimit).toBe(25);
+  });
+
+  it('requires the token and both Turnstile keys', () => {
+    expect(error({ ...full, ODW_GITHUB_LOOKUP_TOKEN: ' ' }).message).toContain('ODW_GITHUB_LOOKUP_TOKEN');
+    expect(error({ ODW_GITHUB_LOOKUP_TOKEN: TOKEN, ODW_TURNSTILE_SITE_KEY: SITE }).message).toContain('ODW_TURNSTILE_SECRET_KEY');
+    expect(error({ ODW_GITHUB_LOOKUP_TOKEN: TOKEN, ODW_TURNSTILE_SECRET_KEY: SECRET }).message).toContain('ODW_TURNSTILE_SITE_KEY');
+  });
+
+  it('allows ODW_TURNSTILE=off only on an http instance and without keys', () => {
+    expect(loadLookupConfig({ ODW_GITHUB_LOOKUP_TOKEN: TOKEN, ODW_TURNSTILE: 'off' }, { secure: false }).turnstile).toBeNull();
+    expect(error({ ODW_GITHUB_LOOKUP_TOKEN: TOKEN, ODW_TURNSTILE: 'off' }, true).message).toContain('ODW_TURNSTILE=off');
+    expect(error({ ...full, ODW_TURNSTILE: 'off' }, false).message).toContain('only valid with ODW_TURNSTILE=on');
+    expect(error({ ...full, ODW_TURNSTILE: 'maybe' }).message).toContain('ODW_TURNSTILE must be');
+  });
+
+  it('bounds the daily limit', () => {
+    for (const bad of ['0', '-1', '1.5', 'many', '100001']) expect(error({ ...full, ODW_LOOKUP_DAILY_LIMIT: bad }).message).toContain('ODW_LOOKUP_DAILY_LIMIT');
+  });
+
+  it('never echoes a value in an error', () => {
+    const odd = { ODW_GITHUB_LOOKUP_TOKEN: 'has space-synthetic-9876', ODW_TURNSTILE_SITE_KEY: 'site key-5432', ODW_TURNSTILE_SECRET_KEY: 'secret key-1098' };
+    for (const env of [odd, { ...full, ODW_TURNSTILE_SITE_KEY: 'site key-5432' }, { ...full, ODW_TURNSTILE_SECRET_KEY: 'secret key-1098' }]) {
+      const msg = error(env).message;
+      expect(msg).not.toContain('synthetic-9876');
+      expect(msg).not.toContain('5432');
+      expect(msg).not.toContain('1098');
+    }
+  });
+});

@@ -1,0 +1,394 @@
+// Public username lookup (ODW_PUBLIC_LOOKUP=on): a bounded, read-only aggregate of one account's public contribution
+// calendar for one year, built through @odw/analytics and @odw/reports and cached in SQLite.
+//
+// Order of the checks (cheap and local first, the provider last):
+//   validate (route) -> login resolution, block, cache -> challenge token shape -> Turnstile siteverify (fail-closed)
+//   -> join a lookup already in flight -> DB quotas (per client address hash, global) -> per-login cooldown
+//   -> circuit breaker and upstream budget -> bounded gate -> audit row (fail-closed) -> one provider request.
+// Whenever a cold lookup cannot run and a stale snapshot exists, the stale snapshot is served instead.
+import { createHash } from 'node:crypto';
+import type { LookupSnapshotRow, LookupStore, LookupSubjectKey } from '@odw/db';
+import type { HttpClient } from '@odw/provider-sdk';
+import {
+  LOOKUP_LABELS,
+  LOOKUP_MIN_YEAR,
+  LOOKUP_PROVIDER,
+  canonicalLogin,
+  fetchPublicContributions,
+  publicProfileUrl,
+  type LookupBudget,
+  type PublicLookupResult,
+} from '@odw/provider-github';
+import { buildLookupViewModel, LOOKUP_VIEW_VERSION } from '@odw/reports';
+import type { AuditEntry, AuditLog } from '../audit/audit-log.js';
+import { GateFullError, LruCache } from '../http/public-rate-limit.js';
+import type { Logger } from '../logger.js';
+import type { TurnstileVerifier } from './turnstile.js';
+import { plausibleTurnstileToken, TURNSTILE_TIMEOUT_MS } from './turnstile.js';
+import type { LookupOutcome, LookupRequest, LookupService } from './types.js';
+
+export interface LookupLimits {
+  perClientPerDay: number;
+  currentFreshMs: number;
+  currentStaleMs: number;
+  pastYearMs: number;
+  loginMs: number;
+  cooldownMs: number;
+  cooldownEntries: number;
+  concurrency: number;
+  queue: number;
+  queueWaitMs: number;
+  providerTimeoutMs: number;
+  budgetFloor: number;
+  breakerFailures: number;
+  breakerOpenMs: number;
+  unauthorizedOpenMs: number;
+  pruneEveryMs: number;
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+export const LOOKUP_LIMITS: Readonly<LookupLimits> = {
+  /** Cold lookups per client address (hashed) per day, kept in the database (survives restarts). */
+  perClientPerDay: 50,
+  /** Current year: served fresh for 6 h, then stale (while a refresh cannot run) up to 24 h. */
+  currentFreshMs: 6 * HOUR,
+  currentStaleMs: 24 * HOUR,
+  /** A past year no longer changes much: 30 days. */
+  pastYearMs: 30 * DAY,
+  /** Negative login resolutions (unknown, organization); a user's lasts as long as its snapshots. */
+  loginMs: HOUR,
+  /** One cold lookup per login and year per minute, whichever client asks. */
+  cooldownMs: MINUTE,
+  cooldownEntries: 10_000,
+  /** Provider requests at once, waiting requests, longest wait. */
+  concurrency: 8,
+  queue: 32,
+  queueWaitMs: 15_000,
+  providerTimeoutMs: 20_000,
+  /** No cold lookup while the upstream budget is below this share of its limit (until it resets). */
+  budgetFloor: 0.2,
+  /** Consecutive upstream failures that open the breaker, and for how long. */
+  breakerFailures: 5,
+  breakerOpenMs: MINUTE,
+  /** The instance token was refused: no cold lookup for this long (the operator must fix the token). */
+  unauthorizedOpenMs: 5 * MINUTE,
+  pruneEveryMs: 10 * MINUTE,
+};
+
+/** Async semaphore with a bounded queue and a bounded wait (GateFullError either way). */
+export class BoundedGate {
+  #running = 0;
+  readonly #waiting: Array<() => void> = [];
+
+  constructor(
+    readonly concurrency: number,
+    readonly queue: number,
+    readonly waitMs: number,
+  ) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.#running >= this.concurrency) {
+      if (this.#waiting.length >= this.queue) throw new GateFullError();
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          const i = this.#waiting.indexOf(wake);
+          if (i >= 0) this.#waiting.splice(i, 1);
+          reject(new GateFullError());
+        }, this.waitMs);
+        timer.unref?.();
+        this.#waiting.push(wake);
+      });
+    } else {
+      this.#running += 1;
+    }
+    try {
+      return await task();
+    } finally {
+      const next = this.#waiting.shift();
+      if (next !== undefined) next();
+      else this.#running -= 1;
+    }
+  }
+}
+
+export interface LookupServiceDeps {
+  store: LookupStore;
+  /** Provider client (no retries; the instance token is added per request and never logged). */
+  http: HttpClient;
+  token: string;
+  /** Null with ODW_TURNSTILE=off (http instances only). */
+  turnstile: { siteKey: string; verifier: TurnstileVerifier } | null;
+  /** ODW_LOOKUP_DAILY_LIMIT. */
+  dailyLimit: number;
+  /** Keyed hash of a client throttle key (HMAC with a key derived from the master key). */
+  clientHash: (clientKey: string) => string;
+  audit: AuditLog;
+  logger: Logger;
+  now?: () => Date;
+  /** Overrides for tests. */
+  limits?: Partial<LookupLimits>;
+}
+
+const KEY: LookupSubjectKey = { provider: LOOKUP_PROVIDER.provider, instance: LOOKUP_PROVIDER.instance };
+const NOT_FOUND: LookupOutcome = { kind: 'not_found' };
+const ORGANIZATION: LookupOutcome = { kind: 'organization' };
+
+const plus = (now: Date, ms: number) => new Date(now.getTime() + ms).toISOString();
+const secondsUntil = (now: Date, iso: string | null, fallback: number) => {
+  const t = iso === null ? Number.NaN : Date.parse(iso);
+  return Number.isFinite(t) ? Math.max(1, Math.ceil((t - now.getTime()) / 1000)) : fallback;
+};
+
+/** Strong ETag of a stored payload. */
+export function lookupEtag(payloadJson: string): string {
+  return `"${createHash('sha256').update(payloadJson, 'utf8').digest('hex').slice(0, 32)}"`;
+}
+
+type ColdOutcome = Extract<LookupOutcome, { kind: 'ok' | 'not_found' | 'organization' | 'unavailable' }>;
+
+export function createLookupService(deps: LookupServiceDeps): LookupService {
+  const limits = { ...LOOKUP_LIMITS, ...deps.limits };
+  const now = deps.now ?? (() => new Date());
+  const { store, logger } = deps;
+  const gate = new BoundedGate(limits.concurrency, limits.queue, limits.queueWaitMs);
+  const cooldown = new LruCache<number>(limits.cooldownEntries);
+  const flights = new Map<string, Promise<ColdOutcome>>();
+  const breaker = { failures: 0, openUntil: 0 };
+  let budget: LookupBudget | null = null;
+  const closing = new AbortController();
+
+  const prune = () => {
+    try {
+      store.prune(now().toISOString());
+    } catch (err) {
+      logger.warn({ event: 'lookup.prune_failed', err }, 'expired lookup rows could not be pruned');
+    }
+  };
+  const pruneTimer = setInterval(prune, limits.pruneEveryMs);
+  pruneTimer.unref?.();
+
+  const served = (row: LookupSnapshotRow, stale: boolean): LookupOutcome => ({ kind: 'ok', payloadJson: row.payloadJson, etag: row.etag, stale });
+
+  const openBreaker = (ms: number) => {
+    breaker.openUntil = Math.max(breaker.openUntil, now().getTime() + ms);
+    breaker.failures = 0;
+  };
+
+  /** The reason a cold lookup may not start now, or null. */
+  function upstreamBlocked(at: Date): LookupOutcome | null {
+    const t = at.getTime();
+    if (breaker.openUntil > t) return { kind: 'unavailable', retryAfterSeconds: Math.max(1, Math.ceil((breaker.openUntil - t) / 1000)) };
+    if (budget !== null && budget.limit > 0 && budget.remaining < budget.limit * limits.budgetFloor) {
+      const resetAt = budget.resetAt === null ? Number.NaN : Date.parse(budget.resetAt);
+      if (Number.isFinite(resetAt) && resetAt > t) return { kind: 'unavailable', retryAfterSeconds: Math.ceil((resetAt - t) / 1000) };
+      budget = null;
+    }
+    return null;
+  }
+
+  async function fetchOnce(login: string, year: number, at: Date): Promise<PublicLookupResult> {
+    const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
+    try {
+      return await fetchPublicContributions({ http: deps.http, token: deps.token, login, year, now: at, signal });
+    } catch {
+      return { kind: 'unavailable' };
+    }
+  }
+
+  function store200(login: string, year: number, at: Date, r: Extract<PublicLookupResult, { kind: 'ok' }>): ColdOutcome {
+    const fetchedAt = at.toISOString();
+    const a = r.aggregate;
+    const view = buildLookupViewModel({
+      provider: LOOKUP_PROVIDER.provider,
+      instance: LOOKUP_PROVIDER.instance,
+      providerName: LOOKUP_LABELS.providerName,
+      externalId: r.externalId,
+      login: r.login,
+      profileUrl: publicProfileUrl(r.login),
+      year,
+      from: a.from,
+      to: a.to,
+      fetchedAt,
+      calendar: a.calendar,
+      calendarLabel: LOOKUP_LABELS.calendarLabel,
+      calendarCaveat: LOOKUP_LABELS.calendarCaveat,
+      totals: {
+        commits: a.totals.commits,
+        pullRequests: a.totals.pullRequests,
+        reviews: a.totals.reviews,
+        issues: a.totals.issues,
+        restricted: a.totals.restricted,
+        repositoriesWithCommits: a.totals.repositoriesWithCommits,
+      },
+      topRepositories: a.topRepositories,
+      repositoriesTruncated: a.repositoriesTruncated,
+    });
+    const payloadJson = JSON.stringify(view);
+    const etag = lookupEtag(payloadJson);
+    const current = year >= at.getUTCFullYear();
+    const staleUntil = plus(at, current ? limits.currentStaleMs : limits.pastYearMs);
+    // The login -> account mapping lives as long as the longest snapshot it leads to, so a cached year stays
+    // reachable (the payload names the login as it was at fetchedAt). A later cold lookup re-resolves it.
+    const previous = store.getLogin(KEY, login, fetchedAt);
+    const keep = previous !== null && previous.externalId === r.externalId && previous.expiresAt > staleUntil ? previous.expiresAt : staleUntil;
+    store.putLogin({ ...KEY, login, kind: 'user', externalId: r.externalId, resolvedAt: fetchedAt, expiresAt: keep });
+    store.putSnapshot({
+      ...KEY,
+      externalId: r.externalId,
+      year,
+      scope: 'aggregate',
+      login,
+      schemaVersion: LOOKUP_VIEW_VERSION,
+      payloadJson,
+      etag,
+      fetchedAt,
+      freshUntil: plus(at, current ? limits.currentFreshMs : limits.pastYearMs),
+      staleUntil,
+    });
+    return { kind: 'ok', payloadJson, etag, stale: false };
+  }
+
+  /** One provider request for `login`/`year`, audited. Throws AuditUnavailableError when the audit row fails. */
+  async function cold(login: string, year: number): Promise<ColdOutcome> {
+    try {
+      return await gate.run(async () => {
+        const at = now();
+        // A breaker opened while this lookup waited in the gate.
+        const blocked = upstreamBlocked(at);
+        if (blocked !== null) return blocked as ColdOutcome;
+        const entry: AuditEntry = deps.audit.begin({ action: 'lookup.cold', target: { kind: 'lookup_subject' } });
+        let r: PublicLookupResult;
+        try {
+          r = await fetchOnce(login, year, at);
+          if ('budget' in r && r.budget !== null) budget = r.budget;
+          switch (r.kind) {
+            case 'ok': {
+              breaker.failures = 0;
+              if (store.isBlocked(KEY, r.externalId)) {
+                // Only the login -> account mapping is kept (no report), so the next request answers not_found from
+                // the cache like an unknown login, without another provider call.
+                store.putLogin({ ...KEY, login, kind: 'user', externalId: r.externalId, resolvedAt: at.toISOString(), expiresAt: plus(at, limits.loginMs) });
+                entry.finish('denied', { targetId: r.externalId });
+                return NOT_FOUND as ColdOutcome;
+              }
+              const out = store200(login, year, at, r);
+              entry.finish('ok', { targetId: r.externalId });
+              return out;
+            }
+            case 'not_found':
+              breaker.failures = 0;
+              store.putLogin({ ...KEY, login, kind: 'unknown', externalId: null, resolvedAt: at.toISOString(), expiresAt: plus(at, limits.loginMs) });
+              entry.finish('denied');
+              return NOT_FOUND as ColdOutcome;
+            case 'organization':
+              breaker.failures = 0;
+              store.putLogin({ ...KEY, login, kind: 'organization', externalId: null, resolvedAt: at.toISOString(), expiresAt: plus(at, limits.loginMs) });
+              entry.finish('denied');
+              return ORGANIZATION as ColdOutcome;
+            case 'rate_limited':
+              openBreaker(r.retryAfterSeconds * 1000);
+              logger.warn({ event: 'lookup.upstream_rate_limited', retryAfterSeconds: r.retryAfterSeconds }, 'the provider rate-limited the lookup token');
+              entry.finish('error');
+              return { kind: 'unavailable', retryAfterSeconds: r.retryAfterSeconds };
+            case 'unauthorized':
+              openBreaker(limits.unauthorizedOpenMs);
+              logger.error({ event: 'lookup.token_refused' }, 'the provider refused the lookup token; check ODW_GITHUB_LOOKUP_TOKEN');
+              entry.finish('error');
+              return { kind: 'unavailable', retryAfterSeconds: Math.ceil(limits.unauthorizedOpenMs / 1000) };
+            case 'unavailable':
+              breaker.failures += 1;
+              if (breaker.failures >= limits.breakerFailures) {
+                openBreaker(limits.breakerOpenMs);
+                logger.warn({ event: 'lookup.breaker_open' }, 'provider lookups keep failing; cold lookups pause for a minute');
+              }
+              entry.finish('error');
+              return { kind: 'unavailable', retryAfterSeconds: 30 };
+          }
+        } catch (err) {
+          entry.finish('error');
+          throw err;
+        }
+      });
+    } catch (err) {
+      if (err instanceof GateFullError) return { kind: 'unavailable', retryAfterSeconds: 5 };
+      throw err;
+    }
+  }
+
+  return {
+    provider: LOOKUP_PROVIDER.provider,
+    turnstileSiteKey: deps.turnstile?.siteKey ?? null,
+    canonicalLogin,
+    years: () => ({ min: LOOKUP_MIN_YEAR, max: now().getUTCFullYear() }),
+
+    async lookup(req: LookupRequest): Promise<LookupOutcome> {
+      const { login, year } = req;
+      const at = now();
+      const iso = at.toISOString();
+
+      // Cache: a resolved login answers without the provider; a blocked account is not_found like an unknown one.
+      let stale: LookupSnapshotRow | null = null;
+      const resolved = store.getLogin(KEY, login, iso);
+      if (resolved !== null) {
+        if (resolved.kind === 'unknown') return NOT_FOUND;
+        if (resolved.kind === 'organization') return ORGANIZATION;
+        if (resolved.externalId !== null) {
+          if (store.isBlocked(KEY, resolved.externalId)) return NOT_FOUND;
+          const snap = store.getSnapshot(KEY, resolved.externalId, year, iso);
+          if (snap !== null && snap.schemaVersion === LOOKUP_VIEW_VERSION) {
+            if (snap.freshUntil > iso) return served(snap, false);
+            stale = snap;
+          }
+        }
+      }
+      const orStale = (out: LookupOutcome): LookupOutcome => (stale !== null ? served(stale, true) : out);
+
+      // Challenge (fail-closed): no plausible token, no cold lookup.
+      if (deps.turnstile !== null) {
+        if (!plausibleTurnstileToken(req.challenge)) return orStale({ kind: 'challenge_required' });
+        const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(TURNSTILE_TIMEOUT_MS)]);
+        const verdict = await deps.turnstile.verifier.verify(req.challenge, signal);
+        if (verdict === 'invalid') return { kind: 'challenge_failed' };
+        if (verdict === 'unavailable') {
+          logger.warn({ event: 'lookup.challenge_unavailable' }, 'the challenge could not be verified; the lookup was refused');
+          return orStale({ kind: 'unavailable', retryAfterSeconds: 10 });
+        }
+      }
+
+      const flightKey = `${login}\u0000${year}`;
+      const settle = (out: ColdOutcome): LookupOutcome => (out.kind === 'unavailable' ? orStale(out) : out);
+      const inFlight = flights.get(flightKey);
+      if (inFlight !== undefined) return settle(await inFlight);
+
+      // Quotas in the database: per client address (keyed hash) and for the whole instance, per day.
+      const client = store.hit(`client:${deps.clientHash(req.clientKey)}`, iso, DAY);
+      if (client.count > limits.perClientPerDay) return orStale({ kind: 'rate_limited', retryAfterSeconds: secondsUntil(at, client.resetAt, 3600) });
+      const global = store.hit('global', iso, DAY);
+      if (global.count > deps.dailyLimit) return orStale({ kind: 'unavailable', retryAfterSeconds: secondsUntil(at, global.resetAt, 3600) });
+
+      const last = cooldown.get(flightKey);
+      if (last !== undefined && at.getTime() - last < limits.cooldownMs) {
+        return orStale({ kind: 'rate_limited', retryAfterSeconds: Math.max(1, Math.ceil((last + limits.cooldownMs - at.getTime()) / 1000)) });
+      }
+      const blocked = upstreamBlocked(at);
+      if (blocked !== null) return orStale(blocked);
+
+      cooldown.set(flightKey, at.getTime());
+      const flight = cold(login, year).finally(() => flights.delete(flightKey));
+      flights.set(flightKey, flight);
+      return settle(await flight);
+    },
+
+    close() {
+      clearInterval(pruneTimer);
+      closing.abort();
+    },
+  };
+}
