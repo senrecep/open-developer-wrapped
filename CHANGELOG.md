@@ -37,8 +37,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 ### Added
 
 - Lookup quota alarm and breaker logs, only with `ODW_PUBLIC_LOOKUP=on`: `ODW_LOOKUP_QUOTA_ALARM` (default `30%`,
-  `off`, a percentage or a count) logs one `lookup.quota_low` warning per rate-limit window when the instance token's
-  remaining budget drops below it, and with the Umami sink also sends the server event `provider_quota`. Each
+  `off`, a percentage or a count) logs one `lookup.quota_low` warning per rate-limit window when a lookup lane's
+  remaining provider budget drops below it, and with the Umami sink also sends the server event `provider_quota`. Each
   lookup breaker opening and closing is logged once. `GET /api/owner/health` adds a `lookup` key with each lane's
   last-seen quota and breaker states; with the public lookup off the answer is unchanged.
 - Sign-in for public users and claimed reports (P2), only with OAuth sign-in and, for claims, the public lookup
