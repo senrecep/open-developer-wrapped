@@ -180,6 +180,10 @@ export function LookupReportPage() {
   const [resetKey, setResetKey] = useState(0);
   const token = useRef<string | null>(null);
   const inflight = useRef<{ key: string; withToken: boolean; answer: Promise<LookupAnswer> } | null>(null);
+  // After a token was refused, a new token waits for a click: the widget hands out a token on every mount, and
+  // resubmitting it on its own would loop while the server keeps refusing.
+  const refused = useRef(false);
+  const [heldToken, setHeldToken] = useState(false);
 
   // A non-canonical login (upper case, "@octocat") becomes the canonical address, as the API would redirect.
   useEffect(() => {
@@ -203,6 +207,7 @@ export function LookupReportPage() {
     setView({ status: "loading" });
     void answer.then((a) => {
       if (!live) return;
+      refused.current = a.kind === "challenge_failed";
       setView({ status: "done", answer: a });
       if (withToken) setResetKey((n) => n + 1);
     });
@@ -212,9 +217,13 @@ export function LookupReportPage() {
   }, [known, provider, login, rawLogin, year, yearRaw, path, attempt]);
 
   const onToken = useCallback((t: string | null) => {
-    if (t === null) return;
+    if (t === null) {
+      setHeldToken(false);
+      return;
+    }
     token.current = t;
-    setAttempt((n) => n + 1);
+    if (refused.current) setHeldToken(true);
+    else setAttempt((n) => n + 1);
   }, []);
 
   const answer = view.status === "done" ? view.answer : null;
@@ -275,6 +284,19 @@ export function LookupReportPage() {
               <h2 className="lookup-step-title">{answer.kind === "challenge_failed" ? "The bot check did not pass" : "One check before the lookup"}</h2>
               <p>A new lookup asks the provider for fresh numbers, so it needs a quick bot check.</p>
               <TurnstileWidget siteKey={marker.siteKey} onToken={onToken} resetKey={resetKey} />
+              {answer.kind === "challenge_failed" && (
+                <div className="lookup-actions">
+                  <Button
+                    disabled={!heldToken}
+                    onClick={() => {
+                      setHeldToken(false);
+                      retry();
+                    }}
+                  >
+                    Try again
+                  </Button>
+                </div>
+              )}
             </div>
           );
         break;

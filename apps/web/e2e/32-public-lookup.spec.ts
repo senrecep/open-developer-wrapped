@@ -127,6 +127,45 @@ test("a lookup that needs the bot check shows it, then asks again with the token
   expect(await seen[1]?.headerValue("x-turnstile-token")).toBe(DUMMY_TURNSTILE_TOKEN);
 });
 
+test("a refused bot check is not resubmitted on its own: the visitor clicks to try again", async ({ page }) => {
+  await injectLookupMarker(page, { siteKey: LOOKUP_SITE_KEY });
+  await fakeTurnstile(page);
+  const seen = await routeLookup(page, { status: 403, body: { error: "challenge_required" } }, { status: 403, body: { error: "challenge_failed" } });
+  await page.goto(REPORT_PATH);
+  await expect(page.locator('[data-lookup-state="challenge_failed"]')).toBeVisible();
+  await expect(page.getByRole("heading", { name: "The bot check did not pass" })).toBeVisible();
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeEnabled();
+  await page.waitForTimeout(500);
+  expect(seen).toHaveLength(2);
+  await audit(page);
+  await retry.click();
+  await expect(page.locator('[data-lookup-state="challenge_failed"]')).toBeVisible();
+  await expect(retry).toBeEnabled();
+  await page.waitForTimeout(500);
+  expect(seen).toHaveLength(3);
+  expect(await seen[2]?.headerValue("x-turnstile-token")).toBe(DUMMY_TURNSTILE_TOKEN);
+});
+
+test("a network failure offers a retry that loads the report", async ({ page }) => {
+  await injectLookupMarker(page);
+  let calls = 0;
+  await page.route(
+    (url) => url.pathname.startsWith("/api/lookup/"),
+    (route) => {
+      calls += 1;
+      if (calls === 1) return route.abort("failed");
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(OK.body) });
+    },
+  );
+  await page.goto(REPORT_PATH);
+  await expect(page.locator('[data-lookup-state="network"]')).toBeVisible();
+  await audit(page);
+  await page.getByRole("button", { name: /try again|retry/i }).click();
+  await expect(page.locator('[data-lookup-state="ok"]')).toBeVisible();
+  expect(calls).toBe(2);
+});
+
 test("not found, organization, too many, paused: each state reads plainly and passes axe", async ({ page }) => {
   await injectLookupMarker(page);
   const cases: Array<{ answer: Answer; state: string; text: RegExp }> = [
