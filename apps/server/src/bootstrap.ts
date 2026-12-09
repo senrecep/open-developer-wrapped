@@ -122,7 +122,7 @@ export interface RunningServer {
  * key bootstrap (may throw KeyBootstrapError before anything is served) -> setup token when no admin exists ->
  * Better Auth -> Hono -> listen.
  */
-/** What startServer needs beyond loadConfig: the public lookup's own configuration (lookup/config.ts). */
+/** What startServer needs beyond loadConfig: the public lookup's own configuration (loadLookupConfig in config.ts). */
 export interface StartOptions {
   /** loadLookupConfig's result; required with ODW_PUBLIC_LOOKUP=on, ignored with it off. */
   lookup?: LookupConfig;
