@@ -3,7 +3,7 @@
 import type { HttpClient } from '@odw/provider-sdk';
 import type { UmamiTarget } from '../config.js';
 import type { Logger } from '../logger.js';
-import type { AnalyticsEvent, AnalyticsForwarder } from './events.js';
+import type { AnalyticsForwarder, ForwardedEvent } from './events.js';
 
 /** Events waiting to be sent; beyond it new events are dropped (a slow Umami never grows memory). */
 export const UMAMI_QUEUE_MAX = 256;
@@ -23,7 +23,13 @@ export interface UmamiForwarderOptions {
 }
 
 /** The `/api/send` body of one event; `url` is fixed so no page path (share slugs, report years) is forwarded. */
-export function umamiPayload(target: UmamiTarget, hostname: string, event: AnalyticsEvent): string {
+export function umamiPayload(target: UmamiTarget, hostname: string, event: ForwardedEvent): string {
+  const data =
+    event.name === 'provider_quota'
+      ? { provider: event.provider, remaining: event.remaining }
+      : event.target !== undefined
+        ? { target: event.target }
+        : undefined;
   return JSON.stringify({
     type: 'event',
     payload: {
@@ -31,7 +37,7 @@ export function umamiPayload(target: UmamiTarget, hostname: string, event: Analy
       hostname,
       url: '/',
       name: event.name,
-      ...(event.target !== undefined ? { data: { target: event.target } } : {}),
+      ...(data !== undefined ? { data } : {}),
     },
   });
 }
@@ -43,12 +49,12 @@ export function umamiPayload(target: UmamiTarget, hostname: string, event: Analy
 export function createUmamiForwarder(o: UmamiForwarderOptions): AnalyticsForwarder {
   const url = new URL(`${o.target.url}/api/send`);
   const maxQueue = o.maxQueue ?? UMAMI_QUEUE_MAX;
-  const queue: AnalyticsEvent[] = [];
+  const queue: ForwardedEvent[] = [];
   const controller = new AbortController();
   let draining: Promise<void> | undefined;
   let dropped = 0;
 
-  async function sendOne(event: AnalyticsEvent): Promise<void> {
+  async function sendOne(event: ForwardedEvent): Promise<void> {
     try {
       const res = await o.http.send(
         { method: 'POST', url, headers: { 'content-type': 'application/json', 'user-agent': ANALYTICS_USER_AGENT }, body: umamiPayload(o.target, o.hostname, event) },

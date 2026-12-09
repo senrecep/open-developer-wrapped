@@ -330,7 +330,11 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
   login and year per minute, one shared request for concurrent identical lookups, at most 8 GitHub requests at once
   with a bounded queue, a circuit breaker after 5 failures in a row, and no uncached lookup while less than 20 % of
   the token's GitHub rate limit is left. When a limit applies, a saved copy is served if there is one, else `429` or
-  `503` with `Retry-After`.
+  `503` with `Retry-After`. Below `ODW_LOOKUP_QUOTA_ALARM` (default 30 %) the server logs `lookup.quota_low` once per
+  reset window, and it logs each breaker opening and closing once; neither log carries the token. The owner sees each
+  lane's last quota and breaker state in `GET /api/owner/health` (`lookup`), which answers `401` without a session and
+  `403` to any other user (`apps/server/src/lookup/service-quota.test.ts`,
+  `apps/server/src/http/routes/owner-health.test.ts`).
 - **Allow-list projection.** The answer and the stored report contain only the fields of `LookupViewModel`
   (`packages/reports/src/lookup-types.ts`); the GraphQL response is never stored or forwarded.
 - **No account enumeration through the opt-out.** A blocked account answers byte-for-byte the same `404` as an

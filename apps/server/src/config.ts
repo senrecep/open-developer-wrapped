@@ -461,6 +461,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
 /** Global cold lookups per day when ODW_LOOKUP_DAILY_LIMIT is unset. */
 export const LOOKUP_DAILY_LIMIT_DEFAULT = 1_000;
 const DAILY_LIMIT_MAX = 100_000;
+
+/**
+ * Threshold of the lookup token quota alarm (ODW_LOOKUP_QUOTA_ALARM): a share of the limit the provider reports
+ * (`percent`, 1-99) or a count of remaining requests (`remaining`).
+ */
+export type LookupQuotaAlarm = { percent: number } | { remaining: number };
+/**
+ * Default alarm threshold: 30 % of the limit, above the 20 % floor below which cold lookups pause (LOOKUP_LIMITS
+ * budgetFloor), so the warning comes before lookups start answering 503.
+ */
+export const LOOKUP_QUOTA_ALARM_DEFAULT: LookupQuotaAlarm = { percent: 30 };
+const QUOTA_ALARM_REMAINING_MAX = 1_000_000;
 /** Turnstile site keys and secrets are opaque; this bounds them and keeps whitespace or control characters out. */
 const TURNSTILE_KEY_RE = /^[\x21-\x7e]{1,256}$/;
 /** Instance token: printable ASCII only (it is sent in a header). */
@@ -484,6 +496,24 @@ export interface LookupConfig {
    * ODW_BITBUCKET_LOGIN_CLIENT_SECRET (both required when on; never logged). Present only when on.
    */
   bitbucket?: { clientId: string; clientSecret: string };
+  /**
+   * ODW_LOOKUP_QUOTA_ALARM: the quota alarm threshold, or null with `off`. Present only when the variable is set
+   * (unset: LOOKUP_QUOTA_ALARM_DEFAULT).
+   */
+  quotaAlarm?: LookupQuotaAlarm | null;
+}
+
+/** ODW_LOOKUP_QUOTA_ALARM: `off`, `N%` (1-99) or a remaining-request count; undefined when unset. */
+function parseQuotaAlarm(raw: string | undefined): LookupQuotaAlarm | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw.toLowerCase() === 'off') return null;
+  const pct = /^(\d{1,2})\s*%$/.exec(raw);
+  if (pct !== null && Number(pct[1]) >= 1) return { percent: Number(pct[1]) };
+  if (/^\d{1,7}$/.test(raw)) {
+    const n = Number(raw);
+    if (n >= 1 && n <= QUOTA_ALARM_REMAINING_MAX) return { remaining: n };
+  }
+  throw new ConfigError(`ODW_LOOKUP_QUOTA_ALARM must be off, a percentage from 1% to 99%, or a count of remaining requests from 1 to ${QUOTA_ALARM_REMAINING_MAX}`);
 }
 
 function blank(v: string | undefined): string | undefined {
@@ -546,5 +576,13 @@ export function loadLookupConfig(env: NodeJS.ProcessEnv, config: Pick<ServerConf
     if (!TOKEN_RE.test(clientSecret)) throw new ConfigError('ODW_BITBUCKET_LOGIN_CLIENT_SECRET must be printable ASCII without spaces');
     bitbucket = { clientId, clientSecret };
   }
-  return { token, turnstile, dailyLimit, ...(gitlabMode === 'on' ? { gitlab: true as const } : {}), ...(bitbucket !== undefined ? { bitbucket } : {}) };
+  const quotaAlarm = parseQuotaAlarm(blank(env['ODW_LOOKUP_QUOTA_ALARM']));
+  return {
+    token,
+    turnstile,
+    dailyLimit,
+    ...(gitlabMode === 'on' ? { gitlab: true as const } : {}),
+    ...(bitbucket !== undefined ? { bitbucket } : {}),
+    ...(quotaAlarm !== undefined ? { quotaAlarm } : {}),
+  };
 }

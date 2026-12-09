@@ -46,6 +46,31 @@ export type OwnFetchOutcome =
   | { kind: 'busy'; retryAfterSeconds: number }
   | { kind: 'unavailable' };
 
+/** A lane breaker as the owner health report shows it: `openUntil` is set while it is open. */
+export interface LookupBreakerStatus {
+  state: 'open' | 'closed';
+  openUntil: string | null;
+}
+
+/**
+ * Operational snapshot of one lookup lane (owner only, `GET /api/owner/health` `lookup`): the last rate-limit budget
+ * the provider reported and the breaker states. Counts and times only: never a token, login or account.
+ */
+export interface LookupLaneStatus {
+  provider: string;
+  instance: string;
+  /**
+   * The last budget the provider reported for this lane's cold lookups (the instance token, or anonymous reads), kept
+   * after its reset; null before the first. Own-token refreshes never change it. `low`: below the quota alarm
+   * threshold (false when the alarm is off).
+   */
+  quota: { remaining: number; limit: number; resetAt: string | null; observedAt: string; low: boolean } | null;
+  /** Breaker of cold lookups. */
+  breaker: LookupBreakerStatus;
+  /** Breaker of refreshes with users' own tokens. */
+  ownBreaker: LookupBreakerStatus;
+}
+
 export interface LookupService {
   /**
    * Provider id in the route (`/api/lookup/:provider/:login`); also the id of the sign-in provider whose accounts
@@ -65,6 +90,8 @@ export interface LookupService {
   lookup(req: LookupRequest): Promise<LookupOutcome>;
   /** Fetches the claimed account's report with the account holder's own token (P2 refresh); at most once a minute per account. */
   fetchOwn(req: OwnFetchRequest): Promise<OwnFetchOutcome>;
+  /** The lane's operational snapshot (owner health). Absent on test fakes. */
+  status?(): LookupLaneStatus;
   /** Stops the prune timer and aborts requests in flight. */
   close(): void;
 }

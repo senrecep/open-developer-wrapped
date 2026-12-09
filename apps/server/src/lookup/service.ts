@@ -13,12 +13,14 @@ import type { LookupSnapshotRow, LookupStore, LookupSubjectKey } from '@odw/db';
 import type { HttpClient } from '@odw/provider-sdk';
 import { buildLookupViewModel, LOOKUP_VIEW_VERSION } from '@odw/reports';
 import { githubLookupAdapter, type AdapterResult, type LookupAdapter, type LookupBudget } from './adapters.js';
+import type { AnalyticsForwarder } from '../analytics/events.js';
 import type { AuditEntry, AuditLog } from '../audit/audit-log.js';
+import type { LookupQuotaAlarm } from '../config.js';
 import { GateFullError, LruCache } from '../http/public-rate-limit.js';
 import type { Logger } from '../logger.js';
 import type { TurnstileVerifier } from './turnstile.js';
 import { plausibleTurnstileToken, TURNSTILE_TIMEOUT_MS } from './turnstile.js';
-import type { LookupOutcome, LookupRequest, LookupService, OwnFetchOutcome, OwnFetchRequest } from './types.js';
+import type { LookupBreakerStatus, LookupLaneStatus, LookupOutcome, LookupRequest, LookupService, OwnFetchOutcome, OwnFetchRequest } from './types.js';
 
 export interface LookupLimits {
   perClientPerDay: number;
@@ -131,9 +133,19 @@ export interface LookupServiceDeps {
   audit: AuditLog;
   logger: Logger;
   now?: () => Date;
+  /**
+   * ODW_LOOKUP_QUOTA_ALARM: one `lookup.quota_low` warning per reset window when the budget the provider reports for
+   * this lane's cold lookups drops below it. Absent or null: no alarm.
+   */
+  quotaAlarm?: LookupQuotaAlarm | null;
+  /** Analytics sink (ODW_ANALYTICS_SINK=umami only): the alarm also forwards `provider_quota`. Absent: no call. */
+  analytics?: AnalyticsForwarder;
   /** Overrides for tests. */
   limits?: Partial<LookupLimits>;
 }
+
+/** Why the cold-lookup breaker opened (logged with `lookup.breaker_open`). */
+type BreakerReason = 'rate_limited' | 'unauthorized' | 'failures';
 
 /**
  * Backoff after a refresh with the user's own token ended `unavailable` (capped by `cooldownMs`): short enough for a
@@ -176,6 +188,13 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   const ownGate = new BoundedGate(Math.max(1, Math.floor(limits.concurrency / 4)), 0, limits.queueWaitMs);
   const ownBreaker = { openUntil: 0, windowStart: 0, counted: new Set<string>() };
   let budget: LookupBudget | null = null;
+  // Operations signals (owner health): the last budget seen (kept past its reset, unlike `budget`), whether each
+  // breaker was last seen open (so open and close are each logged once per transition), and the quota alarm: null
+  // while armed; once fired, the reset it waits for (null: none known, it re-arms when the budget recovers).
+  let lastQuota: { budget: LookupBudget; observedAt: string } | null = null;
+  const seenOpen = { breaker: false, own: false };
+  let alarmFired: { resetAt: number | null } | null = null;
+  const quotaAlarm = deps.quotaAlarm ?? null;
   const closing = new AbortController();
 
   const prune = () => {
@@ -190,14 +209,69 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
 
   const served = (row: LookupSnapshotRow, stale: boolean): LookupOutcome => ({ kind: 'ok', payloadJson: row.payloadJson, etag: row.etag, stale });
 
-  const openBreaker = (ms: number) => {
-    breaker.openUntil = Math.max(breaker.openUntil, now().getTime() + ms);
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  /** Logs a breaker that closed since it was last seen open (noticed lazily: by the next request or status read). */
+  function noticeClosed(t: number): void {
+    if (seenOpen.breaker && breaker.openUntil <= t) {
+      seenOpen.breaker = false;
+      logger.info({ event: 'lookup.breaker_closed', provider: adapter.provider, closedAt: iso(breaker.openUntil) }, 'the lookup breaker closed; cold lookups run again');
+    }
+    if (seenOpen.own && ownBreaker.openUntil <= t) {
+      seenOpen.own = false;
+      logger.info({ event: 'lookup.own_breaker_closed', provider: adapter.provider, closedAt: iso(ownBreaker.openUntil) }, 'the own-token breaker closed; refreshes run again');
+    }
+  }
+
+  const openBreaker = (ms: number, reason: BreakerReason) => {
+    const t = now().getTime();
+    noticeClosed(t);
+    breaker.openUntil = Math.max(breaker.openUntil, t + ms);
     breaker.failures = 0;
+    // One line per closed -> open transition; extending a breaker that is already open logs nothing.
+    if (!seenOpen.breaker) {
+      seenOpen.breaker = true;
+      logger.warn({ event: 'lookup.breaker_open', provider: adapter.provider, reason, openUntil: iso(breaker.openUntil) }, 'the lookup breaker opened; cold lookups pause until it closes');
+    }
   };
+
+  const belowAlarm = (b: LookupBudget): boolean =>
+    quotaAlarm !== null && b.limit > 0 && b.remaining < ('percent' in quotaAlarm ? (b.limit * quotaAlarm.percent) / 100 : quotaAlarm.remaining);
+
+  /**
+   * A budget the provider reported for a cold lookup. The alarm fires once when it is below the threshold, then stays
+   * quiet until the reset it reported has passed (a late answer of the same window that reports more never re-arms
+   * it), or, without a usable reset time, until a budget above the threshold is seen.
+   */
+  function observeBudget(b: LookupBudget): void {
+    const at = now();
+    const t = at.getTime();
+    budget = b;
+    lastQuota = { budget: b, observedAt: at.toISOString() };
+    if (quotaAlarm === null) return;
+    const low = belowAlarm(b);
+    if (alarmFired !== null && (alarmFired.resetAt !== null ? t >= alarmFired.resetAt : !low)) alarmFired = null;
+    if (!low || alarmFired !== null) return;
+    const reset = b.resetAt === null ? Number.NaN : Date.parse(b.resetAt);
+    alarmFired = { resetAt: Number.isFinite(reset) && reset > t ? reset : null };
+    logger.warn(
+      { event: 'lookup.quota_low', provider: adapter.provider, remaining: b.remaining, limit: b.limit, resetAt: b.resetAt },
+      adapter.tokenName === null ? 'the anonymous lookup quota is running low' : `the lookup quota of ${adapter.tokenName} is running low`,
+    );
+    try {
+      deps.analytics?.forward({ name: 'provider_quota', provider: adapter.provider, remaining: b.remaining });
+    } catch {
+      // Best-effort: analytics never affects a lookup.
+    }
+  }
+
+  const breakerStatus = (openUntil: number, t: number): LookupBreakerStatus =>
+    openUntil > t ? { state: 'open', openUntil: iso(openUntil) } : { state: 'closed', openUntil: null };
 
   /** The reason a cold lookup may not start now, or null. */
   function upstreamBlocked(at: Date): LookupOutcome | null {
     const t = at.getTime();
+    noticeClosed(t);
     if (breaker.openUntil > t) return { kind: 'unavailable', retryAfterSeconds: Math.max(1, Math.ceil((breaker.openUntil - t) / 1000)) };
     if (budget !== null && budget.limit > 0 && budget.remaining < budget.limit * limits.budgetFloor) {
       const resetAt = budget.resetAt === null ? Number.NaN : Date.parse(budget.resetAt);
@@ -264,7 +338,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
         let r: AdapterResult;
         try {
           r = await fetchOnce(login, year, at);
-          if ('budget' in r && r.budget !== null) budget = r.budget;
+          if ('budget' in r && r.budget !== null) observeBudget(r.budget);
           switch (r.kind) {
             case 'ok':
             case 'blocked': {
@@ -291,7 +365,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               entry.finish('denied');
               return ORGANIZATION as ColdOutcome;
             case 'rate_limited':
-              openBreaker(r.retryAfterSeconds * 1000);
+              openBreaker(r.retryAfterSeconds * 1000, 'rate_limited');
               logger.warn(
                 { event: 'lookup.upstream_rate_limited', provider: adapter.provider, retryAfterSeconds: r.retryAfterSeconds },
                 adapter.tokenName === null ? 'the provider rate-limited anonymous lookups' : 'the provider rate-limited the lookup token',
@@ -299,7 +373,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: r.retryAfterSeconds };
             case 'unauthorized':
-              openBreaker(limits.unauthorizedOpenMs);
+              openBreaker(limits.unauthorizedOpenMs, 'unauthorized');
               if (r.reason === 'scoped') {
                 logger.error(
                   { event: 'lookup.token_scoped', provider: adapter.provider },
@@ -312,10 +386,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               return { kind: 'unavailable', retryAfterSeconds: Math.ceil(limits.unauthorizedOpenMs / 1000) };
             case 'unavailable':
               breaker.failures += 1;
-              if (breaker.failures >= limits.breakerFailures) {
-                openBreaker(limits.breakerOpenMs);
-                logger.warn({ event: 'lookup.breaker_open', provider: adapter.provider }, 'provider lookups keep failing; cold lookups pause for a minute');
-              }
+              if (breaker.failures >= limits.breakerFailures) openBreaker(limits.breakerOpenMs, 'failures');
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: 30 };
           }
@@ -396,6 +467,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       const key = `own:${req.externalId}`;
       const until = cooldown.get(key);
       if (until !== undefined && until > at.getTime()) return { kind: 'rate_limited', retryAfterSeconds: Math.ceil((until - at.getTime()) / 1000) };
+      noticeClosed(at.getTime());
       if (ownBreaker.openUntil > at.getTime()) return { kind: 'unavailable' };
       cooldown.set(key, at.getTime() + limits.cooldownMs);
       // A provider failure is not necessarily the user's doing, so the full cooldown becomes a short backoff; it still
@@ -439,9 +511,16 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
         if (providerFailed) {
           ownBreaker.counted.add(req.externalId);
           if (ownBreaker.counted.size >= limits.breakerFailures) {
+            noticeClosed(t);
             ownBreaker.openUntil = t + limits.breakerOpenMs;
             ownBreaker.counted.clear();
-            logger.warn({ event: 'lookup.own_breaker_open', provider: adapter.provider }, 'refreshes with own tokens keep failing; they pause for a minute');
+            if (!seenOpen.own) {
+              seenOpen.own = true;
+              logger.warn(
+                { event: 'lookup.own_breaker_open', provider: adapter.provider, openUntil: iso(ownBreaker.openUntil) },
+                'refreshes with own tokens keep failing; they pause for a minute',
+              );
+            }
           }
         }
         return unavailable();
@@ -513,6 +592,19 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       const flight = cold(login, year).finally(() => flights.delete(flightKey));
       flights.set(flightKey, flight);
       return settle(await flight);
+    },
+
+    status(): LookupLaneStatus {
+      const t = now().getTime();
+      noticeClosed(t);
+      const q = lastQuota;
+      return {
+        provider: adapter.provider,
+        instance: adapter.instance,
+        quota: q === null ? null : { remaining: q.budget.remaining, limit: q.budget.limit, resetAt: q.budget.resetAt, observedAt: q.observedAt, low: belowAlarm(q.budget) },
+        breaker: breakerStatus(breaker.openUntil, t),
+        ownBreaker: breakerStatus(ownBreaker.openUntil, t),
+      };
     },
 
     close() {

@@ -2,7 +2,7 @@
 // limit range, and error messages that name the variable but never echo its value.
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../config.js';
-import { LOOKUP_DAILY_LIMIT_DEFAULT, loadLookupConfig } from './config.js';
+import { LOOKUP_DAILY_LIMIT_DEFAULT, LOOKUP_QUOTA_ALARM_DEFAULT, loadLookupConfig } from './config.js';
 
 const TOKEN = 'synthetic-token-value-0123';
 const SITE = '1x00000000000000000000AA';
@@ -76,6 +76,21 @@ describe('loadLookupConfig', () => {
     expect(bad).toContain('ODW_BITBUCKET_LOGIN_CLIENT_SECRET');
     expect(bad).not.toContain('1357');
     expect(error({ ...full, ODW_BITBUCKET_LOOKUP: 'yes' }).message).toContain('ODW_BITBUCKET_LOOKUP must be');
+  });
+
+  it('ODW_LOOKUP_QUOTA_ALARM: unset adds nothing (default 30 %, above the 20 % pause floor); a percentage, a count or off', () => {
+    expect(LOOKUP_QUOTA_ALARM_DEFAULT).toEqual({ percent: 30 });
+    expect(Object.keys(loadLookupConfig({ ...full, ODW_LOOKUP_QUOTA_ALARM: ' ' }, { secure: true }))).toEqual(['token', 'turnstile', 'dailyLimit']);
+    const alarm = (v: string) => loadLookupConfig({ ...full, ODW_LOOKUP_QUOTA_ALARM: v }, { secure: true }).quotaAlarm;
+    expect(alarm('25%')).toEqual({ percent: 25 });
+    expect(alarm(' 1 % ')).toEqual({ percent: 1 });
+    expect(alarm('99%')).toEqual({ percent: 99 });
+    expect(alarm('500')).toEqual({ remaining: 500 });
+    expect(alarm('1000000')).toEqual({ remaining: 1_000_000 });
+    expect(alarm('OFF')).toBeNull();
+    for (const bad of ['0%', '100%', '0', '1000001', '-5', '12.5%', '10 percent', 'on', '1e3']) {
+      expect(error({ ...full, ODW_LOOKUP_QUOTA_ALARM: bad }).message, bad).toContain('ODW_LOOKUP_QUOTA_ALARM must be');
+    }
   });
 
   it('never echoes a value in an error', () => {

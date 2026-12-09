@@ -24,7 +24,7 @@ import { ANALYTICS_USER_AGENT, createUmamiForwarder, UMAMI_TIMEOUT_MS } from './
 import { createApp } from './app.js';
 import { createAuditLog, hmacAuditKeys } from './audit/audit-log.js';
 import { createAuth } from './auth.js';
-import { ConfigError, type SecretEnv, type ServerConfig } from './config.js';
+import { ConfigError, LOOKUP_QUOTA_ALARM_DEFAULT, type SecretEnv, type ServerConfig } from './config.js';
 import type { LookupConfig } from './lookup/config.js';
 import type { LookupService } from './lookup/types.js';
 import { systemClock } from './connections/clock.js';
@@ -485,6 +485,9 @@ export async function startServer(
           audit,
           logger: logger.child({ component: 'lookup', provider: adapter.provider }),
           now: () => new Date(wiring.clock.now()),
+          // ODW_LOOKUP_QUOTA_ALARM (unset: 30 %; off: null). The sink, when on, also gets `provider_quota`.
+          quotaAlarm: lc.quotaAlarm === undefined ? LOOKUP_QUOTA_ALARM_DEFAULT : lc.quotaAlarm,
+          ...(analytics !== undefined ? { analytics } : {}),
         });
       // The gitlab.com lane reads the public event feed anonymously: no token of the instance or of anyone is sent.
       lookup = [lane(githubLookupAdapter, lc.token), ...(lc.gitlab === true ? [lane(gitlabLookupAdapter, null)] : [])];

@@ -1,14 +1,18 @@
 // GET /api/owner/health (P1.5-e): the owner's operational snapshot. Counts, ages and flags only: no secret, token,
-// key id, path, address or user data.
+// key id, path, address or user data. With the public lookup on (P6) it adds each lane's last-seen provider quota and
+// breaker states (`lookup`); off, the key is absent and the answer is as before.
 import { appliedMigrationCount, bundledMigrationCount, type DatabaseHandle } from '@odw/db';
 import { Hono } from 'hono';
 import { MAINTENANCE_LAST_RUN_KEY } from '../../jobs/maintenance.js';
+import type { LookupLaneStatus, LookupService } from '../../lookup/types.js';
 import type { ApiEnv } from '../env.js';
 
 export interface OwnerHealthDeps {
   handle: DatabaseHandle;
   now: () => Date;
   flags: { audit: boolean; analytics: boolean };
+  /** The lookup lanes (public and own-token-only), only with ODW_PUBLIC_LOOKUP=on; absent or empty adds no key. */
+  lookup?: readonly Pick<LookupService, 'status'>[];
 }
 
 /** What ownerHealth reads from the database; null when the database cannot be read. */
@@ -64,6 +68,8 @@ export function ownerHealth(deps: OwnerHealthDeps) {
   }
   const age = (iso: string | null) => (iso === null || !Number.isFinite(Date.parse(iso)) ? null : Math.max(0, Math.round((now - Date.parse(iso)) / 1000)));
   const applied = reads?.applied ?? null;
+  const lanes = deps.lookup ?? [];
+  const lookup: LookupLaneStatus[] = lanes.flatMap((l) => (l.status !== undefined ? [l.status()] : []));
   return {
     db: { ok: reads !== null },
     migrations: { applied, bundled, current: applied === bundled },
@@ -72,6 +78,7 @@ export function ownerHealth(deps: OwnerHealthDeps) {
     queue: { queued: reads?.queued ?? null, running: reads?.running ?? null },
     maintenance: { lastRunAt: lastMaintenanceAt, lastRunAgeSeconds: age(lastMaintenanceAt) },
     flags: { audit: deps.flags.audit, analytics: deps.flags.analytics },
+    ...(lanes.length > 0 ? { lookup } : {}),
   };
 }
 

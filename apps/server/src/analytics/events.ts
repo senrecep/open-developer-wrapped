@@ -37,9 +37,23 @@ export function parseAnalyticsEvent(body: unknown): AnalyticsEvent | undefined {
   return { name: e };
 }
 
+/**
+ * Server-side operational event, never accepted from the browser (`parseAnalyticsEvent` does not know the name): a
+ * lookup lane's instance quota dropped below ODW_LOOKUP_QUOTA_ALARM. Carries the lane's provider id and the remaining
+ * request count only; no token, address or user data.
+ */
+export interface ProviderQuotaEvent {
+  name: 'provider_quota';
+  provider: string;
+  remaining: number;
+}
+
+/** What the server forwards: a browser funnel event, or a server-side operational event. */
+export type ForwardedEvent = AnalyticsEvent | ProviderQuotaEvent;
+
 /** Forwards accepted events to the configured sink. Never throws and never waits on the network. */
 export interface AnalyticsForwarder {
-  forward(event: AnalyticsEvent): void;
+  forward(event: ForwardedEvent): void;
   /** Drops queued events and aborts the request in flight. */
   close(): Promise<void>;
 }

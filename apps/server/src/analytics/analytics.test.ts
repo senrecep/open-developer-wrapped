@@ -13,7 +13,7 @@ import { createLogger } from '../logger.js';
 import { BEACON_LIMIT_PER_MIN, BEACON_MAX_BYTES } from '../http/routes/beacon.js';
 import { ANALYTICS_META } from '../http/spa.js';
 import { createP2Harness, type P2Harness } from '../test-support/p2-harness.js';
-import { ANALYTICS_EVENTS, parseAnalyticsEvent, type AnalyticsEvent, type AnalyticsForwarder } from './events.js';
+import { ANALYTICS_EVENTS, parseAnalyticsEvent, type AnalyticsForwarder, type ForwardedEvent } from './events.js';
 import { ANALYTICS_USER_AGENT, createUmamiForwarder, umamiPayload } from './umami.js';
 
 const UMAMI = { url: 'https://umami.example.com', websiteId: '00000000-0000-4000-8000-000000000001' };
@@ -42,8 +42,8 @@ function harness(analytics?: AnalyticsForwarder): P2Harness {
 }
 
 /** A forwarder that records what it is given. */
-function recorder(): AnalyticsForwarder & { events: AnalyticsEvent[] } {
-  const events: AnalyticsEvent[] = [];
+function recorder(): AnalyticsForwarder & { events: ForwardedEvent[] } {
+  const events: ForwardedEvent[] = [];
   return { events, forward: (e) => void events.push(e), close: async () => undefined };
 }
 
@@ -245,6 +245,16 @@ describe('Umami forwarding', () => {
       payload: { website: UMAMI.websiteId, hostname: 'wrapped.example.com', url: '/', name: 'login_done' },
     });
     expect(parseAnalyticsEvent({ e: 'share_click', t: 'docs' })).toEqual({ name: 'share_click' });
+  });
+
+  it('forwards the server-side provider_quota event with its provider and count only; a browser cannot send it', () => {
+    expect(JSON.parse(umamiPayload(UMAMI, 'wrapped.example.com', { name: 'provider_quota', provider: 'example-host', remaining: 42 }))).toEqual({
+      type: 'event',
+      payload: { website: UMAMI.websiteId, hostname: 'wrapped.example.com', url: '/', name: 'provider_quota', data: { provider: 'example-host', remaining: 42 } },
+    });
+    expect(ANALYTICS_EVENTS as readonly string[]).not.toContain('provider_quota');
+    expect(parseAnalyticsEvent({ e: 'provider_quota' })).toBeUndefined();
+    expect(parseAnalyticsEvent({ e: 'provider_quota', provider: 'example-host', remaining: 1 })).toBeUndefined();
   });
 });
 

@@ -709,7 +709,16 @@ export function createApi(deps: ApiDeps): Hono<Env> {
   // --- Audit log (owner only, read) ---------------------------------------------------------------------------
   // Not served with ODW_AUDIT=off: the path then answers like any unknown owner path.
   if (audit.enabled) owner.route('/owner/audit', auditRoutes(audit));
-  owner.route('/owner/health', ownerHealthRoutes({ handle, now: () => new Date(), flags: { audit: audit.enabled, analytics: deps.analyticsEnabled === true } }));
+  owner.route(
+    '/owner/health',
+    ownerHealthRoutes({
+      handle,
+      now: () => new Date(),
+      flags: { audit: audit.enabled, analytics: deps.analyticsEnabled === true },
+      // Lookup lane quota and breakers (ODW_PUBLIC_LOOKUP=on only; off: no `lookup` key).
+      ...(lanes.length > 0 ? { lookup: [...lanes, ...ownLanes] } : {}),
+    }),
+  );
 
   // An unknown path under an owner prefix answers like before: 401 or 403 unless signed in as the owner, then 404.
   // `/x/*` also matches `/x` itself.

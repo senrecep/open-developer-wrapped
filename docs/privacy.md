@@ -559,7 +559,9 @@ user-agent string, referrer, page URL and any other field of the request are not
 as coming from the ODW server. Browsers that send `DNT: 1` or `Sec-GPC: 1` send nothing, and the server drops
 their beacons too. `/_e` accepts at most 1 KiB per request and 30 requests per minute per client address. The
 events `landing_view`, `lookup_submit` and `outbound_click` come from the public lookup pages, so they are sent only
-when `ODW_PUBLIC_LOOKUP=on` as well; none of them carries the looked-up username.
+when `ODW_PUBLIC_LOOKUP=on` as well; none of them carries the looked-up username. With the public lookup on, the
+server itself also sends `provider_quota` when a lookup lane's quota alarm fires (`ODW_LOOKUP_QUOTA_ALARM`): the
+provider name and the remaining request count of the instance's own token, nothing about a visitor.
 
 ## Backups
 
