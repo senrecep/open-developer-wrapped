@@ -172,9 +172,9 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   const flights = new Map<string, Promise<ColdOutcome>>();
   const breaker = { failures: 0, openUntil: 0 };
   // Own-token refreshes have their own breaker, so a failure a user can provoke never pauses anonymous lookups. It
-  // counts only provider failures (5xx, network), and one account at most once per breaker window.
-  const ownBreaker = { failures: 0, openUntil: 0 };
-  const ownCounted = new LruCache<number>(limits.cooldownEntries);
+  // counts only provider failures (5xx, network), each account at most once per window of `breakerOpenMs`, so it
+  // opens only when that many different accounts fail within one window (`counted` never holds more ids than that).
+  const ownBreaker = { openUntil: 0, windowStart: 0, counted: new Set<string>() };
   let budget: LookupBudget | null = null;
   const closing = new AbortController();
 
@@ -444,19 +444,21 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       }
       if (out.kind === 'unavailable') {
         const t = now().getTime();
-        const last = ownCounted.get(req.externalId);
-        if (providerFailed && (last === undefined || t - last >= limits.breakerOpenMs)) {
-          ownCounted.set(req.externalId, t);
-          ownBreaker.failures += 1;
-          if (ownBreaker.failures >= limits.breakerFailures) {
+        if (t - ownBreaker.windowStart >= limits.breakerOpenMs) {
+          ownBreaker.windowStart = t;
+          ownBreaker.counted.clear();
+        }
+        if (providerFailed) {
+          ownBreaker.counted.add(req.externalId);
+          if (ownBreaker.counted.size >= limits.breakerFailures) {
             ownBreaker.openUntil = t + limits.breakerOpenMs;
-            ownBreaker.failures = 0;
+            ownBreaker.counted.clear();
             logger.warn({ event: 'lookup.own_breaker_open' }, 'refreshes with own tokens keep failing; they pause for a minute');
           }
         }
         return unavailable();
       }
-      if (out.kind === 'ok') ownBreaker.failures = 0;
+      if (out.kind === 'ok') ownBreaker.counted.clear();
       return out;
     },
 

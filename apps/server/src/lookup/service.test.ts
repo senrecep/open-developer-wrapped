@@ -456,6 +456,19 @@ describe('lookup service: refresh with the own token (fetchOwn)', () => {
     expect(e.http.sent.length).toBeGreaterThan(sent);
   });
 
+  it('one account failing once per window, window after window, never opens the own-token breaker alone', async () => {
+    const e = setup({ limits: { breakerFailures: 2 } });
+    e.http.answer(() => ({ status: 502, bodyText: '' }));
+    for (let i = 0; i < 4; i += 1) {
+      if (i > 0) e.clock.advance(LOOKUP_LIMITS.breakerOpenMs);
+      expect(await e.service.fetchOwn({ ...own(), externalId: '9' })).toEqual({ kind: 'unavailable' });
+    }
+    e.http.answer(() => ({ bodyText: lookupUserBody() }));
+    const sent = e.http.sent.length;
+    expect((await e.service.fetchOwn(own())).kind).toBe('ok');
+    expect(e.http.sent.length).toBeGreaterThan(sent);
+  });
+
   it('cold-lookup failures do not stop own-token refreshes (a separate breaker)', async () => {
     const f = setup({ limits: { cooldownMs: 0, breakerFailures: 2 } });
     f.http.answer(() => ({ status: 502 }));
