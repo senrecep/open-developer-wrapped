@@ -53,10 +53,14 @@ describe('lookup store', () => {
     expect(store.getLogin(KEY, 'octocat', at(3600_000))).toBeNull();
   });
 
-  it('rejects a login that is not lower-cased, and an unknown login with an id', () => {
+  it('rejects a login that is not lower-cased; only a user carries an account id', () => {
     const store = createLookupStore(fresh().handle.sqlite);
     expect(() => store.putLogin({ ...KEY, login: 'Octocat', kind: 'user', externalId: '1', resolvedAt: T0, expiresAt: at(1) })).toThrow();
     expect(() => store.putLogin({ ...KEY, login: 'x', kind: 'unknown', externalId: '1', resolvedAt: T0, expiresAt: at(1) })).toThrow();
+    expect(() => store.putLogin({ ...KEY, login: 'x', kind: 'user', externalId: null, resolvedAt: T0, expiresAt: at(1) })).toThrow();
+    expect(() => store.putLogin({ ...KEY, login: 'example-org', kind: 'organization', externalId: '1', resolvedAt: T0, expiresAt: at(1) })).toThrow();
+    store.putLogin({ ...KEY, login: 'example-org', kind: 'organization', externalId: null, resolvedAt: T0, expiresAt: at(3600_000) });
+    expect(store.getLogin(KEY, 'example-org', at(1000))).toMatchObject({ kind: 'organization', externalId: null });
   });
 
   it('serves a snapshot until stale_until and refuses an oversized or non-JSON payload', () => {

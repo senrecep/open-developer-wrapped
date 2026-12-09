@@ -2182,7 +2182,7 @@
         },
         "lookup_login_external_check": {
           "name": "lookup_login_external_check",
-          "value": "(\"lookup_login\".\"kind\" = 'unknown') = (\"lookup_login\".\"external_id\" IS NULL)"
+          "value": "(\"lookup_login\".\"kind\" = 'user') = (\"lookup_login\".\"external_id\" IS NOT NULL)"
         },
         "lookup_login_login_check": {
           "name": "lookup_login_login_check",

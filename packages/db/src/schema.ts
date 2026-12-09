@@ -1494,7 +1494,7 @@ export const lookupLogin = sqliteTable(
     index('lookup_login_external_idx').on(t.provider, t.instance, t.externalId),
     index('lookup_login_expires_idx').on(t.expiresAt),
     check('lookup_login_kind_check', inList(t.kind, LOOKUP_LOGIN_KINDS)),
-    check('lookup_login_external_check', sql`(${t.kind} = 'unknown') = (${t.externalId} IS NULL)`),
+    check('lookup_login_external_check', sql`(${t.kind} = 'user') = (${t.externalId} IS NOT NULL)`),
     check('lookup_login_login_check', sql`${t.login} = lower(${t.login}) AND length(${t.login}) BETWEEN 1 AND 39`),
     instantCheck('lookup_login_instants_check', [t.resolvedAt, t.expiresAt]),
   ],

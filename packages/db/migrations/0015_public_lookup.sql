@@ -19,7 +19,7 @@ CREATE TABLE `lookup_login` (
 	`expires_at` text NOT NULL,
 	PRIMARY KEY(`provider`, `instance`, `login`),
 	CONSTRAINT "lookup_login_kind_check" CHECK("lookup_login"."kind" IN ('user','unknown','organization')),
-	CONSTRAINT "lookup_login_external_check" CHECK(("lookup_login"."kind" = 'unknown') = ("lookup_login"."external_id" IS NULL)),
+	CONSTRAINT "lookup_login_external_check" CHECK(("lookup_login"."kind" = 'user') = ("lookup_login"."external_id" IS NOT NULL)),
 	CONSTRAINT "lookup_login_login_check" CHECK("lookup_login"."login" = lower("lookup_login"."login") AND length("lookup_login"."login") BETWEEN 1 AND 39),
 	CONSTRAINT "lookup_login_instants_check" CHECK(("lookup_login"."resolved_at" IS NULL OR "lookup_login"."resolved_at" GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9]Z') AND ("lookup_login"."expires_at" IS NULL OR "lookup_login"."expires_at" GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9]Z'))
 );
