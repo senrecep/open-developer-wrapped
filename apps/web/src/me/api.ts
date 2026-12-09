@@ -65,7 +65,11 @@ export async function startSocialSignIn(provider: string, callbackURL: string): 
   });
   const data: unknown = await res.json().catch(() => null);
   const url = typeof data === "object" && data !== null && "url" in data ? (data as { url: unknown }).url : null;
-  if (!res.ok || typeof url !== "string") throw new ApiError(res.status, "sign_in_unavailable");
+  if (!res.ok || typeof url !== "string") {
+    // Only the one code the screen has a message for is kept; anything else from the body is dropped.
+    const setupPending = res.status === 403 && typeof data === "object" && data !== null && "code" in data && (data as { code: unknown }).code === "OWNER_SETUP_PENDING";
+    throw new ApiError(res.status, setupPending ? "OWNER_SETUP_PENDING" : "sign_in_unavailable");
+  }
   window.location.assign(url);
 }
 

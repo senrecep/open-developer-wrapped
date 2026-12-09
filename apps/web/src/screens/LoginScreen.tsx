@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { track } from "../analytics";
-import { api, authClient, SIGN_IN_UNREACHABLE, signInErrorMessage } from "../api-client";
+import { api, ApiError, authClient, SIGN_IN_UNREACHABLE, signInErrorMessage } from "../api-client";
 import { useAsync } from "../components/useAsync";
 import { startSocialSignIn } from "../me/api";
-import { readSignInMarker, safeCallbackPath, signInErrorText } from "../me/model";
+import { readSignInMarker, safeCallbackPath, signInErrorText, signInStartErrorText } from "../me/model";
 import { ErrorText, Field, onSubmit } from "../ui";
 
 export function LoginScreen() {
@@ -48,8 +48,8 @@ export function LoginScreen() {
     track("login_start");
     try {
       await startSocialSignIn(provider, safeCallbackPath(params.get("next") ?? "/me"));
-    } catch {
-      setError("Sign-in with this provider is not available right now. Try again in a moment.");
+    } catch (e) {
+      setError(signInStartErrorText(e instanceof ApiError ? e.code : null));
       setBusy(false);
     }
   }

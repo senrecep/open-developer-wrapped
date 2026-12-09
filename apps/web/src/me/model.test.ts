@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUserPagePath, readSignInMarker, safeCallbackPath, SIGN_IN_ERROR_FALLBACK, signInErrorText } from "./model";
+import { isUserPagePath, readSignInMarker, safeCallbackPath, SIGN_IN_ERROR_FALLBACK, signInErrorText, signInStartErrorText } from "./model";
 
 function doc(attrs: Record<string, string> | null): Pick<Document, "querySelector"> {
   return {
@@ -33,11 +33,20 @@ describe("signInErrorText", () => {
   it("maps the known codes, never echoes an unknown one", () => {
     expect(signInErrorText(null)).toBeNull();
     expect(signInErrorText("signup_disabled")).toMatch(/does not accept new accounts/);
-    expect(signInErrorText("setup_incomplete")).toMatch(/not set up yet/);
+    // The code the OAuth callback carries while setup is pending (pinned server-side in oauth-sign-in.test.ts).
+    expect(signInErrorText("OWNER_SETUP_PENDING")).toMatch(/not set up yet/);
     expect(signInErrorText("access_denied")).toMatch(/cancelled/);
     expect(signInErrorText("state_mismatch")).toMatch(/Start it again/);
     expect(signInErrorText("<img src=x>")).toBe(SIGN_IN_ERROR_FALLBACK);
     expect(signInErrorText("constructor")).toBe(SIGN_IN_ERROR_FALLBACK);
+  });
+});
+
+describe("signInStartErrorText", () => {
+  it("shows the setup message for the 403 OWNER_SETUP_PENDING at sign-in start, a generic one otherwise", () => {
+    expect(signInStartErrorText("OWNER_SETUP_PENDING")).toMatch(/not set up yet/);
+    expect(signInStartErrorText("sign_in_unavailable")).toMatch(/not available right now/);
+    expect(signInStartErrorText(null)).toMatch(/not available right now/);
   });
 });
 

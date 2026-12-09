@@ -46,9 +46,12 @@ export function readSignInMarker(doc: Pick<Document, "querySelector"> | undefine
  * `/login?error=<code>` after an OAuth round trip. A closed map: an unknown code gets the generic text, and the code
  * itself is never shown (it is attacker-controllable through the URL).
  */
+const SETUP_PENDING_TEXT = "This instance is not set up yet. Try again once the administrator has finished setup.";
+
 const SIGN_IN_ERRORS: Readonly<Record<string, string>> = Object.freeze({
   signup_disabled: "This instance does not accept new accounts right now. If you already have an account, sign in with the same provider account you used before.",
-  setup_incomplete: "This instance is not set up yet. Try again once the administrator has finished setup.",
+  // The server's code while setup is pending: the start answers 403 with it, the callback backstop redirects with it.
+  OWNER_SETUP_PENDING: SETUP_PENDING_TEXT,
   access_denied: "Sign-in was cancelled at the provider. Nothing was shared and nothing was stored.",
   state_mismatch: "The sign-in took too long or was started in another tab. Start it again from this page.",
   state_not_found: "The sign-in took too long or was started in another tab. Start it again from this page.",
@@ -62,6 +65,11 @@ export const SIGN_IN_ERROR_FALLBACK = "Sign-in did not complete. Start it again 
 export function signInErrorText(code: string | null): string | null {
   if (code === null || code === "") return null;
   return Object.prototype.hasOwnProperty.call(SIGN_IN_ERRORS, code) ? (SIGN_IN_ERRORS[code] as string) : SIGN_IN_ERROR_FALLBACK;
+}
+
+/** The message when starting a provider sign-in fails: the setup text for `OWNER_SETUP_PENDING`, a generic one otherwise. */
+export function signInStartErrorText(code: string | null): string {
+  return code === "OWNER_SETUP_PENDING" ? SETUP_PENDING_TEXT : "Sign-in with this provider is not available right now. Try again in a moment.";
 }
 
 /** Same-origin relative paths only (`/me`, `/me/settings?reauth=1`); anything else falls back to `/me`. */

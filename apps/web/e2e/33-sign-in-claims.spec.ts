@@ -98,7 +98,7 @@ test("sign-in errors: each known code has an honest message; an unknown code is 
   await injectSignInMarker(page);
   const cases: Array<[string, RegExp]> = [
     ["signup_disabled", /does not accept new accounts/],
-    ["setup_incomplete", /not set up yet/],
+    ["OWNER_SETUP_PENDING", /not set up yet/],
     ["access_denied", /cancelled at the provider/],
     ["state_mismatch", /Start it again from this page/],
   ];
@@ -109,6 +109,16 @@ test("sign-in errors: each known code has an honest message; an unknown code is 
   await page.goto(`/login?error=${encodeURIComponent("<b>pwned</b>")}`);
   await expect(page.getByRole("alert")).toHaveText(/Sign-in did not complete/);
   await expect(page.getByText("pwned")).toHaveCount(0);
+});
+
+test("sign-in start while setup is pending: the 403 OWNER_SETUP_PENDING shows the setup message", async ({ page }) => {
+  await injectSignInMarker(page);
+  const social = await routeApi(page, "POST", "/api/auth/sign-in/social", { status: 403, body: { code: "OWNER_SETUP_PENDING", message: "setup pending" } });
+  await page.goto("/login");
+  await page.getByRole("button", { name: "Sign in with Acme Git" }).click();
+  await expect(page.getByRole("alert")).toHaveText(/not set up yet/);
+  await expect(page).toHaveURL(/\/login$/);
+  expect(social).toHaveLength(1);
 });
 
 test("claim, publish and unpublish: private by default, the page link appears only once published", async ({ page }) => {

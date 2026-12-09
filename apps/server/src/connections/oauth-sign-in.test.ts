@@ -210,7 +210,10 @@ describe('OAuth sign-in: before the owner exists', () => {
     const st = new URL(((await minted.json()) as { url: string }).url).searchParams.get('state')!;
     const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(minted.headers.getSetCookie()));
     expect(cb.status).toBe(302);
-    expect(new URL(cb.headers.get('location')!, hh.origin).pathname).toBe('/login');
+    const back = new URL(cb.headers.get('location')!, hh.origin);
+    expect(back.pathname).toBe('/login');
+    // The code the web sign-in screen maps to its setup message (apps/web/src/me/model.ts SIGN_IN_ERRORS).
+    expect(back.searchParams.get('error')).toBe('OWNER_SETUP_PENDING');
     expect(cb.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(false);
     for (const table of ['"user"', 'account', 'session']) {
       expect(hh.handle.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get(), table).toEqual({ n: 0 });
@@ -264,7 +267,10 @@ describe('OAuth sign-in: before the owner exists', () => {
     const st = new URL(((await minted.json()) as { url: string }).url).searchParams.get('state')!;
     const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(minted.headers.getSetCookie()));
     expect(cb.status).toBe(302);
-    expect(new URL(cb.headers.get('location')!, hh.origin).pathname).toBe('/login');
+    const back = new URL(cb.headers.get('location')!, hh.origin);
+    expect(back.pathname).toBe('/login');
+    // The code the web sign-in screen maps to its setup message (apps/web/src/me/model.ts SIGN_IN_ERRORS).
+    expect(back.searchParams.get('error')).toBe('OWNER_SETUP_PENDING');
     expect(cb.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(false);
     // Only the seeded owner remains.
     expect(countOf(hh, '"user"')).toBe(1);
