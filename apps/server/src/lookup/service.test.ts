@@ -423,24 +423,46 @@ describe('lookup service: refresh with the own token (fetchOwn)', () => {
     expect(e.http.sent).toHaveLength(3);
   });
 
-  it('shares the circuit breaker with cold lookups: own failures open it, and an open breaker makes no provider call', async () => {
+  it('own-token failures open only their own breaker, never the one that gates anonymous lookups', async () => {
     const e = setup({ limits: { breakerFailures: 2 } });
     e.http.answer(() => ({ status: 502, bodyText: '' }));
-    // Different accounts, so no per-account backoff applies.
+    // Different accounts, so each counts once toward the own-token breaker.
     expect(await e.service.fetchOwn({ ...own(), externalId: '1' })).toEqual({ kind: 'unavailable' });
     expect(await e.service.fetchOwn({ ...own(), externalId: '2' })).toEqual({ kind: 'unavailable' });
     const sent = e.http.sent.length;
+    // Open: no provider call for any account's refresh.
     expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'unavailable' });
-    expect(await e.service.lookup(req())).toEqual({ kind: 'unavailable', retryAfterSeconds: 60 });
     expect(e.http.sent).toHaveLength(sent);
+    // A cold lookup is unaffected.
+    e.http.answer(() => ({ bodyText: lookupUserBody() }));
+    expect((await e.service.lookup(req())).kind).toBe('ok');
+    // It closes again after the breaker window.
+    e.clock.advance(LOOKUP_LIMITS.breakerOpenMs);
+    expect((await e.service.fetchOwn(own())).kind).toBe('ok');
+  });
 
-    // Cold-lookup failures open it for fetchOwn too.
+  it('one account counts at most once per breaker window, and only genuine provider failures count', async () => {
+    const e = setup({ limits: { breakerFailures: 2, cooldownMs: 0 } });
+    e.http.answer(() => ({ status: 502, bodyText: '' }));
+    for (let i = 0; i < 5; i += 1) expect(await e.service.fetchOwn({ ...own(), externalId: '9' })).toEqual({ kind: 'unavailable' });
+    // Answers that do not parse, or carry a GraphQL error, are tied to the request rather than the provider: not counted.
+    e.http.answer(() => ({ bodyText: JSON.stringify({ data: { repositoryOwner: null }, errors: [{ type: 'SOMETHING' }] }) }));
+    expect(await e.service.fetchOwn({ ...own(), externalId: '10' })).toEqual({ kind: 'unavailable' });
+    e.http.answer(() => ({ bodyText: 'not json' }));
+    expect(await e.service.fetchOwn({ ...own(), externalId: '11' })).toEqual({ kind: 'unavailable' });
+    e.http.answer(() => ({ bodyText: lookupUserBody() }));
+    const sent = e.http.sent.length;
+    expect((await e.service.fetchOwn(own())).kind).toBe('ok');
+    expect(e.http.sent.length).toBeGreaterThan(sent);
+  });
+
+  it('cold-lookup failures do not stop own-token refreshes (a separate breaker)', async () => {
     const f = setup({ limits: { cooldownMs: 0, breakerFailures: 2 } });
     f.http.answer(() => ({ status: 502 }));
     for (const login of ['b1', 'b2']) expect((await f.service.lookup(req({ login }))).kind).toBe('unavailable');
-    const coldSent = f.http.sent.length;
-    expect(await f.service.fetchOwn(own())).toEqual({ kind: 'unavailable' });
-    expect(f.http.sent).toHaveLength(coldSent);
+    expect(await f.service.lookup(req({ login: 'b3' }))).toEqual({ kind: 'unavailable', retryAfterSeconds: 60 });
+    f.http.answer(() => ({ bodyText: lookupUserBody() }));
+    expect((await f.service.fetchOwn(own())).kind).toBe('ok');
   });
 
   it('runs inside the bounded gate shared with cold lookups: a full gate answers unavailable without a provider call', async () => {

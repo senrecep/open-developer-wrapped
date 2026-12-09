@@ -171,6 +171,10 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   const cooldown = new LruCache<number>(limits.cooldownEntries);
   const flights = new Map<string, Promise<ColdOutcome>>();
   const breaker = { failures: 0, openUntil: 0 };
+  // Own-token refreshes have their own breaker, so a failure a user can provoke never pauses anonymous lookups. It
+  // counts only provider failures (5xx, network), and one account at most once per breaker window.
+  const ownBreaker = { failures: 0, openUntil: 0 };
+  const ownCounted = new LruCache<number>(limits.cooldownEntries);
   let budget: LookupBudget | null = null;
   const closing = new AbortController();
 
@@ -189,15 +193,6 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
   const openBreaker = (ms: number) => {
     breaker.openUntil = Math.max(breaker.openUntil, now().getTime() + ms);
     breaker.failures = 0;
-  };
-
-  /** One more consecutive upstream failure (cold lookups and own-token refreshes alike); opens the breaker at the limit. */
-  const countFailure = () => {
-    breaker.failures += 1;
-    if (breaker.failures >= limits.breakerFailures) {
-      openBreaker(limits.breakerOpenMs);
-      logger.warn({ event: 'lookup.breaker_open' }, 'provider lookups keep failing; cold lookups pause for a minute');
-    }
   };
 
   /** The reason a cold lookup may not start now, or null. */
@@ -337,7 +332,11 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: Math.ceil(limits.unauthorizedOpenMs / 1000) };
             case 'unavailable':
-              countFailure();
+              breaker.failures += 1;
+              if (breaker.failures >= limits.breakerFailures) {
+                openBreaker(limits.breakerOpenMs);
+                logger.warn({ event: 'lookup.breaker_open' }, 'provider lookups keep failing; cold lookups pause for a minute');
+              }
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: 30 };
           }
@@ -352,20 +351,20 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
     }
   }
 
-  /** The provider requests of an own-token refresh; 'upstream_unavailable' is a provider failure (counted by the caller). */
-  async function ownUpstream(req: OwnFetchRequest, at: Date): Promise<OwnFetchOutcome | 'upstream_unavailable'> {
+  /** The provider requests of an own-token refresh, through `http`. */
+  async function ownUpstream(req: OwnFetchRequest, at: Date, http: HttpClient): Promise<OwnFetchOutcome> {
     const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
     // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
     // lookup, so nothing their token can see beyond the public profile reaches the report.
     const fetchAs = (login: string) =>
-      fetchPublicContributions({ http: deps.http, token: req.token, login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+      fetchPublicContributions({ http, token: req.token, login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
     let r: PublicLookupResult;
     try {
       r = await fetchAs(req.login);
       // The stored login no longer names this account (renamed, or the old name now belongs to someone else): the
       // current login is resolved by the numeric account id, which never changes, and fetched once more.
       if (r.kind === 'not_found' || r.kind === 'organization' || (r.kind === 'ok' && r.externalId !== req.externalId)) {
-        const byId = await fetchLoginById({ http: deps.http, token: req.token, externalId: req.externalId, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+        const byId = await fetchLoginById({ http, token: req.token, externalId: req.externalId, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
         switch (byId.kind) {
           case 'ok':
             if (byId.login === req.login) return { kind: 'mismatch' };
@@ -378,11 +377,11 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
           case 'unauthorized':
             return { kind: 'refused' };
           default:
-            return 'upstream_unavailable';
+            return { kind: 'unavailable' };
         }
       }
     } catch {
-      return 'upstream_unavailable';
+      return { kind: 'unavailable' };
     }
     switch (r.kind) {
       case 'ok':
@@ -397,7 +396,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       case 'unauthorized':
         return { kind: 'refused' };
       default:
-        return 'upstream_unavailable';
+        return { kind: 'unavailable' };
     }
   }
 
@@ -413,29 +412,51 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       const key = `own:${req.externalId}`;
       const until = cooldown.get(key);
       if (until !== undefined && until > at.getTime()) return { kind: 'rate_limited', retryAfterSeconds: Math.ceil((until - at.getTime()) / 1000) };
-      // The breaker shared with cold lookups: no provider call while it is open.
-      if (breaker.openUntil > at.getTime()) return { kind: 'unavailable' };
+      if (ownBreaker.openUntil > at.getTime()) return { kind: 'unavailable' };
       cooldown.set(key, at.getTime() + limits.cooldownMs);
       // A provider failure is not necessarily the user's doing, so the full cooldown becomes a short backoff; it still
-      // throttles a failure the user can provoke (and each one counts toward the shared breaker).
+      // throttles a failure the user can provoke.
       const unavailable = (): OwnFetchOutcome => {
         cooldown.set(key, now().getTime() + Math.min(limits.cooldownMs, OWN_UNAVAILABLE_BACKOFF_MS));
         return { kind: 'unavailable' };
       };
-      let out: OwnFetchOutcome | 'upstream_unavailable';
+      // Whether the provider itself failed (a 5xx or a network error, not our own timeout): only that is counted.
+      let providerFailed = false;
+      const http: HttpClient = {
+        async send(r, signal, observer) {
+          try {
+            const res = await deps.http.send(r, signal, observer);
+            if (res.status >= 500) providerFailed = true;
+            return res;
+          } catch (err) {
+            if (!signal.aborted) providerFailed = true;
+            throw err;
+          }
+        },
+      };
+      let out: OwnFetchOutcome;
       try {
         // The same bounded gate as cold lookups: own-token refreshes add no provider requests beyond its bound.
-        out = await gate.run(() => (breaker.openUntil > now().getTime() ? Promise.resolve<OwnFetchOutcome>({ kind: 'unavailable' }) : ownUpstream(req, at)));
+        out = await gate.run(() => (ownBreaker.openUntil > now().getTime() ? Promise.resolve<OwnFetchOutcome>({ kind: 'unavailable' }) : ownUpstream(req, at, http)));
       } catch (err) {
         if (err instanceof GateFullError) return unavailable();
         throw err;
       }
-      if (out === 'upstream_unavailable') {
-        countFailure();
+      if (out.kind === 'unavailable') {
+        const t = now().getTime();
+        const last = ownCounted.get(req.externalId);
+        if (providerFailed && (last === undefined || t - last >= limits.breakerOpenMs)) {
+          ownCounted.set(req.externalId, t);
+          ownBreaker.failures += 1;
+          if (ownBreaker.failures >= limits.breakerFailures) {
+            ownBreaker.openUntil = t + limits.breakerOpenMs;
+            ownBreaker.failures = 0;
+            logger.warn({ event: 'lookup.own_breaker_open' }, 'refreshes with own tokens keep failing; they pause for a minute');
+          }
+        }
         return unavailable();
       }
-      if (out.kind === 'unavailable') return unavailable();
-      if (out.kind === 'ok') breaker.failures = 0;
+      if (out.kind === 'ok') ownBreaker.failures = 0;
       return out;
     },
 
