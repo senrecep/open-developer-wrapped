@@ -323,3 +323,59 @@ export async function fetchPublicContributions(req: PublicLookupRequest): Promis
     },
   };
 }
+
+export type LoginByIdResult =
+  | { kind: 'ok'; login: string }
+  | { kind: 'not_found' }
+  | { kind: 'rate_limited'; retryAfterSeconds: number }
+  | { kind: 'unauthorized' }
+  | { kind: 'unavailable' };
+
+const UserById = z.object({ login: z.string(), id: z.number().int(), type: z.string() });
+
+/**
+ * Current login of a user account by its numeric account id (`GET /user/{account_id}`): a login can be renamed, the id
+ * cannot. Used only with a user's own sign-in token to find their claimed account after a rename; the same scope rule
+ * as {@link fetchPublicContributions} applies. An answer for another id, or for an organization, is `not_found`.
+ */
+export async function fetchLoginById(req: {
+  http: HttpClient;
+  token: string;
+  externalId: string;
+  now: Date;
+  signal: AbortSignal;
+  allowedScopes?: readonly string[];
+}): Promise<LoginByIdResult> {
+  if (!/^[1-9][0-9]{0,19}$/.test(req.externalId)) throw new TypeError('externalId must be a numeric account id');
+  let res: HttpResponse;
+  try {
+    res = await req.http.send(
+      {
+        method: 'GET',
+        url: new URL(`/user/${req.externalId}`, DEFAULT_BASE_URL),
+        headers: { accept: 'application/vnd.github+json', 'x-github-api-version': API_VERSION, authorization: `Bearer ${req.token}` },
+      },
+      req.signal,
+    );
+  } catch (err) {
+    if (req.signal.aborted) throw err;
+    return { kind: 'unavailable' };
+  }
+  const allowed = req.allowedScopes ?? [];
+  if (grantedScopes(res).some((s) => !allowed.includes(s))) return { kind: 'unauthorized' };
+  if (res.status === 401) return { kind: 'unauthorized' };
+  if (res.status === 429 || (res.status === 403 && (header(res, 'x-ratelimit-remaining') === 0 || res.headers['retry-after'] !== undefined))) {
+    return { kind: 'rate_limited', retryAfterSeconds: retryAfterSeconds(res, req.now) };
+  }
+  if (res.status === 404) return { kind: 'not_found' };
+  if (res.status !== 200) return { kind: 'unavailable' };
+  let user: z.infer<typeof UserById>;
+  try {
+    user = UserById.parse(JSON.parse(res.bodyText));
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  const login = canonicalLogin(user.login);
+  if (String(user.id) !== req.externalId || user.type !== 'User' || login === null) return { kind: 'not_found' };
+  return { kind: 'ok', login };
+}

@@ -199,9 +199,29 @@ describe('refresh with the own token', () => {
     w.http.answer(() => ({ headers: { 'x-oauth-scopes': 'read:user, repo' }, bodyText: lookupUserBody() }));
     expect(await (await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).json()).toEqual({ error: 'sign_in_again' });
     w.clock.t += 120_000;
-    w.http.answer(() => ({ bodyText: lookupUserBody('octocat', BOB_ID) }));
+    // The login answers for another account and the account id still resolves to that same login: no refresh.
+    w.http.answer((login) => ({ bodyText: login === '' ? JSON.stringify({ login: 'octocat', id: Number(OCTOCAT_ID), type: 'User' }) : lookupUserBody('octocat', BOB_ID) }));
     expect(await (await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar)).json()).toEqual({ error: 'account_changed' });
     expect(count(w, `SELECT count(*) AS n FROM lookup_claim_report WHERE source = 'own_token'`)).toBe(0);
+  });
+
+  it('after a provider rename the refresh finds the account by its numeric id and stores the new login', async () => {
+    const w = setup();
+    const { alice } = await cast(w);
+    await lookupAlice(w);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    w.clock.t += 3600_000;
+    w.http.answer((login) =>
+      login === ''
+        ? { headers: { 'x-oauth-scopes': 'read:user' }, bodyText: JSON.stringify({ login: 'octocat-renamed', id: Number(OCTOCAT_ID), type: 'User' }) }
+        : login === 'octocat-renamed'
+          ? { headers: { 'x-oauth-scopes': 'read:user' }, bodyText: lookupUserBody('octocat-renamed') }
+          : { bodyText: JSON.stringify({ data: { repositoryOwner: null } }) },
+    );
+    const res = await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ source: 'own_token', report: { account: { login: 'octocat-renamed' } } });
+    expect(w.h.handle.sqlite.prepare('SELECT login FROM lookup_claim').all()).toEqual([{ login: 'octocat-renamed' }]);
   });
 });
 

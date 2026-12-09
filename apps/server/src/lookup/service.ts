@@ -16,6 +16,7 @@ import {
   LOOKUP_MIN_YEAR,
   LOOKUP_PROVIDER,
   canonicalLogin,
+  fetchLoginById,
   fetchPublicContributions,
   OWN_TOKEN_SCOPES,
   publicProfileUrl,
@@ -354,17 +355,43 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       if (until !== undefined && until > at.getTime()) return { kind: 'rate_limited', retryAfterSeconds: Math.ceil((until - at.getTime()) / 1000) };
       cooldown.set(key, at.getTime() + limits.cooldownMs);
       const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(limits.providerTimeoutMs)]);
+      // A provider failure is not the user's doing: the cooldown is lifted so they can try again at once.
+      const unavailable = (): OwnFetchOutcome => {
+        cooldown.delete(key);
+        return { kind: 'unavailable' };
+      };
+      // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
+      // lookup, so nothing their token can see beyond the public profile reaches the report.
+      const fetchAs = (login: string) =>
+        fetchPublicContributions({ http: deps.http, token: req.token, login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
       let r: PublicLookupResult;
       try {
-        // The user's own sign-in token, with exactly OWN_TOKEN_SCOPES; the answer is projected exactly like a public
-        // lookup and never written to the public cache (the caller stores it on the user's own claim only).
-        r = await fetchPublicContributions({ http: deps.http, token: req.token, login: req.login, year: req.year, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+        r = await fetchAs(req.login);
+        // The stored login no longer names this account (renamed, or the old name now belongs to someone else): the
+        // current login is resolved by the numeric account id, which never changes, and fetched once more.
+        if (r.kind === 'not_found' || r.kind === 'organization' || (r.kind === 'ok' && r.externalId !== req.externalId)) {
+          const byId = await fetchLoginById({ http: deps.http, token: req.token, externalId: req.externalId, now: at, signal, allowedScopes: OWN_TOKEN_SCOPES });
+          switch (byId.kind) {
+            case 'ok':
+              if (byId.login === req.login) return { kind: 'mismatch' };
+              r = await fetchAs(byId.login);
+              break;
+            case 'not_found':
+              return { kind: 'mismatch' };
+            case 'rate_limited':
+              return { kind: 'rate_limited', retryAfterSeconds: byId.retryAfterSeconds };
+            case 'unauthorized':
+              return { kind: 'refused' };
+            default:
+              return unavailable();
+          }
+        }
       } catch {
-        return { kind: 'unavailable' };
+        return unavailable();
       }
       switch (r.kind) {
         case 'ok':
-          // The login may have been renamed and reused: only the account the claim names is accepted.
+          // Same account id as the claim, checked again after a rename lookup.
           if (r.externalId !== req.externalId) return { kind: 'mismatch' };
           return { kind: 'ok', login: r.login, ...project(r, req.year, at) };
         case 'not_found':
@@ -375,7 +402,7 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
         case 'unauthorized':
           return { kind: 'refused' };
         default:
-          return { kind: 'unavailable' };
+          return unavailable();
       }
     },
 

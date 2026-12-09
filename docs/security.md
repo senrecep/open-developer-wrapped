@@ -248,7 +248,10 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
 - **Own-token refresh.** The token is opened on the server only for the refresh request and is never logged, returned
   or written elsewhere. The provider answer is accepted only if the token's granted scopes are within `read:user`
   and the answer's account id equals the claimed one; otherwise nothing is stored. Refreshed data goes to the claim,
-  never to the shared lookup cache. Per-account cooldown as for cold lookups. A refreshed copy is never published
+  never to the shared lookup cache. When the stored login no longer answers for the claimed account (a provider
+  rename), the current login is resolved once by the numeric account id (`GET /user/{id}`, same token and scope
+  check) and the answer's account id is checked again. Per-account cooldown as for cold lookups; a provider failure
+  (`unavailable`) lifts it so the holder can retry at once. A refreshed copy is never published
   (the store refuses it and the public read requires `source = 'lookup'`), and a refresh of a published year
   unpublishes it in the same transaction: what the provider counts for the holder's own token is not measured.
 - **Published pages.** `/api/u/<slug>`: a 128-bit random slug, the stored allow-listed view model only, rate limited

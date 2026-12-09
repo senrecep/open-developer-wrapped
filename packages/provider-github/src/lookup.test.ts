@@ -6,7 +6,7 @@ import { createFakeClock } from '@odw/provider-sdk/testkit';
 import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { canonicalLogin, fetchPublicContributions, grantedScopes, lookupRange, OWN_TOKEN_SCOPES, publicProfileUrl } from './lookup.js';
+import { canonicalLogin, fetchLoginById, fetchPublicContributions, grantedScopes, lookupRange, OWN_TOKEN_SCOPES, publicProfileUrl } from './lookup.js';
 
 const TOKEN = ['synthetic', randomBytes(12).toString('hex')].join('-');
 const NOW = new Date('2026-06-15T10:00:00.000Z');
@@ -206,5 +206,32 @@ describe('token scopes', () => {
       scopes = null;
       expect((await run(transport)).kind).toBe('ok');
     });
+  });
+});
+
+describe('fetchLoginById', () => {
+  const byId = (http: HttpClient, externalId = '583231') => fetchLoginById({ http, token: TOKEN, externalId, now: NOW, signal: new AbortController().signal, allowedScopes: OWN_TOKEN_SCOPES });
+
+  it('sends one GET by numeric id with the token only in the authorization header and returns the canonical login', async () => {
+    const http = fake({ status: 200, headers: { 'x-oauth-scopes': 'read:user' }, bodyText: JSON.stringify({ login: 'Octocat-Renamed', id: 583231, type: 'User' }) });
+    expect(await byId(http)).toEqual({ kind: 'ok', login: 'octocat-renamed' });
+    expect(http.sent).toHaveLength(1);
+    expect(http.sent[0]!.method).toBe('GET');
+    expect(String(http.sent[0]!.url)).toBe('https://api.github.com/user/583231');
+    expect(http.sent[0]!.headers['authorization']).toBe(`Bearer ${TOKEN}`);
+    expect(http.sent[0]!.body).toBeUndefined();
+  });
+
+  it('maps another id, an organization, 404, a wider scope, 401, rate limits and failures', async () => {
+    expect(await byId(fake({ status: 200, bodyText: JSON.stringify({ login: 'someone', id: 1, type: 'User' }) }))).toEqual({ kind: 'not_found' });
+    expect(await byId(fake({ status: 200, bodyText: JSON.stringify({ login: 'example-org', id: 583231, type: 'Organization' }) }))).toEqual({ kind: 'not_found' });
+    expect(await byId(fake({ status: 404, bodyText: '{}' }))).toEqual({ kind: 'not_found' });
+    expect(await byId(fake({ status: 200, headers: { 'x-oauth-scopes': 'read:user, repo' }, bodyText: JSON.stringify({ login: 'octocat', id: 583231, type: 'User' }) }))).toEqual({ kind: 'unauthorized' });
+    expect(await byId(fake({ status: 401, bodyText: '{}' }))).toEqual({ kind: 'unauthorized' });
+    expect(await byId(fake({ status: 429, headers: { 'retry-after': '30' }, bodyText: '{}' }))).toEqual({ kind: 'rate_limited', retryAfterSeconds: 30 });
+    expect(await byId(fake({ status: 502, bodyText: '' }))).toEqual({ kind: 'unavailable' });
+    expect(await byId(fake({ status: 200, bodyText: 'not json' }))).toEqual({ kind: 'unavailable' });
+    expect(await byId(fake(new Error('reset')))).toEqual({ kind: 'unavailable' });
+    await expect(byId(fake({ status: 200, bodyText: '{}' }), '12 OR 1')).rejects.toThrow(TypeError);
   });
 });

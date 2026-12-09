@@ -400,3 +400,53 @@ describe('lookup service: opt-out and audit', () => {
     expect(db).not.toContain(SYNTHETIC_LOOKUP_TOKEN);
   });
 });
+
+describe('lookup service: refresh with the own token (fetchOwn)', () => {
+  const own = (login = 'octocat') => ({ token: 'own-token', login, year: 2026, externalId: OCTOCAT_ID });
+
+  it('an unavailable provider answer clears the per-account cooldown, so the user can retry at once', async () => {
+    const e = setup();
+    e.http.answer(() => ({ status: 502, bodyText: '' }));
+    expect(await e.service.fetchOwn(own())).toEqual({ kind: 'unavailable' });
+    e.http.answer(() => new Error('socket hang up'));
+    expect(await e.service.fetchOwn(own())).toEqual({ kind: 'unavailable' });
+    e.http.answer(() => ({ bodyText: lookupUserBody() }));
+    expect((await e.service.fetchOwn(own())).kind).toBe('ok');
+    // A served refresh keeps the cooldown: the next one is rate limited.
+    expect((await e.service.fetchOwn(own())).kind).toBe('rate_limited');
+  });
+
+  it('after a provider rename it resolves the current login by the numeric account id and refreshes under it', async () => {
+    const e = setup();
+    e.http.answer((login) =>
+      login === ''
+        ? { bodyText: JSON.stringify({ login: 'Octocat-Renamed', id: Number(OCTOCAT_ID), type: 'User' }) }
+        : login === 'octocat-renamed'
+          ? { bodyText: lookupUserBody('octocat-renamed') }
+          : { bodyText: JSON.stringify({ data: { repositoryOwner: null }, errors: [{ type: 'NOT_FOUND' }] }) },
+    );
+    const out = await e.service.fetchOwn(own('octocat'));
+    expect(out).toMatchObject({ kind: 'ok', login: 'octocat-renamed' });
+    const urls = e.http.sent.map((r) => `${r.method} ${new URL(r.url).pathname}`);
+    expect(urls).toEqual(['POST /graphql', `GET /user/${OCTOCAT_ID}`, 'POST /graphql']);
+    expect(e.http.sent.every((r) => r.headers['authorization'] === 'Bearer own-token')).toBe(true);
+  });
+
+  it('the old login now held by another account is not this account: it resolves by id, never serves the other one', async () => {
+    const e = setup();
+    e.http.answer((login) =>
+      login === '' ? { bodyText: JSON.stringify({ login: 'octocat-renamed', id: Number(OCTOCAT_ID), type: 'User' }) } : { bodyText: lookupUserBody(login, login === 'octocat' ? 999 : Number(OCTOCAT_ID)) },
+    );
+    expect(await e.service.fetchOwn(own('octocat'))).toMatchObject({ kind: 'ok', login: 'octocat-renamed' });
+  });
+
+  it('an id that no longer resolves (or resolves to a different id) is a mismatch', async () => {
+    const e = setup();
+    e.http.answer((login) => (login === '' ? { status: 404, bodyText: '{}' } : { bodyText: JSON.stringify({ data: { repositoryOwner: null } }) }));
+    expect(await e.service.fetchOwn(own())).toEqual({ kind: 'mismatch' });
+    const f = setup();
+    f.http.answer((login) => (login === '' ? { bodyText: JSON.stringify({ login: 'someone', id: 1, type: 'User' }) } : { bodyText: JSON.stringify({ data: { repositoryOwner: null } }) }));
+    expect(await f.service.fetchOwn(own())).toEqual({ kind: 'mismatch' });
+    expect(f.http.logins.filter((l) => l !== '')).toEqual(['octocat']);
+  });
+});
