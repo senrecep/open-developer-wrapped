@@ -91,8 +91,12 @@ URL to register with the provider is `<ODW_PUBLIC_URL>/api/auth/callback/github`
 `GET /api/owner/health` (owner only, `Cache-Control: no-store`) answers
 `{ db: {ok}, migrations: {applied, bundled, current}, worker: {heartbeatAgeSeconds}, queue: {queued, running},
 maintenance: {lastRunAt, lastRunAgeSeconds}, flags: {audit, analytics} }`. `heartbeatAgeSeconds` is the age of the
-freshest heartbeat of a running sync job (`null` when none runs); `lastRunAt` is the last finished maintenance run
-(`null` before the first one or after "Delete everything"). It reports no key id, path, address, token or account data.
+freshest heartbeat of a running sync job (`null` when none runs). `null` therefore means either an idle worker or a
+dead one: compare it with `queue.queued` (jobs waiting while nothing runs point to a worker that is not running).
+`lastRunAt` is the last finished maintenance run (`null` before the first one or after "Delete everything"). When the
+database cannot be read the answer is still `200`, degraded: `db.ok` is `false` and every value read from the
+database (`migrations.applied`, `queue.*`, the heartbeat and the maintenance run) is `null`. It reports no key id,
+path, address, token or account data.
 
 ## Backups and maintenance
 

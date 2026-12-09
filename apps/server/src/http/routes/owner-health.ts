@@ -11,42 +11,65 @@ export interface OwnerHealthDeps {
   flags: { audit: boolean; analytics: boolean };
 }
 
-/** The snapshot GET /api/owner/health answers with. Exported for the test's exact-keys check. */
-export function ownerHealth(deps: OwnerHealthDeps) {
-  const { sqlite } = deps.handle;
-  const now = deps.now().getTime();
-  let dbOk = true;
+/** What ownerHealth reads from the database; null when the database cannot be read. */
+interface HealthReads {
+  applied: number;
+  queued: number;
+  running: number;
+  heartbeatAt: string | null;
+  lastRunJson: string | null;
+}
+
+function readHealth(handle: DatabaseHandle): HealthReads | null {
+  const { sqlite } = handle;
   try {
     sqlite.prepare('SELECT 1').get();
+    const queue = sqlite.prepare("SELECT state, count(*) AS n FROM sync_job WHERE state IN ('queued', 'running') GROUP BY state").all() as Array<{
+      state: string;
+      n: number;
+    }>;
+    // The freshest heartbeat of a running job: a worker that holds a lease writes it while it works.
+    const beat = sqlite.prepare("SELECT max(heartbeat_at) AS at FROM sync_job WHERE state = 'running' AND heartbeat_at IS NOT NULL").get() as {
+      at: string | null;
+    };
+    const lastRun = sqlite.prepare('SELECT value_json AS v FROM app_settings WHERE key = ?').get(MAINTENANCE_LAST_RUN_KEY) as { v: string } | undefined;
+    return {
+      applied: appliedMigrationCount(handle),
+      queued: queue.find((q) => q.state === 'queued')?.n ?? 0,
+      running: queue.find((q) => q.state === 'running')?.n ?? 0,
+      heartbeatAt: beat.at,
+      lastRunJson: lastRun?.v ?? null,
+    };
   } catch {
-    dbOk = false;
+    return null;
   }
-  const applied = dbOk ? appliedMigrationCount(deps.handle) : null;
+}
+
+/**
+ * The snapshot GET /api/owner/health answers with. Exported for the test's exact-keys check. A database that cannot be
+ * read gives a degraded report (`db.ok: false`, every database-derived value null), never an error response.
+ */
+export function ownerHealth(deps: OwnerHealthDeps) {
+  const now = deps.now().getTime();
+  const reads = readHealth(deps.handle);
   const bundled = bundledMigrationCount();
-  const queue = sqlite.prepare("SELECT state, count(*) AS n FROM sync_job WHERE state IN ('queued', 'running') GROUP BY state").all() as Array<{
-    state: string;
-    n: number;
-  }>;
-  // The freshest heartbeat of a running job: a worker that holds a lease writes it while it works.
-  const beat = sqlite.prepare("SELECT max(heartbeat_at) AS at FROM sync_job WHERE state = 'running' AND heartbeat_at IS NOT NULL").get() as {
-    at: string | null;
-  };
-  const lastRun = sqlite.prepare('SELECT value_json AS v FROM app_settings WHERE key = ?').get(MAINTENANCE_LAST_RUN_KEY) as { v: string } | undefined;
   let lastMaintenanceAt: string | null = null;
-  if (lastRun !== undefined) {
+  if (reads !== null && reads.lastRunJson !== null) {
     try {
-      const at = (JSON.parse(lastRun.v) as { at?: unknown }).at;
+      const at = (JSON.parse(reads.lastRunJson) as { at?: unknown }).at;
       if (typeof at === 'string' && Number.isFinite(Date.parse(at))) lastMaintenanceAt = new Date(Date.parse(at)).toISOString();
     } catch {
       lastMaintenanceAt = null;
     }
   }
   const age = (iso: string | null) => (iso === null || !Number.isFinite(Date.parse(iso)) ? null : Math.max(0, Math.round((now - Date.parse(iso)) / 1000)));
+  const applied = reads?.applied ?? null;
   return {
-    db: { ok: dbOk },
+    db: { ok: reads !== null },
     migrations: { applied, bundled, current: applied === bundled },
-    worker: { heartbeatAgeSeconds: age(beat.at) },
-    queue: { queued: queue.find((q) => q.state === 'queued')?.n ?? 0, running: queue.find((q) => q.state === 'running')?.n ?? 0 },
+    // null: no running job holds a lease, either because the worker is idle or because it is not running at all.
+    worker: { heartbeatAgeSeconds: age(reads?.heartbeatAt ?? null) },
+    queue: { queued: reads?.queued ?? null, running: reads?.running ?? null },
     maintenance: { lastRunAt: lastMaintenanceAt, lastRunAgeSeconds: age(lastMaintenanceAt) },
     flags: { audit: deps.flags.audit, analytics: deps.flags.analytics },
   };

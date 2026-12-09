@@ -1,9 +1,11 @@
 // GET /api/owner/health (P1.5-e): owner-only (the route walk in access.test.ts pins 401/403), a fixed set of keys,
 // no secrets; queue depth, worker heartbeat age and the last maintenance run come from the database.
-import { enqueueJob } from '@odw/db';
+import { enqueueJob, type DatabaseHandle } from '@odw/db';
+import { Hono } from 'hono';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MAINTENANCE_LAST_RUN_KEY } from '../../jobs/maintenance.js';
 import { createLifecycleHarness, type LifecycleHarness } from '../../test-support/lifecycle.js';
+import { ownerHealth, ownerHealthRoutes } from './owner-health.js';
 
 let h: LifecycleHarness | undefined;
 afterEach(() => {
@@ -50,5 +52,28 @@ describe('GET /api/owner/health', () => {
     expect(later.worker.heartbeatAgeSeconds).toBeGreaterThanOrEqual(29);
     expect(later.maintenance.lastRunAt).toBe(iso);
     expect(later.maintenance.lastRunAgeSeconds).toBeGreaterThanOrEqual(29);
+  });
+
+  it('answers a degraded report (200, db.ok false, same keys) when the database cannot be read, not a 500', async () => {
+    const broken = {
+      sqlite: {
+        prepare() {
+          throw new Error('SQLITE_IOERR: disk I/O error');
+        },
+      },
+    } as unknown as DatabaseHandle;
+    const deps = { handle: broken, now: () => new Date(), flags: { audit: true, analytics: false } };
+    expect(ownerHealth(deps)).toEqual({
+      db: { ok: false },
+      migrations: { applied: null, bundled: expect.any(Number) as number, current: false },
+      worker: { heartbeatAgeSeconds: null },
+      queue: { queued: null, running: null },
+      maintenance: { lastRunAt: null, lastRunAgeSeconds: null },
+      flags: { audit: true, analytics: false },
+    });
+    const app = new Hono().route('/api/owner/health', ownerHealthRoutes(deps));
+    const res = await app.request('/api/owner/health');
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { db: { ok: boolean } }).db.ok).toBe(false);
   });
 });
