@@ -11,6 +11,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Changed
 
+- `POST /api/me/delete` is audited as `account.delete` (was `account.delete_everything`, the owner's action name).
+  Deleting a public user's account now also removes their claim, stored report copies and published pages; their
+  own lookup opt-out stays.
 - **Behavior change:** the account role is renamed: the instance owner's role is now `owner` (it was `admin`), and
   any other account has the role `user` (it was `member`; no release creates one). The session payload
   (`GET /api/auth/get-session`) reports `"role": "owner"` for the account created by the setup wizard or
@@ -36,6 +39,17 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Added
 
+- Sign-in for public users and claimed reports (P2), only with OAuth sign-in and, for claims, the public lookup
+  configured: `/login` shows a "Sign in with ..." button per configured provider (from the server's page marker, no
+  provider list in the bundle) and honest texts for `?error=` codes. A signed-in user's home `/me` claims the
+  lookup report of their own sign-in account (the id comes from the server's sign-in record), refreshes it with
+  their own read-only token, publishes it at `/u/<slug>` (allow-listed fields, `public, no-cache` + ETag, so
+  unpublish is immediate) and can take their account out of the public lookup (`self` block, liftable only by
+  them). `/me/settings` shows what is stored, exports it, signs out other sessions and deletes the account (a
+  session older than 10 minutes signs in again first; the user repeats the step). New audit actions `lookup.claim`,
+  `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`, `lookup.self_block`,
+  `lookup.self_unblock`. Migration `0016` adds `lookup_claim` and `lookup_claim_report` and the `self` block reason.
+  With the flags off nothing changes.
 - Public username lookup, off by default (`ODW_PUBLIC_LOOKUP=on`): `/lookup` and `GET /api/lookup/github/<login>`
   build a fast report of a GitHub account's year from the totals GitHub publishes (contribution calendar, GitHub's own
   counts, top public repositories, partial lists marked as such, no rankings), without signing in. It needs an

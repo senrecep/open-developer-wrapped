@@ -91,6 +91,25 @@ URL to register with the provider is `<ODW_PUBLIC_URL>/api/auth/callback/github`
   last 10 minutes (sign in again, with the provider or a passkey); otherwise `401 {"error": "fresh_sign_in_required"}`.
   These routes exist only while OAuth sign-in is configured.
 
+## Claimed reports of public users
+
+No new variable. The sign-in page marker (`<meta name="odw-sign-in">`, listing the configured providers by label)
+appears only when an OAuth sign-in client is configured (`ODW_GITHUB_LOGIN_CLIENT_ID` / `ODW_GITLAB_LOGIN_CLIENT_ID`);
+the claim routes and `/u/<slug>` exist only when, in addition, `ODW_PUBLIC_LOOKUP=on`. New accounts still need
+`ODW_PUBLIC_SIGNUP=on`. All routes below need a signed-in session (any role, `401` without), take an empty JSON body
+`{}` on writes, and act on the session's own account only.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/me/claim` | `{linked, claim, reports, lookupBlock, years}` |
+| `GET /api/me/report/<year>` | The own stored report, or `404` |
+| `POST /api/me/claim` | `{claimed, copied}`; `404 no_report` (look the own login up first), `409 no_linked_account`, `409 claim_conflict` |
+| `POST /api/me/unclaim` | Removes the claim, its copies and pages |
+| `POST /api/me/report/<year>/refresh` | Refreshes with the own token; `409 sign_in_again`, `409 account_changed`, `429`, `503` |
+| `POST /api/me/report/<year>/publish` / `unpublish` | `{slug, path}` / `{unpublished}` |
+| `POST /api/me/lookup-block` / `lookup-unblock` | `{lookupBlock}`; `403 operator_block` for a block the user did not set |
+| `GET /api/u/<slug>` | No session. The published report (`Cache-Control: public, no-cache`, ETag, `noindex`), else `404` |
+
 ## Public username lookup
 
 Only with `ODW_PUBLIC_LOOKUP=on`. `GET /api/lookup/github/<login>?year=<year>` needs no session. `year` is optional (default: the current UTC year) and must be between 2008 and the current year. The login is

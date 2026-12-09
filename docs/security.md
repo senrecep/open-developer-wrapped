@@ -234,6 +234,31 @@ Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](e
 - `user` accounts reach only `/api/me/*` (export, sign out other sessions, delete own account); every other route stays
   owner-only.
 
+## Claimed reports (public users)
+
+Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
+
+- **No claim by identifier.** Every claim route takes an empty body (`{}`; any key is a `400`). The claimed subject
+  is the provider's numeric account id read on the server from the session user's own sealed sign-in row
+  (`account.account_id`), so no request can name another account. One provider account can be claimed by one user
+  (`UNIQUE(provider, instance, external_id)`); a claim never moves to another user.
+- **Isolation.** Every handler reads and writes only rows keyed by the session's user id. Tests sign in two users and
+  the owner and call every claim route as each: no answer contains another account's data and no row changes. Owner
+  routes stay `403` for `user` accounts.
+- **Own-token refresh.** The token is opened on the server only for the refresh request and is never logged, returned
+  or written elsewhere. The provider answer is accepted only if the token's granted scopes are within `read:user`
+  and the answer's account id equals the claimed one; otherwise nothing is stored. Refreshed data goes to the claim,
+  never to the shared lookup cache. Per-account cooldown as for cold lookups.
+- **Published pages.** `/api/u/<slug>`: a 128-bit random slug, the stored allow-listed view model only, rate limited
+  per client like other public routes, one `404` for every slug that is not live, `X-Robots-Tag: noindex`,
+  `Cache-Control: public, no-cache` with an ETag (no shared cache may serve it without asking), so unpublish and
+  account deletion take effect on the next request.
+- **Opt-out.** A `self` block can be lifted only by the same provider account; an `operator` or `subject_request`
+  block answers `403 operator_block`. Account deletion keeps a `self` block.
+- **Audit.** Every claim route that changes state writes its audit row first and refuses with `503` when it cannot.
+- **Not revoked at the provider.** Delete removes the stored tokens but does not call the provider to revoke the grant
+  (ODW only reads from providers).
+
 ## Public username lookup
 
 Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no lookup variable is read

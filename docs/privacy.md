@@ -337,12 +337,42 @@ token; its email is a synthetic `<provider>-<id>@oauth.odw.invalid`.
   provider account settings if you want it gone there too. The account itself stays; the next sign-in stores new
   tokens.
 - **Export.** `POST /api/me/export` returns the account's own data (id, name, role, creation date; its sign-in providers with
-  creation and last-use dates, no tokens; passkey names; the number of sessions).
+  creation and last-use dates, no tokens; passkey names; the number of sessions). With claimed reports on (below) it
+  also lists the claim (login, date), each stored year (source, fetch date, published page address) and whether the
+  own account opted out of the public lookup.
 - **Delete my account.** `POST /api/me/delete` with `{"confirm": "DELETE MY ACCOUNT"}` deletes the caller's account,
   sessions, provider links and passkeys and nothing of any other account; the caller's audit rows stay with the account
   id replaced by a tombstone. The owner cannot delete itself this way (`403`); it uses Delete everything.
+- **What delete removes and keeps.** Deleting also removes the claim, every stored copy of the claimed report and
+  every page the account published (the page answers `404` at once). An opt-out from the public lookup that the
+  account chose (`self`) is kept: it is stored by the provider's numeric account id, not by the account, so deleting
+  the account here does not put the provider account back into the public lookup. Sign in again and use "Allow the
+  public lookup again", or ask the operator, to lift it. The grant at the provider is not revoked (ODW only reads from
+  providers); revoke it in your provider account settings.
 - An account without a password confirms export, delete and "sign out other sessions" with a recent sign-in (a session
   younger than 10 minutes); otherwise `401 {"error": "fresh_sign_in_required"}`.
+
+## Claimed reports of public users
+
+Only with both OAuth sign-in (`ODW_GITHUB_LOGIN_CLIENT_ID`) and the public lookup (`ODW_PUBLIC_LOOKUP=on`). Without
+either, none of the routes or pages below exist.
+
+- **Claim.** A signed-in account can claim the public lookup report of the provider account it signed in with, and no
+  other: the account id comes from the server's own sign-in record, never from the request. Claiming copies the
+  cached report years to the account (`lookup_claim`, `lookup_claim_report`); the copies are exactly the fields the
+  public lookup page shows and survive the lookup cache's expiry. A claimed report is private until published.
+- **Refresh.** "Refresh" asks the provider again with the user's own sign-in token (scope `read:user`, read-only).
+  An answer for a token with any wider scope, or for another account, is discarded. The result is stored on the
+  claim only, never in the public lookup cache. The token stays on the server.
+- **Publish.** Publishing serves the stored copy at `/u/<22-character random slug>`, the same allow-listed fields as
+  the lookup page, `noindex`, and `Cache-Control: public, no-cache` with an ETag: every view asks the server again, so
+  unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one.
+- **Opt-out.** "Remove me from the public lookup" blocks the own provider account (reason `self`) and deletes its
+  cached lookup reports, like `odw lookup block`. Only a `self` block can be lifted by the account holder; an
+  operator block cannot. A published page of the claimed report stays published until unpublished.
+- **Audit.** `lookup.claim`, `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`,
+  `lookup.self_block`, `lookup.self_unblock`, `account.export` and `account.delete` are audited (fail-closed); the
+  target is the provider's numeric account id or the user id, never a login or token.
 
 ## Audit log
 
