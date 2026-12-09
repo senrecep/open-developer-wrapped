@@ -403,7 +403,11 @@ repositories with the most commits. Organizations are refused.
 - **What is stored.** The report itself, exactly the fields the page shows, keyed by GitHub's numeric account id,
   plus the login-to-id mapping. Nothing else of GitHub's answer is kept. A current-year report is kept for 24 hours
   (served fresh for 6), a past year for 30 days; an unknown or organization login for 1 hour. Expired rows are
-  deleted every 10 minutes. "Delete everything" deletes them all.
+  deleted every 10 minutes. "Delete everything" deletes them all. A login-to-id mapping lasts 6 hours, then the login
+  is looked up again, so a renamed or reused login never shows the previous holder's report.
+- **After an opt-out.** `odw lookup block` deletes the reports, but the append-only audit log is not rewritten: its
+  `lookup.cold` rows keep the looked-up account's numeric id (never the login) until audit retention removes them, 12
+  months after the row was written ([Audit log](#audit-log)).
 - **Visitors.** Rate limits count requests per client address in memory (per minute) and per keyed hash of the
   address in the database (per day; the HMAC key is derived from the master key, the address itself is never stored).
   Each lookup that asks GitHub is audited as `lookup.cold` with the account's numeric id, never the login; the audit

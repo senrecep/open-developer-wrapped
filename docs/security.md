@@ -124,7 +124,7 @@ amendments and also wait for the owner's confirmation.
 | Finished sync history older than 14 days is pruned | Done (P6-A16) | Daily maintenance job (`apps/server/src/jobs/maintenance.ts`), schedule `ODW_MAINTENANCE_CRON` (`apps/server/src/config.ts`) |
 | Expired WebAuthn challenge rows (`verification` table) and expired step-up tokens (`step_up_token` table) are pruned | Done (ACC-A6, ACC-A8) | Daily maintenance job (`apps/server/src/jobs/maintenance.ts`, `pruneExpiredVerifications` and `pruneExpiredStepUpTokens` in `packages/db/src/auth-records.ts`), `apps/server/src/jobs/maintenance.test.ts` |
 | Container logs rotate (`json-file`, 10 MB × 5 files) | Done (P6-A16) | `docker/compose.yaml` |
-| Public lookup reports (`ODW_PUBLIC_LOOKUP`) expire after 24 h (current year) or 30 days (past year), login mappings of unknown accounts and organizations after 1 h, daily counters after their day; expired rows are pruned every 10 minutes and every table is capped | Done (P1) | `packages/db/src/lookup.ts`, `apps/server/src/lookup/service.ts`, `packages/db/src/lookup.test.ts`, `apps/server/src/lookup/service.test.ts` |
+| Public lookup reports (`ODW_PUBLIC_LOOKUP`) expire after 24 h (current year) or 30 days (past year), login mappings of users after 6 h and of unknown accounts and organizations after 1 h, daily counters after their day; expired rows are pruned every 10 minutes and every table is capped | Done (P1) | `packages/db/src/lookup.ts`, `apps/server/src/lookup/service.ts`, `packages/db/src/lookup.test.ts`, `apps/server/src/lookup/service.test.ts` |
 
 ## §11.3 Encryption at rest and key management
 
@@ -241,12 +241,14 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
 
 - **Read-only, server-side token.** One GraphQL query, no mutation, with `ODW_GITHUB_LOOKUP_TOKEN` in the
   `Authorization` header. The token is never logged, stored or sent to the browser; use one without scopes. When
-  GitHub reports any scope for it (`x-oauth-scopes`), the answer is discarded unread and lookups pause
+  GitHub reports any scope for it (`x-oauth-scopes`), the answer is discarded unread and lookups pause. A
+  fine-grained token reports no scopes, so this check cannot catch it: use a dedicated token owner account with no
+  organization memberships and no private repositories
   (`packages/provider-github/src/lookup.test.ts`, `apps/server/src/lookup/service.test.ts`).
 - **Bot check fails closed.** A lookup that has to ask GitHub needs a Turnstile token in the `x-turnstile-token`
   header (never in the URL). A missing or rejected token is refused (`403`); when Cloudflare cannot be reached the
   lookup is refused too (`503`). `ODW_TURNSTILE=off` is refused at startup on an `https` instance. The CSP allows
-  `https://challenges.cloudflare.com` only when a site key is configured. A success for another action or for a page
+  `https://challenges.cloudflare.com` only on the `/lookup` pages and only when a site key is configured; Cloudflare's testing secret keys are refused at startup on an `https` instance. A success for another action or for a page
   on a host this instance does not serve is refused as well (`apps/server/src/lookup/turnstile.test.ts`).
 - **Abuse limits.** 10 requests per minute per client address (memory), 50 uncached lookups per day per keyed address
   hash and `ODW_LOOKUP_DAILY_LIMIT` per day for the instance (database, survive restarts), one uncached lookup per
@@ -282,7 +284,8 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
 - Prefer a read-only fine-grained GitHub token or a GitHub App user token ([auth-setup.md](auth-setup.md)).
 - After "Delete everything", delete your backups as well.
 - Public lookup (`ODW_PUBLIC_LOOKUP=on`): use a GitHub token without any scope (a fine-grained one limited to public
-  repositories) for `ODW_GITHUB_LOOKUP_TOKEN`, keep
+  repositories, owned by a dedicated account with no organization memberships and no private repositories) for
+  `ODW_GITHUB_LOOKUP_TOKEN`, keep
   Turnstile on, set `ODW_TRUSTED_PROXIES` so the limits see real client addresses, and handle opt-out requests with
   `odw lookup block <login> --reason subject_request`.
 - Public pages: `ODW_PUBLIC_URL` must be the origin visitors use (for example `https://wrapped.example.invalid`).
