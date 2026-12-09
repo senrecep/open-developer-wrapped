@@ -175,6 +175,8 @@ export function createMaintenance(o: MaintenanceOptions): Maintenance {
       }
       if (o.oauthTokens !== undefined) {
         try {
+          // The only re-seal of stored OAuth sign-in tokens under the newest key: nothing else (a read, a restart, a new
+          // key file) triggers it (docs/security.md).
           const r = o.oauthTokens.rotate();
           result.rotatedOAuthTokens = r.rotated;
           result.unopenableOAuthTokens = r.failed;
