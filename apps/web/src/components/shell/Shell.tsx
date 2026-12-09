@@ -10,6 +10,9 @@ import "./shell.css";
 
 // The public page is only ever needed on /p/:slug, so it stays out of the sign-in and app chunks.
 const PublicPage = lazy(() => import("../../public/PublicPage").then((m) => ({ default: m.PublicPage })));
+// The public lookup pages (ODW_PUBLIC_LOOKUP) load only on /lookup routes, which exist only when the server marks the page.
+const LookupFormPage = lazy(() => import("../../lookup/LookupScreens").then((m) => ({ default: m.LookupFormPage })));
+const LookupReportPage = lazy(() => import("../../lookup/LookupScreens").then((m) => ({ default: m.LookupReportPage })));
 
 /** Keeps the layout chrome on screen while a route chunk loads: a quiet status line, no spinner. */
 function RouteSuspense({ children }: { children: ReactNode }) {
@@ -257,6 +260,15 @@ export function PublicLayout() {
       <RouteSuspense>
         <PublicPage />
       </RouteSuspense>
+    </main>
+  );
+}
+
+/** Public lookup (/lookup and /lookup/:provider/:login): no session, no app chrome, like the public page. */
+export function LookupLayout({ page }: { page: "form" | "report" }) {
+  return (
+    <main id="main" tabIndex={-1} className="public-main">
+      <RouteSuspense>{page === "form" ? <LookupFormPage /> : <LookupReportPage />}</RouteSuspense>
     </main>
   );
 }

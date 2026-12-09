@@ -1,6 +1,7 @@
 import { lazy } from "react";
 import { Navigate, Route, Routes } from "react-router";
-import { AuthLayout, OperateLayout, PublicLayout, StageLayout } from "../components/shell";
+import { AuthLayout, LookupLayout, OperateLayout, PublicLayout, StageLayout } from "../components/shell";
+import { readLookupMarker } from "../lookup/model";
 import { LoginScreen } from "../screens/LoginScreen";
 import { SetupScreen } from "../screens/SetupScreen";
 
@@ -18,6 +19,9 @@ const ShareScreen = lazy(() => import("../share/ShareScreen").then((m) => ({ def
 const MonthlyReportScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.MonthlyReportScreen })));
 const WrappedListScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.WrappedListScreen })));
 const WrappedReportScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.WrappedReportScreen })));
+
+/** ODW_PUBLIC_LOOKUP: the server marks the page; without the marker the /lookup routes do not exist. */
+const LOOKUP_ENABLED = readLookupMarker().enabled;
 
 /**
  * Four layouts: Operate (rail + main column), Stage (full-bleed Wrapped story and monthly report), Auth (setup and
@@ -47,6 +51,8 @@ export function App() {
         <Route path="/login" element={<LoginScreen />} />
       </Route>
       <Route path="/p/:slug" element={<PublicLayout />} />
+      {LOOKUP_ENABLED && <Route path="/lookup" element={<LookupLayout page="form" />} />}
+      {LOOKUP_ENABLED && <Route path="/lookup/:provider/:login" element={<LookupLayout page="report" />} />}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

@@ -1,0 +1,95 @@
+// Public lookup (ODW_PUBLIC_LOOKUP) in the browser: pure helpers. The server marks every page with
+// `<meta name="odw-lookup" content="on" [data-turnstile-sitekey="...">]` only when the lookup is on; without the
+// marker (the self-host default) the /lookup routes do not exist and nothing here runs.
+import type { LookupUnavailableMetric } from "@odw/reports";
+
+export interface LookupMarker {
+  enabled: boolean;
+  /** Cloudflare Turnstile site key (public by design), or null when the instance runs without the challenge. */
+  siteKey: string | null;
+}
+
+/** The marker as the page carries it; `doc` is injectable for tests. */
+export function readLookupMarker(doc: Pick<Document, "querySelector"> | undefined = typeof document === "undefined" ? undefined : document): LookupMarker {
+  const meta = doc?.querySelector('meta[name="odw-lookup"]') ?? null;
+  if (meta === null || meta.getAttribute("content") !== "on") return { enabled: false, siteKey: null };
+  const key = meta.getAttribute("data-turnstile-sitekey");
+  return { enabled: true, siteKey: key !== null && key.trim() !== "" ? key : null };
+}
+
+/** The provider's login shape (letters, digits, single inner hyphens, at most 39); the server checks it again. */
+const LOGIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
+
+/** The lower-case login, or null when `raw` (trimmed, one leading "@" allowed) is not a valid login. */
+export function canonicalLookupLogin(raw: string): string | null {
+  const t = raw.trim().replace(/^@/, "");
+  return LOGIN_PATTERN.test(t) ? t.toLowerCase() : null;
+}
+
+export const LOOKUP_MIN_YEAR = 2008;
+
+/** Years the form offers, newest first: the current UTC year back to the provider's first. */
+export function lookupYears(now: Date = new Date()): number[] {
+  const out: number[] = [];
+  for (let y = now.getUTCFullYear(); y >= LOOKUP_MIN_YEAR; y -= 1) out.push(y);
+  return out;
+}
+
+/** /lookup/<provider>/<login>[?year=<year>] (the year is left out when it is the current one). */
+export function lookupReportPath(provider: string, login: string, year: number, now: Date = new Date()): string {
+  const base = `/lookup/${encodeURIComponent(provider)}/${encodeURIComponent(login)}`;
+  return year === now.getUTCFullYear() ? base : `${base}?year=${year}`;
+}
+
+/** The year asked for in `?year=`, or the current year when absent; null when present but malformed or out of range. */
+export function lookupYearParam(raw: string | null, now: Date = new Date()): number | null {
+  if (raw === null) return now.getUTCFullYear();
+  if (!/^\d{4}$/.test(raw)) return null;
+  const y = Number(raw);
+  return y >= LOOKUP_MIN_YEAR && y <= now.getUTCFullYear() ? y : null;
+}
+
+/** What the page says for each metric the aggregate cannot support (it lists them as not available, never as zero). */
+export const UNAVAILABLE_METRIC_LABELS: Readonly<Record<LookupUnavailableMetric, string>> = Object.freeze({
+  commit_streaks: "Commit streaks",
+  lines_changed: "Lines added and removed",
+  commit_times: "Commit times of day",
+  languages_by_size: "Languages by code written",
+  pull_request_lifetimes: "Pull request lifetimes",
+});
+
+export function unavailableMetricLabel(id: string): string {
+  return (UNAVAILABLE_METRIC_LABELS as Record<string, string | undefined>)[id] ?? id.replace(/_/g, " ");
+}
+
+/** A wait in words: "1 minute", "45 seconds", "2 hours". */
+export function waitText(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "a moment";
+  if (seconds < 60) return `${Math.ceil(seconds)} second${Math.ceil(seconds) === 1 ? "" : "s"}`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  const hours = Math.ceil(minutes / 60);
+  return `${hours} hour${hours === 1 ? "" : "s"}`;
+}
+
+const MONTH = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
+const DAY = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+
+/** "2026-03" -> "March". */
+export function monthText(yyyyMm: string): string {
+  const d = new Date(`${yyyyMm}-01T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? yyyyMm : MONTH.format(d);
+}
+
+/** "2026-03-04" or an ISO instant -> "March 4, 2026" (UTC). */
+export function dayText(iso: string): string {
+  const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
+  return Number.isNaN(d.getTime()) ? iso : DAY.format(d);
+}
+
+/** The last day read, from an exclusive end date ("2026-06-02" -> "June 1, 2026"). */
+export function lastDayText(endExclusive: string): string {
+  const d = new Date(`${endExclusive}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return endExclusive;
+  return DAY.format(new Date(d.getTime() - 86_400_000));
+}

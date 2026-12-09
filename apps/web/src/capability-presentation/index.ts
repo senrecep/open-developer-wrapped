@@ -47,6 +47,12 @@ export function providerLabel(id: string, displayName?: string): string {
   return displayName ?? lookup(PROVIDER_NAMES, id) ?? humanize(id);
 }
 
+/**
+ * Providers the public lookup (ODW_PUBLIC_LOOKUP) can answer for, in form order. The server decides what it serves;
+ * this only says which provider the /lookup form asks for and which /lookup/:provider paths the page renders.
+ */
+export const LOOKUP_PROVIDER_IDS: readonly string[] = Object.freeze(["github"]);
+
 const PROVIDER_INITIALS: Record<string, string> = {
   github: "GH",
   bitbucket: "BB",
