@@ -239,8 +239,20 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
         const out = await lane.fetchOwn({ token, login, year, externalId: subject.externalId });
         switch (out.kind) {
           case 'ok': {
-            const stored = claims.putOwnLaneReport(id, subject, { year, login: out.login, payloadJson: out.payloadJson, etag: out.etag, fetchedAt: out.fetchedAt }, deps.now().toISOString());
-            return stored === 'stored' ? { kind: 'done' } : { kind: 'failed', error: 'claim_conflict' };
+            // Checked again in the storing transaction: an unclaim, an operator block or a self-delete during the read wins.
+            const row = { year, login: out.login, payloadJson: out.payloadJson, etag: out.etag, fetchedAt: out.fetchedAt };
+            const stored = claims.putOwnLaneReport(id, subject, row, deps.now().toISOString(), claim !== null);
+            switch (stored) {
+              case 'stored':
+                return { kind: 'done' };
+              case 'subject_blocked':
+                return { kind: 'failed', error: 'operator_block' };
+              case 'unclaimed':
+                return { kind: 'failed', error: 'unclaimed' };
+              case 'taken':
+              case 'other_subject':
+                return { kind: 'failed', error: 'claim_conflict' };
+            }
           }
           case 'mismatch':
             return { kind: 'failed', error: 'account_changed' };

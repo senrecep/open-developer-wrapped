@@ -5,7 +5,8 @@
 // background (202 + job id, polled), readable only by them, one job per account at a time, with every figure marked
 // partial when the repository cap is hit, all four pull request states asked for, and 429 with or without Retry-After
 // keeping nothing. Subjects are (provider, instance, account UUID): rename-safe, and a GitHub or GitLab id never
-// resolves to a Bitbucket subject or the reverse. An own-token copy is never published (409), so no page or card.
+// resolves to a Bitbucket subject or the reverse. An own-token copy is never published (409), so no page or card. A
+// user looping generate is rate limited before any job or audit row, and an unclaim or operator block during a job wins.
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,7 @@ import { createAuditLog } from '../audit/audit-log.js';
 import { gitlabLookupAdapter } from '../lookup/adapters.js';
 import { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } from '../lookup/bitbucket-adapter.js';
 import { createLookupService } from '../lookup/service.js';
+import { GENERATE_LIMIT_PER_MIN } from '../http/report-jobs.js';
 import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, socialProvidersConfig, SYNTHETIC_EMAIL_DOMAIN, type LoginProviderClient } from '../providers.js';
 import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
 import { BB_EXAMPLE_UUID, BB_OTHER_UUID, BB_SCOPES_HEADER, fakeBitbucketHttp, type FakeBitbucketHttp } from '../test-support/fixtures/bitbucket-lookup.js';
@@ -379,6 +381,53 @@ describe('own report generation', () => {
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'operator_block' });
     expect(w.bb.sent.length).toBe(n);
+  });
+
+  it(`one user looping generate gets 429 after ${GENERATE_LIMIT_PER_MIN} a minute, with no job or audit row, and never locks out another user`, async () => {
+    const w = await setup();
+    const mallory = await bbSignIn(w);
+    const bob = await bbSignIn(w, BB_OTHER_UUID, 'example-other');
+    const auditRows = () => (w.h.handle.sqlite.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'lookup.generate'").get() as { n: number }).n;
+    for (let i = 0; i < GENERATE_LIMIT_PER_MIN; i++) expect((await generate(w, mallory.jar)).status).toBe(202);
+    const rows = auditRows();
+    for (let i = 0; i < 20; i++) {
+      const res = await generate(w, mallory.jar);
+      expect(res.status).toBe(429);
+      expect(await res.json()).toMatchObject({ error: 'rate_limited' });
+      expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+    }
+    expect(auditRows()).toBe(rows);
+    expect(await generated(w, bob.jar)).toMatchObject({ status: 'done', report: { account: { login: 'example-other' } } });
+  });
+
+  it('an unclaim or an operator block while a job runs wins: the job fails and nothing is stored again', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    expect(await generated(w, alice.jar)).toMatchObject({ status: 'done' });
+    const hold = () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      const repos = { bodyText: JSON.stringify({ values: [{ full_name: 'example-workspace/alpha', updated_on: '2026-05-01T00:00:00Z' }] }) };
+      w.bb.override((req) => (req.url.pathname === '/2.0/repositories' ? held.then(() => repos) : null));
+      return release;
+    };
+
+    w.clock.t += 3600_000;
+    let release = hold();
+    const unclaimJob = (await (await generate(w, alice.jar)).json()) as { jobId: string };
+    expect(await (await w.h.post('/api/me/unclaim', {}, alice.jar)).json()).toEqual({ unclaimed: true });
+    release();
+    expect(await settle(w, alice.jar, unclaimJob.jobId)).toEqual({ status: 'failed', year: YEAR, error: 'unclaimed' });
+    expect(claimRow(w, alice.userId)).toBeUndefined();
+    expect(w.h.handle.sqlite.prepare('SELECT COUNT(*) AS n FROM lookup_claim_report WHERE user_id = ?').get(alice.userId)).toEqual({ n: 0 });
+
+    w.clock.t += 3600_000;
+    release = hold();
+    const blockJob = (await (await generate(w, alice.jar)).json()) as { jobId: string };
+    createLookupStore(w.h.handle.sqlite).block(BB, BB_EXAMPLE_UUID, 'operator', new Date().toISOString());
+    release();
+    expect(await settle(w, alice.jar, blockJob.jobId)).toEqual({ status: 'failed', year: YEAR, error: 'operator_block' });
+    expect(claimRow(w, alice.userId)).toBeUndefined();
   });
 
   it('generate is audited first (lookup.generate, target the user id) and refused with 503 when the audit log cannot be written', async () => {

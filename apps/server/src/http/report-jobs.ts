@@ -2,8 +2,9 @@
 // minute, longer than an HTTP request should be held, so the POST starts a job and answers 202 with its id, and the
 // browser polls it. In memory only (a restart forgets running jobs; the report itself is stored when a job ends).
 // Each job belongs to the session user that started it: a lookup by id is refused for anyone else with the same 404
-// as an unknown id. Single flight per account: a second start while one runs joins it (same year) or is refused. The
-// user's token is held only by the running task's closure, never in a job record.
+// as an unknown id. Single flight per account: a second start while one runs joins it (same year) or is refused. At
+// most one record per account: a new start replaces that account's finished job, so repeated starts by one user never
+// fill the table for everyone else. The user's token is held only by the running task's closure, never in a job record.
 import { randomBytes } from 'node:crypto';
 
 export type ReportJobFailure =
@@ -11,6 +12,8 @@ export type ReportJobFailure =
   | { error: 'rate_limited'; retryAfterSeconds: number }
   | { error: 'sign_in_again' }
   | { error: 'claim_conflict' }
+  | { error: 'operator_block' }
+  | { error: 'unclaimed' }
   | { error: 'unavailable' };
 
 export type ReportJobOutcome = { kind: 'done' } | ({ kind: 'failed' } & ReportJobFailure);
@@ -39,10 +42,18 @@ export interface ReportJobsOptions {
 
 export const REPORT_JOB_ID = /^[A-Za-z0-9_-]{22}$/;
 
+/**
+ * Starts of a report generation one signed-in user may ask for per minute (`POST /api/me/report/:year/generate`),
+ * counted before the audit row is written: a user looping the route is answered 429 without a job or an audit row.
+ */
+export const GENERATE_LIMIT_PER_MIN = 6;
+
 export class ReportJobs {
   readonly #jobs = new Map<string, Job>();
   /** Running job id by account subject (single flight). */
   readonly #running = new Map<string, string>();
+  /** The one job id kept per account subject (running or finished). */
+  readonly #latest = new Map<string, string>();
   readonly #maxJobs: number;
   readonly #ttl: number;
   readonly #now: () => number;
@@ -55,9 +66,14 @@ export class ReportJobs {
     this.#onError = o.onError ?? (() => undefined);
   }
 
+  #forget(jobId: string, job: Job): void {
+    this.#jobs.delete(jobId);
+    if (this.#latest.get(job.subjectKey) === jobId) this.#latest.delete(job.subjectKey);
+  }
+
   #sweep(): void {
     const t = this.#now();
-    for (const [id, job] of this.#jobs) if (job.expiresAt !== null && job.expiresAt <= t) this.#jobs.delete(id);
+    for (const [id, job] of this.#jobs) if (job.expiresAt !== null && job.expiresAt <= t) this.#forget(id, job);
   }
 
   /** Starts `task` for `subjectKey` (one account), unless a job of that account is running. */
@@ -68,12 +84,17 @@ export class ReportJobs {
       if (running !== undefined && running.userId === userId && running.state.year === year) return { kind: 'joined', jobId: runningId };
       return { kind: 'busy' };
     }
+    // The account's previous (finished) job is replaced, before the capacity check, so its holder can always start again.
+    const previousId = this.#latest.get(subjectKey);
+    const previous = previousId === undefined ? undefined : this.#jobs.get(previousId);
+    if (previousId !== undefined && previous !== undefined) this.#forget(previousId, previous);
     this.#sweep();
     if (this.#jobs.size >= this.#maxJobs) return { kind: 'full' };
     const jobId = randomBytes(16).toString('base64url');
     const job: Job = { userId, subjectKey, state: { status: 'running', year }, expiresAt: null };
     this.#jobs.set(jobId, job);
     this.#running.set(subjectKey, jobId);
+    this.#latest.set(subjectKey, jobId);
     const finish = (out: ReportJobOutcome) => {
       if (out.kind === 'done') {
         job.state = { status: 'done', year };
@@ -100,10 +121,15 @@ export class ReportJobs {
     const job = this.#jobs.get(jobId);
     if (job === undefined || job.userId !== userId) return null;
     if (job.expiresAt !== null && job.expiresAt <= this.#now()) {
-      this.#jobs.delete(jobId);
+      this.#forget(jobId, job);
       return null;
     }
     return { ...job.state };
+  }
+
+  /** Job records kept now, running and finished (tests). */
+  get size(): number {
+    return this.#jobs.size;
   }
 
   /** Jobs running now (tests and shutdown). */

@@ -298,12 +298,16 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
   on the server for that job only, held in its closure while it runs, sent only as `Authorization: Bearer` to
   `api.bitbucket.org` with `GET` requests, and never logged, stored elsewhere or returned. Jobs are keyed by the
   session user: another user's job id, an expired one and an unknown one answer the same `404`. One job per account
-  at a time, at most 1,000 jobs kept (10 minutes after they finish, in memory), the cold path's gate with at most a
-  quarter of its slots and the own-token breaker as for refreshes, the per-account cooldown, and per read at most 20
+  at a time and one job record per account (a new start replaces the finished one, so one user cannot fill the table),
+  at most 1,000 records kept (10 minutes after they finish, in memory), at most 6 starts per user a minute (refused
+  before the audit row and the job), the Bitbucket lane's own gate (separate from the GitHub and GitLab lanes) with
+  at most a quarter of its slots and the own-token breaker as for refreshes, the per-account cooldown, and per read at most 20
   repositories, 200 requests and 60 seconds (a cut-short read is stored as partial). A `429` with or without
   `Retry-After` ends the job `rate_limited` (60 seconds when the header is missing). The result is an own-token copy:
-  the store refuses to publish it, so `/api/u/*`, `/u/*` and the cards never serve it. The `generate` route writes
-  its audit row (`lookup.generate`) first and refuses with `503` when it cannot.
+  the store refuses to publish it, so `/api/u/*`, `/u/*` and the cards never serve it. It is stored in one
+  transaction that checks again for an operator block and for an unclaim or a deleted user during the read; any of
+  these wins and nothing is stored. The `generate` route writes its audit row (`lookup.generate`) first and refuses
+  with `503` when it cannot.
 
 ## Public username lookup
 

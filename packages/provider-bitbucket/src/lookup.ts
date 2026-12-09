@@ -411,7 +411,8 @@ export async function fetchOwnActivity(req: OwnActivityRequest): Promise<OwnActi
       coverage.partial = true;
       continue;
     }
-    // Pull requests the user opened in the year, in every state (filtered by Bitbucket and checked again here).
+    // Pull requests the user opened in the year, in every state (filtered by Bitbucket and checked again here). That
+    // Bitbucket applies the repeated `state` parameters together with `q` is not yet checked live (S4 spike question).
     const pulls = new URL(`${path}/pullrequests`, DEFAULT_BASE_URL);
     for (const s of ALL_PULL_REQUEST_STATES) pulls.searchParams.append('state', s);
     pulls.searchParams.set('q', `author.uuid="${me}" AND created_on>=${iso(fromMs)} AND created_on<${iso(toMs)}`);

@@ -42,6 +42,7 @@ import { badBodyResponse, BadBody, isJson, readJson } from './body.js';
 import type { ApiEnv } from './env.js';
 import { classifySignInResponse, LoginThrottle } from './login-throttle.js';
 import { createPublicGuards, PUBLIC_WINDOW_MS, SlidingWindowLimiter, type PublicGuards } from './public-rate-limit.js';
+import { GENERATE_LIMIT_PER_MIN } from './report-jobs.js';
 import { lookupLanes, type LookupLanes, type LookupService } from '../lookup/types.js';
 import { createReauthVerifier } from './reauth.js';
 import { claimRoutes, ownSubject, userPageRoutes } from './routes/claims.js';
@@ -753,7 +754,21 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       me.post('/me/report/:year/publish', auditRoute(audit, (c) => ({ action: 'lookup.publish', target: ownTarget(c), detail: yearDetail(c) })));
       me.post('/me/report/:year/unpublish', auditRoute(audit, (c) => ({ action: 'lookup.unpublish', target: ownTarget(c), detail: yearDetail(c) })));
       if (ownLanes.length > 0) {
-        me.post('/me/report/:year/generate', auditRoute(audit, (c) => ({ action: 'lookup.generate', target: ownTarget(c), detail: yearDetail(c) })));
+        // Per signed-in user, ahead of the audit row: a user looping generate gets 429 without a job or an audit row.
+        const generateLimiter = new SlidingWindowLimiter(GENERATE_LIMIT_PER_MIN, PUBLIC_WINDOW_MS, deps.clock ?? Date.now);
+        me.post(
+          '/me/report/:year/generate',
+          async (c, next) => {
+            const decision = generateLimiter.hit(sessionUser(c));
+            if (!decision.allowed) {
+              c.header('Retry-After', String(decision.retryAfterSeconds));
+              return c.json({ error: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+            }
+            await next();
+            return undefined;
+          },
+          auditRoute(audit, (c) => ({ action: 'lookup.generate', target: ownTarget(c), detail: yearDetail(c) })),
+        );
       }
       me.post('/me/lookup-block', auditRoute(audit, (c) => ({ action: 'lookup.self_block', target: ownTarget(c) })));
       me.post('/me/lookup-unblock', auditRoute(audit, (c) => ({ action: 'lookup.self_unblock', target: ownTarget(c) })));

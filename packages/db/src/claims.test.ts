@@ -129,19 +129,43 @@ describe('claim store', () => {
     const claims = createClaimStore(h.sqlite);
     const U = { ...KEY, externalId: '{00000000-0000-4000-8000-000000000001}' };
     const row = { year: 2026, login: 'example-user', payloadJson: '{"own":1}', etag: '"o"', fetchedAt: T0 };
-    expect(claims.putOwnLaneReport('user-a', U, row, T0)).toBe('stored');
+    expect(claims.putOwnLaneReport('user-a', U, row, T0, false)).toBe('stored');
     expect(claims.get('user-a')).toMatchObject({ externalId: U.externalId, login: 'example-user' });
     expect(claims.report('user-a', 2026)).toMatchObject({ source: 'own_token', payloadJson: '{"own":1}' });
     // A rename updates the login; the subject stays the UUID.
-    expect(claims.putOwnLaneReport('user-a', U, { ...row, login: 'example-user-renamed', fetchedAt: at(1000) }, at(1000))).toBe('stored');
+    expect(claims.putOwnLaneReport('user-a', U, { ...row, login: 'example-user-renamed', fetchedAt: at(1000) }, at(1000), true)).toBe('stored');
     expect(claims.get('user-a')?.login).toBe('example-user-renamed');
     // Another user can never hold the same subject; the first user can never switch subject.
-    expect(claims.putOwnLaneReport('user-b', U, row, T0)).toBe('taken');
+    expect(claims.putOwnLaneReport('user-b', U, row, T0, false)).toBe('taken');
     expect(claims.get('user-b')).toBeNull();
-    expect(claims.putOwnLaneReport('user-a', A, row, T0)).toBe('other_subject');
+    expect(claims.putOwnLaneReport('user-a', A, row, T0, true)).toBe('other_subject');
     // Never publishable.
     expect(claims.publish('user-a', 2026, SLUG, T0)).toBe('own_token');
     expect(claims.published(SLUG)).toBeNull();
+  });
+
+  it('an own-token-only lane report read while the user unclaimed, was blocked or was deleted is not stored', () => {
+    const h = fresh();
+    const lookup = createLookupStore(h.sqlite);
+    const claims = createClaimStore(h.sqlite);
+    const U = { ...KEY, externalId: '{00000000-0000-4000-8000-000000000001}' };
+    const row = { year: 2026, login: 'example-user', payloadJson: '{"own":1}', etag: '"o"', fetchedAt: T0 };
+    expect(claims.putOwnLaneReport('user-a', U, row, T0, false)).toBe('stored');
+    // The claim was removed while the next read ran: the claim and the report are not created again.
+    expect(claims.unclaim('user-a')).toBe(true);
+    expect(claims.putOwnLaneReport('user-a', U, row, at(1000), true)).toBe('unclaimed');
+    expect(claims.get('user-a')).toBeNull();
+    expect(claims.reports('user-a')).toEqual([]);
+    // An operator block placed while the read ran: nothing stored; the holder's own opt-out does not stop it.
+    lookup.block(KEY, U.externalId, 'self', T0);
+    expect(claims.putOwnLaneReport('user-a', U, row, at(2000), false)).toBe('stored');
+    expect(lookup.block(KEY, U.externalId, 'operator', at(3000))).toBe(true);
+    expect(claims.putOwnLaneReport('user-a', U, { ...row, year: 2025 }, at(4000), true)).toBe('subject_blocked');
+    expect(claims.report('user-a', 2025)).toBeNull();
+    // A user deleted while the read ran: nothing stored (and no foreign key failure).
+    lookup.unblock(KEY, U.externalId);
+    h.sqlite.prepare(`DELETE FROM "user" WHERE id = 'user-b'`).run();
+    expect(claims.putOwnLaneReport('user-b', { ...U, externalId: '{00000000-0000-4000-8000-000000000002}' }, row, at(5000), false)).toBe('unclaimed');
   });
 
   it('an operator block takes the published page down and refuses a new publish; a self block keeps it', () => {

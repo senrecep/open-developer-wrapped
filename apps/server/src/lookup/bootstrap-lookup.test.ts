@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LOOKUP_PROVIDER as BITBUCKET } from '@odw/provider-bitbucket';
 import { LOOKUP_PROVIDER } from '@odw/provider-github';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOOKUP_USER_AGENT, startServer, type RunningServer } from '../bootstrap.js';
@@ -16,6 +17,7 @@ import { loadLookupConfig } from './config.js';
 
 const INDEX = '<!doctype html><html><head><title>ODW</title></head><body><div id="root"></div></body></html>';
 const P = LOOKUP_PROVIDER.provider;
+const BB = BITBUCKET.provider;
 let dir: string;
 let lines: string[];
 const servers: RunningServer[] = [];
@@ -43,15 +45,16 @@ async function boot(env: Record<string, string> = {}, withLookup = false): Promi
   return server;
 }
 
-function get(port: number, path: string): Promise<{ status: number; text: string; headers: Record<string, unknown> }> {
+function get(port: number, path: string, method = 'GET', body?: string): Promise<{ status: number; text: string; headers: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, method: 'GET', headers: { host: 'localhost:3000' } }, (res) => {
+    const headers: Record<string, string> = { host: 'localhost:3000', ...(body !== undefined ? { 'content-type': 'application/json', origin: 'http://localhost:3000' } : {}) };
+    const req = request({ host: '127.0.0.1', port, path, method, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8'), headers: res.headers }));
     });
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -97,5 +100,32 @@ describe('public lookup wiring', () => {
     expect(String(init.body)).not.toContain(SYNTHETIC_LOOKUP_TOKEN);
     expect(lines.join('\n')).toContain('lookup.enabled');
     expect(lines.join('\n')).not.toContain(SYNTHETIC_LOOKUP_TOKEN);
+  });
+
+  it('ODW_BITBUCKET_LOOKUP=on: Bitbucket sign-in and the own-token lane are wired (no username lane), and generate needs a session', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const base = { ODW_PUBLIC_LOOKUP: 'on', ODW_TURNSTILE: 'off', ODW_GITHUB_LOOKUP_TOKEN: SYNTHETIC_LOOKUP_TOKEN };
+    const generate = `/api/me/report/${new Date().getUTCFullYear()}/generate`;
+    // Off: no generate route, no Bitbucket sign-in.
+    const off = await boot(base, true);
+    expect((await get(off.port, generate, 'POST', '{}')).status).toBe(404);
+    expect((await get(off.port, '/login')).text).not.toContain(BB);
+    await servers.pop()!.close();
+    lines = [];
+
+    const secret = ['bb', 'synthetic', 'consumer', 'secret'].join('-');
+    const s = await boot({ ...base, ODW_BITBUCKET_LOOKUP: 'on', ODW_BITBUCKET_LOGIN_CLIENT_ID: 'bb-consumer-key', ODW_BITBUCKET_LOGIN_CLIENT_SECRET: secret }, true);
+    const enabled = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l['event'] === 'lookup.enabled');
+    expect(enabled).toMatchObject({ lanes: [P], ownLanes: [BB] });
+    const page = await get(s.port, '/login');
+    expect(page.text).toMatch(new RegExp(`<meta name="odw-sign-in" content="on" data-providers="[^"]*${BB}`));
+    // The lookup marker names no Bitbucket lane: there is no lookup by username.
+    expect(page.text).toContain('<meta name="odw-lookup" content="on" />');
+    expect((await get(s.port, `/api/lookup/${BB}/octocat`)).status).toBe(404);
+    // The route exists behind the signed-in guard.
+    expect((await get(s.port, generate, 'POST', '{}')).status).toBe(401);
+    expect((await get(s.port, '/api/me/report-jobs/AAAAAAAAAAAAAAAAAAAAAA')).status).toBe(401);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(lines.join('\n')).not.toContain(secret);
   });
 });

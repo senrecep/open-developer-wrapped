@@ -134,6 +134,7 @@ const ERRORS: Readonly<Record<string, string>> = Object.freeze({
   no_linked_account: "This account has no sign-in account of the lookup provider, so there is no report to claim.",
   claim_conflict: "Another account on this instance has already claimed this report.",
   not_claimed: "Claim your report first.",
+  unclaimed: "You removed your claim while the report was being read, so it was not stored.",
   sign_in_again: "Your sign-in no longer allows reading your account. Sign out and sign in again, then retry.",
   account_changed: "The provider no longer knows your account under the name stored with your claim. If you renamed it, lift your opt-out from the public lookup if you set one, look yourself up under the new name once, then claim again.",
   rate_limited: "Too many refreshes. Wait a little and try again.",

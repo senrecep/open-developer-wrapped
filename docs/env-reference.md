@@ -110,8 +110,8 @@ the claim routes and `/u/<slug>` exist only when, in addition, `ODW_PUBLIC_LOOKU
 | `POST /api/me/unclaim` | Removes the claim, its copies and pages |
 | `POST /api/me/report/<year>/refresh` | Refreshes with the own token; `409 sign_in_again`, `409 account_changed`, `429`, `503` |
 | `POST /api/me/report/<year>/publish` / `unpublish` | `{slug, path}` / `{unpublished}` |
-| `POST /api/me/report/<year>/generate` | Only with `ODW_BITBUCKET_LOOKUP=on`. `202 {jobId}`: starts (or joins) the background report of the own Bitbucket account; `404 not_claimed` without a Bitbucket sign-in, `409 claim_conflict`, `409 sign_in_again`, `403 operator_block`, `429 rate_limited` + `Retry-After` while another year of the same account runs, `503` when too many jobs are kept |
-| `GET /api/me/report-jobs/<jobId>` | Only with `ODW_BITBUCKET_LOOKUP=on`. `{status: "running", year}`, `{status: "failed", year, error, retryAfterSeconds?}` (`retryAfterSeconds` with `rate_limited` only) or `{status: "done", ...the stored report}`; another user's, an expired or an unknown job is the same `404` |
+| `POST /api/me/report/<year>/generate` | Only with `ODW_BITBUCKET_LOOKUP=on`. `202 {jobId}`: starts (or joins) the background report of the own Bitbucket account; `404 not_claimed` without a Bitbucket sign-in, `409 claim_conflict`, `409 sign_in_again`, `403 operator_block`, `429 rate_limited` + `Retry-After` while another year of the same account runs or after 6 starts by the same user within a minute (that refusal writes no audit row and starts no job), `503` when too many jobs are kept (one per account) |
+| `GET /api/me/report-jobs/<jobId>` | Only with `ODW_BITBUCKET_LOOKUP=on`. `{status: "running", year}`, `{status: "failed", year, error, retryAfterSeconds?}` (`retryAfterSeconds` with `rate_limited` only; `error` is one of `account_changed`, `rate_limited`, `sign_in_again`, `claim_conflict`, `operator_block`, `unclaimed`, `unavailable`) or `{status: "done", ...the stored report}`; another user's, an expired or an unknown job is the same `404` |
 | `POST /api/me/lookup-block` / `lookup-unblock` | `{lookupBlock}`; `403 operator_block` for a block the user did not set |
 | `GET /api/u/<slug>` | No session. The published report (`Cache-Control: public, no-cache`, ETag, `noindex`), else `404` |
 | `GET /u/<slug>` | No session. The page HTML with link-preview meta and `og:image` (`no-store`, `noindex`), else `404` with generic meta and no image |
@@ -198,13 +198,20 @@ signed-in user's own Bitbucket account, with their own sign-in token, and only o
   stored sealed. Accounts are keyed by the Bitbucket account UUID, so a renamed account stays the same account.
 - **Generation.** `POST /api/me/report/<year>/generate` answers `202 {jobId}` at once; the page polls
   `GET /api/me/report-jobs/<jobId>` until the job is `done` or `failed`. One job runs per Bitbucket account at a time (a
-  second start for the same year joins it, another year answers `429`), and own-token reads share at most a quarter of
-  the lookup's concurrent provider reads. The first successful report creates the claim. Finished jobs are kept 10
-  minutes, in memory only: a restart forgets them, not the stored report.
+  second start for the same year joins it, another year answers `429`), and a user may start at most 6 generations a
+  minute (beyond that `429` with `Retry-After`, without a job or an audit row). The Bitbucket lane has its own
+  concurrency gate, separate from the GitHub and GitLab lanes: at most 2 own-token reads run at once (a quarter of the
+  lane's 8 slots). The first successful report creates the claim. The report is stored only if, when the read ends,
+  the account is not under an operator block and the user has not removed their claim meanwhile (the job then ends
+  `operator_block` or `unclaimed`). One finished job is kept per account, for 10 minutes and in memory only: a new
+  start replaces it, and a restart forgets it, not the stored report. Bitbucket sign-in tokens are short-lived and are
+  not refreshed, so generate soon after signing in; with an expired token the job ends `sign_in_again`.
 - **Bounds.** One report reads at most 20 repositories (most recently updated first) of the repositories the user is a
   member of, at most 200 Bitbucket requests in all, and at most 60 seconds. A report cut short by any of these limits is
   stored with `repoCoverage.partial: true` and every figure on the page carries "partial: N/M repos". Pull requests
-  are read in all four states (`OPEN`, `MERGED`, `DECLINED`, `SUPERSEDED`). Commits are always a lower bound
+  are asked for in all four states (`OPEN`, `MERGED`, `DECLINED`, `SUPERSEDED`), as repeated `state` parameters next to
+  the `q` filter; that Bitbucket applies both together is not yet checked against the live API (open question of the
+  S4 spike). Commits are always a lower bound
   ("at least"): Bitbucket's commit `date` may not be the author date (open question OQ-BB1), so commits are read from
   30 days before the year. There is no contribution calendar, no review or issue count (listed as not counted, never
   0) and nothing is ranked.

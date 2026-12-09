@@ -55,13 +55,17 @@ export interface ClaimStore {
    * Stores a report of an own-token-only lane (P4, Bitbucket: no public lookup, so nothing to claim from a cache):
    * claims `subject` for `userId` when the user has no claim yet, then stores the report like {@link putOwnReport}, in
    * one transaction. `other_subject`: the user's claim is another subject; `taken`: another user claimed `subject`.
+   * The report is read long before it is stored, so the same transaction checks again what may have changed meanwhile:
+   * `subject_blocked` when `subject` is now under an operator or subject-request block, `unclaimed` when the user (or
+   * their claim, if `hadClaim` says they held one when the read began) is gone. Nothing is stored then.
    */
   putOwnLaneReport(
     userId: string,
     subject: ClaimSubject,
     row: { year: number; login: string; payloadJson: string; etag: string; fetchedAt: string },
     now: string,
-  ): 'stored' | 'taken' | 'other_subject';
+    hadClaim: boolean,
+  ): 'stored' | 'taken' | 'other_subject' | 'subject_blocked' | 'unclaimed';
   /**
    * Publishes the user's report for `year` under `slug` (kept when already published). Only a copy of the public lookup
    * (`source = 'lookup'`) can be published: a copy fetched with the user's own token may hold activity GitHub does not
@@ -129,6 +133,7 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
   );
   const claimBlocked = sqlite.prepare(`SELECT 1 FROM lookup_claim c WHERE c.user_id = ? AND ${otherBlock}`);
   const blockReason = sqlite.prepare('SELECT reason FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ?');
+  const userExists = sqlite.prepare('SELECT 1 FROM "user" WHERE id = ?');
   const deleteSelfBlock = sqlite.prepare(`DELETE FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ? AND reason = 'self'`);
 
   const get = (userId: string): ClaimRow | null => (getClaim.get(userId) as ClaimRow | undefined) ?? null;
@@ -174,10 +179,13 @@ export function createClaimStore(sqlite: Database.Database): ClaimStore {
           return true;
         })
         .immediate(),
-    putOwnLaneReport: (userId, subject, row, now) =>
+    putOwnLaneReport: (userId, subject, row, now, hadClaim) =>
       sqlite
         .transaction(() => {
+          const block = blockReason.get(subject.provider, subject.instance, subject.externalId) as { reason: string } | undefined;
+          if (block !== undefined && block.reason !== 'self') return 'subject_blocked' as const;
           const existing = get(userId);
+          if (userExists.get(userId) === undefined || (hadClaim && existing === null)) return 'unclaimed' as const;
           if (existing !== null && (existing.provider !== subject.provider || existing.instance !== subject.instance || existing.externalId !== subject.externalId)) {
             return 'other_subject' as const;
           }

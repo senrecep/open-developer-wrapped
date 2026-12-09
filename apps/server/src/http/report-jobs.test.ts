@@ -1,6 +1,7 @@
 // Background own-token report jobs (P4): ids are unguessable, a job is readable only by the user that started it
 // (another user, an unknown id and an expired job answer the same null), single flight per account (same year joins,
-// another year is busy), a bounded table, and a throwing task ends `unavailable` through onError.
+// another year is busy), one record per account in a bounded table, and a throwing task ends `unavailable` through
+// onError.
 import { describe, expect, it } from 'vitest';
 import { REPORT_JOB_ID, ReportJobs, type ReportJobOutcome } from './report-jobs.js';
 
@@ -77,6 +78,37 @@ describe('ReportJobs', () => {
     t = 1000;
     expect(jobs.get(a.jobId, 'alice')).toBeNull();
     expect(jobs.start('carol', 'k3', 2026, () => Promise.resolve({ kind: 'done' })).kind).toBe('started');
+  });
+
+  it('keeps one record per account: repeated starts by one user never fill the table for another user', async () => {
+    const jobs = new ReportJobs({ maxJobs: 3 });
+    let last = '';
+    for (let i = 0; i < 50; i++) {
+      const s = jobs.start('mallory', 'k1', 2026, () => Promise.resolve({ kind: 'failed', error: 'rate_limited', retryAfterSeconds: 60 }));
+      expect(s.kind).toBe('started');
+      const id = (s as { jobId: string }).jobId;
+      await tick();
+      // Each finished job stays readable until the account starts the next one.
+      expect(jobs.get(id, 'mallory')).toEqual({ status: 'failed', year: 2026, error: 'rate_limited', retryAfterSeconds: 60 });
+      if (last !== '') expect(jobs.get(last, 'mallory')).toBeNull();
+      last = id;
+      expect(jobs.size).toBe(1);
+    }
+    expect(jobs.start('alice', 'k2', 2026, () => Promise.resolve({ kind: 'done' })).kind).toBe('started');
+    expect(jobs.start('bob', 'k3', 2026, () => Promise.resolve({ kind: 'done' })).kind).toBe('started');
+    expect(jobs.size).toBe(3);
+  });
+
+  it('at capacity, an account with a finished job can still start again (its record is replaced, not added)', async () => {
+    const jobs = new ReportJobs({ maxJobs: 2 });
+    const a = jobs.start('alice', 'k1', 2026, () => Promise.resolve({ kind: 'done' })) as { jobId: string };
+    jobs.start('bob', 'k2', 2026, () => Promise.resolve({ kind: 'done' }));
+    await tick();
+    expect(jobs.start('carol', 'k3', 2026, () => Promise.resolve({ kind: 'done' }))).toEqual({ kind: 'full' });
+    const again = jobs.start('alice', 'k1', 2025, () => Promise.resolve({ kind: 'done' }));
+    expect(again.kind).toBe('started');
+    expect(jobs.get(a.jobId, 'alice')).toBeNull();
+    expect(jobs.size).toBe(2);
   });
 
   it('a task that throws ends unavailable and reports the error', async () => {
