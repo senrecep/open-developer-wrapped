@@ -7,8 +7,11 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-r
 import { ApiError, authClient } from "../api-client";
 import { LookupReport } from "../lookup/LookupScreens";
 import "../lookup/lookup.css";
+import "../public/public.css";
+import { EmbedTabs } from "../public/EmbedTabs";
+import { embedAlt } from "../public/snippets";
 import { downloadBlob } from "../share/export";
-import { Banner, Button, EmptyState, ErrorState, LoadingState } from "../ui/primitives";
+import { Banner, Button, EmptyState, ErrorState, InstrumentPanel, LoadingState } from "../ui/primitives";
 import { fetchUserPage, meApi, meErrorText, startSocialSignIn, type ClaimedReport, type ClaimState, type UserPageAnswer } from "./api";
 import { readSignInMarker, SELF_DELETE_PHRASE } from "./model";
 
@@ -261,7 +264,34 @@ export function UserPage() {
       live = false;
     };
   }, [slug]);
-  if (answer?.kind === "ok") return <LookupReport report={answer.report} stale={false} />;
+  if (answer?.kind === "ok") {
+    const { login } = answer.report.account;
+    const period = answer.report.period.complete ? String(answer.report.year) : `${answer.report.year} so far`;
+    const alt = embedAlt(`@${login}`, period);
+    const cardPath = `/embed/u/${encodeURIComponent(slug)}/card`;
+    const origin = window.location.origin;
+    return (
+      <>
+        <LookupReport report={answer.report} stale={false} />
+        <section className="public-page lookup-page" data-user-card="">
+          <InstrumentPanel title="Share card" meta="Landscape · Paper">
+            <a className="public-card-link" href={`${cardPath}.png`} download={`developer-wrapped-${login}-${answer.report.year}.png`}>
+              <span className="public-card-frame">
+                <img src={`${cardPath}.svg`} alt={alt} loading="lazy" decoding="async" />
+              </span>
+              <span className="public-card-caption">
+                <span>Public totals only</span>
+                <span className="public-card-action">Download PNG</span>
+              </span>
+            </a>
+          </InstrumentPanel>
+          <InstrumentPanel title="Embed this card" meta="Landscape · Paper">
+            <EmbedTabs targets={{ pageUrl: `${origin}/u/${encodeURIComponent(slug)}`, imageUrl: `${origin}${cardPath}.png`, alt }} label="Embed code" />
+          </InstrumentPanel>
+        </section>
+      </>
+    );
+  }
   return (
     <div className="public-page lookup-page" data-user-page={answer?.kind ?? "loading"}>
       <h1 className="public-name lookup-title">Open Developer Wrapped</h1>

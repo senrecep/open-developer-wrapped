@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page, Request, Route } from "@playwright/test";
 import { LOOKUP_REPORT, LOOKUP_YEAR } from "./fixtures/lookup";
+import { routeEmbeds } from "./fixtures/public-page";
 import { expect, test } from "./mock-api";
 
 // Sign-in for public users and their claimed report (P2) as a browser sees them. The e2e server runs with OAuth
@@ -182,12 +183,24 @@ test("a signed-in public user's home is /me, and View opens their own stored rep
 test("a published page shows the allow-listed report without a cookie; an unpublished one is not found", async ({ page }) => {
   await injectSignInMarker(page);
   const pageApi = await routeApi(page, "GET", `/api/u/${SLUG}`, { body: LOOKUP_REPORT }, { status: 404, body: { error: "not_found" } });
+  const embeds = await routeEmbeds(page);
   await page.goto(`/u/${SLUG}`);
   await expect(page.getByRole("heading", { level: 1, name: "octocat" })).toBeVisible();
   expect(pageApi[0]?.headers()["cookie"]).toBeUndefined();
+  // The share card: an SVG preview and a PNG download by relative path, and embed code with absolute URLs.
+  const card = page.locator("[data-user-card] .public-card-link");
+  await expect(card).toHaveAttribute("href", `/embed/u/${SLUG}/card.png`);
+  await expect(card.locator("img")).toHaveAttribute("src", `/embed/u/${SLUG}/card.svg`);
+  await expect(card.locator("img")).toHaveAttribute("alt", /^Developer Wrapped card for @octocat, /);
+  await card.scrollIntoViewIfNeeded();
+  await expect.poll(() => embeds.filter((e) => e === `/embed/u/${SLUG}/card.svg`).length).toBeGreaterThan(0);
+  const origin = new URL(page.url()).origin;
+  await page.getByRole("tab", { name: "Image URL" }).click();
+  await expect(page.getByRole("tabpanel", { name: "Image URL" })).toContainText(`${origin}/embed/u/${SLUG}/card.png`);
   await audit(page);
   await page.reload();
   await expect(page.getByText("This page is not published")).toBeVisible();
+  await expect(page.locator("[data-user-card]")).toHaveCount(0);
 });
 
 test("self opt-out from the public lookup, and an operator block is shown but not liftable", async ({ page }) => {
