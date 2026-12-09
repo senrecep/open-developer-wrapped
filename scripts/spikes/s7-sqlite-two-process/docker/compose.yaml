@@ -1,0 +1,56 @@
+# S7 spike: `web` and `worker` in two containers on ONE named volume holding the SQLite file (WAL), plus Litestream
+# replicating it to a file replica on a second volume. Driven by orchestrate.mjs; see README.md.
+# The explicit project name keeps these containers and volumes apart from the app stack in docker/ (project `docker`),
+# so `docker compose down -v` here never touches that stack's volumes.
+name: odw-s7-spike
+
+x-node: &node
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  image: odw-s7-spike:local
+  environment:
+    S7_CONFIG: ${S7_CONFIG:-{}}
+    S7_ROLES: ${S7_ROLES:-web,worker}
+    S7_WARMUP_S: ${S7_WARMUP_S:-3}
+    S7_DURATION_S: ${S7_DURATION_S:-30}
+  volumes:
+    - s7-data:/data
+  restart: "no"
+
+services:
+  web:
+    <<: *node
+    command: ["web"]
+  worker:
+    <<: *node
+    command: ["worker"]
+    # The graceful-stop test relies on SIGTERM -> finish current tx -> exit 0 well inside this window.
+    stop_grace_period: 10s
+  tools:
+    <<: *node
+    profiles: ["tools"]
+    volumes:
+      - s7-data:/data
+      - s7-replica:/replica
+      - s7-restore:/restore
+  litestream:
+    image: litestream/litestream:0.5.19
+    profiles: ["litestream"]
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    volumes:
+      - s7-data:/data
+      - s7-replica:/replica
+      - ./litestream.yml:/etc/litestream.yml:ro
+  restore:
+    image: litestream/litestream:0.5.19
+    profiles: ["tools"]
+    command: ["restore", "-o", "/restore/odw.db", "file:///replica"]
+    volumes:
+      - s7-replica:/replica
+      - s7-restore:/restore
+
+volumes:
+  s7-data:
+  s7-replica:
+  s7-restore:

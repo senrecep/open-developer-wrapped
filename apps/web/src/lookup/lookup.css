@@ -1,0 +1,30 @@
+/* Public lookup pages (/lookup, /lookup/:provider/:login). Tokens only; both themes come from tokens.css. */
+
+.lookup-wordmark:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius); }
+.lookup-title { margin: 0; overflow-wrap: anywhere; }
+.lookup-lane-note { margin: 0; color: var(--ink-2); max-width: 70ch; }
+.banner .lookup-lane-note { color: inherit; }
+
+.lookup-form { display: grid; gap: var(--space-3); max-width: 28rem; }
+.lookup-actions { display: flex; gap: var(--space-2); }
+.lookup-error { margin: 0; color: var(--danger); font-weight: 600; }
+
+.lookup-challenge { display: grid; gap: var(--space-1); min-height: 65px; }
+.lookup-challenge-box { min-height: 65px; }
+.lookup-challenge-note { margin: 0; color: var(--ink-2); font-size: var(--text-small); }
+.lookup-challenge-step { display: grid; gap: var(--space-2); justify-items: start; }
+.lookup-step-title { margin: 0; font-family: var(--font-display); font-size: var(--text-title); font-weight: 600; }
+
+.lookup-through { color: var(--ink-2); font-size: var(--text-small); }
+.lookup-profile { margin: 0; }
+.lookup-profile a { color: var(--accent); text-underline-offset: 3px; }
+
+.lookup-tables { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1023.98px) { .lookup-tables { grid-template-columns: minmax(0, 1fr); } }
+.lookup-repos { display: grid; gap: var(--space-2); min-width: 0; }
+.lookup-repos th { overflow-wrap: anywhere; }
+.lookup-partial { margin: 0; color: var(--ink-2); font-size: var(--text-small); }
+.lookup-unavailable { margin: 0; padding-left: var(--space-4); }
+/* P4: the coverage badge on every figure of a report counted repository by repository. */
+.lookup-coverage-badge { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lookup-coverage-badge[data-lookup-coverage-badge="partial"] { color: var(--ink); font-weight: 600; }

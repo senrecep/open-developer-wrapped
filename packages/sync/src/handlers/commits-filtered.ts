@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto';
 import type { InstantUtc } from '@odw/domain';
 import { isProviderFailure, type BranchDTO, type CommitDTO, type Cursor, type RepoRef } from '@odw/provider-sdk';
-import { getCheckpoint, recordIssue, resolveIssues, upsertCheckpoint, type Store } from '../store.js';
+import { chunks, getCheckpoint, recordIssue, resolveIssues, upsertCheckpoint, WRITE_CHUNK, type Store } from '../store.js';
 import { addMs, iso, MS_PER_DAY } from '../time.js';
 import { insertObservation, storePage, storedSemantics } from './commit-rows.js';
 import type { ConnectionRow, HandlerContext } from './context.js';
@@ -324,34 +324,43 @@ export async function filteredWalk(ctx: HandlerContext, input: FilteredWalkInput
   }
 
   if (reconcile) {
-    store.tx(() => {
-      // Inside the window both dates are at or after rangeStart - 30 d, so every walk above would have returned the row.
-      for (const r of store.all<{ sha: string; reachable: number; on_default_branch: number }>(
-        `SELECT sha, reachable, on_default_branch FROM repo_seen_sha
-          WHERE repository_id = ? AND author_date IS NOT NULL AND author_date >= ?
-            AND COALESCE(committer_date, provider_date) >= ?`,
-        repoId,
-        lowerBound,
-        lowerBound,
-      )) {
-        const reachable = returned.has(r.sha) ? 1 : 0;
-        const onDefault = returnedDefault.has(r.sha) ? 1 : 0;
-        if (reachable === r.reachable && onDefault === r.on_default_branch) continue;
-        store.run(
-          'UPDATE repo_seen_sha SET reachable = ?, on_default_branch = ? WHERE repository_id = ? AND sha = ?',
-          reachable,
-          onDefault,
-          repoId,
-          r.sha,
-        );
-      }
+    // Only rows whose flags change are written, at most WRITE_CHUNK per transaction (S7); the checkpoint records the
+    // reconciliation after the last chunk, so a run stopped in between reconciles again.
+    // Inside the window both dates are at or after rangeStart - 30 d, so every walk above would have returned the row.
+    const updates: Array<[sha: string, reachable: number, onDefault: number]> = [];
+    for (const r of store.all<{ sha: string; reachable: number; on_default_branch: number }>(
+      `SELECT sha, reachable, on_default_branch FROM repo_seen_sha
+        WHERE repository_id = ? AND author_date IS NOT NULL AND author_date >= ?
+          AND COALESCE(committer_date, provider_date) >= ?`,
+      repoId,
+      lowerBound,
+      lowerBound,
+    )) {
+      const reachable = returned.has(r.sha) ? 1 : 0;
+      const onDefault = returnedDefault.has(r.sha) ? 1 : 0;
+      if (reachable !== r.reachable || onDefault !== r.on_default_branch) updates.push([r.sha, reachable, onDefault]);
+    }
+    for (const chunk of chunks(updates, WRITE_CHUNK)) {
+      store.tx(() => {
+        for (const [sha, reachable, onDefault] of chunk) {
+          store.run(
+            'UPDATE repo_seen_sha SET reachable = ?, on_default_branch = ? WHERE repository_id = ? AND sha = ?',
+            reachable,
+            onDefault,
+            repoId,
+            sha,
+          );
+        }
+      });
+    }
+    store.tx(() =>
       upsertCheckpoint(
         store,
         { connectionId: conn.id, repositoryId: repoId, stream: COMMITS_STREAM },
         { queryHash: COMMITS_STREAM, lastReconciledAt: ctx.now(), rangeStart: input.rangeStart },
         ctx.now(),
-      );
-    });
+      ),
+    );
   }
   return { reconciled: reconcile, capped: false };
 }

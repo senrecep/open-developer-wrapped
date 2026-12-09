@@ -60,6 +60,7 @@ amendments and also wait for the owner's confirmation.
 | Control | Status | Evidence |
 |---|---|---|
 | S: authentication is always on (no "auth off" mode); Better Auth with password or passkey; sign-up disabled | Done | `apps/server/src/auth.ts` (`disableSignUp`), `apps/server/src/admin.ts`, `apps/web/e2e/02-auth.spec.ts` |
+| E: route access is default deny. Every API route is owner-only (`401` without a session, `403` for a session whose role is not `owner`) unless it is in the allow-list in `apps/server/src/http/access.ts`: setup status and setup-token account creation, the Better Auth sign-in, session and sign-out endpoints, and the published public share. The account roles are `owner` (created only by the setup wizard and `odw admin create`) and `user` (the database default); a test walks every registered route as anonymous and as a `user` session | Done (P1.5) | `apps/server/src/http/access.ts`, `apps/server/src/http/access.test.ts`, `apps/server/src/http/api.ts`, `packages/db/migrations/0011_owner_user_roles.sql`, `packages/db/src/role-migration.test.ts` |
 | S: the port is published on `127.0.0.1` only; public exposure goes through a TLS reverse proxy | Done (P1-A10) | `docker/compose.yaml`, `scripts/check-image.sh`, [reverse-proxy.md](reverse-proxy.md) |
 | S: the `Host` header is checked on every request against `ODW_PUBLIC_URL` / `ODW_ALLOWED_HOSTS` (DNS rebinding); `/healthz` is exempt and returns only `{status}` | Done (P1-A2) | `apps/server/src/http/security.ts` (`hostGuard`), `apps/server/src/app.test.ts` |
 | S: OAuth `state` is random, single-use, expires after 10 minutes and is bound to the signed-in admin; PKCE S256 where the provider supports it; exact redirect URI | Done (P4-A9: Bitbucket has no PKCE; P7-A5: GitLab OAuth always uses PKCE S256) | `apps/server/src/connections/service.ts` (`WEB_FLOW_TTL_MS`), `apps/server/src/connections/connections.test.ts`, `packages/provider-github/src/auth.ts`, `packages/provider-bitbucket/src/auth.ts`, `packages/provider-gitlab` |
@@ -123,6 +124,7 @@ amendments and also wait for the owner's confirmation.
 | Finished sync history older than 14 days is pruned | Done (P6-A16) | Daily maintenance job (`apps/server/src/jobs/maintenance.ts`), schedule `ODW_MAINTENANCE_CRON` (`apps/server/src/config.ts`) |
 | Expired WebAuthn challenge rows (`verification` table) and expired step-up tokens (`step_up_token` table) are pruned | Done (ACC-A6, ACC-A8) | Daily maintenance job (`apps/server/src/jobs/maintenance.ts`, `pruneExpiredVerifications` and `pruneExpiredStepUpTokens` in `packages/db/src/auth-records.ts`), `apps/server/src/jobs/maintenance.test.ts` |
 | Container logs rotate (`json-file`, 10 MB × 5 files) | Done (P6-A16) | `docker/compose.yaml` |
+| Public lookup reports (`ODW_PUBLIC_LOOKUP`) expire after 24 h (current year) or 30 days (past year), login mappings of users after 6 h and of unknown accounts and organizations after 1 h, daily counters after their day; expired rows are pruned every 10 minutes and every table is capped | Done (P1) | `packages/db/src/lookup.ts`, `apps/server/src/lookup/service.ts`, `packages/db/src/lookup.test.ts`, `apps/server/src/lookup/service.test.ts` |
 
 ## §11.3 Encryption at rest and key management
 
@@ -140,6 +142,9 @@ amendments and also wait for the owner's confirmation.
 | `APP_ENCRYPTION_KEY` environment fallback; `odw keygen` prints a key | Done | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/master-key.ts`, `apps/server/src/cli/run.ts` |
 | Rotation files: the newest encrypts, all decrypt | Done (P1-A9: files are `odw.<label>.key`, newest by modification time) | `apps/server/src/secrets/key-bootstrap.ts`, `apps/server/src/secrets/secrets.test.ts` |
 | Restoring a database needs the matching key file; restore refuses a backup whose key ids are not loaded | Done (P6-A17) | `apps/server/src/cli/lifecycle.ts`, `packages/db/src/backup.ts`, `scripts/restore-drill.sh`, [backup-restore.md](backup-restore.md) |
+| OAuth sign-in tokens (access and refresh) are sealed as `odw$v1$<keyId>$<nonce>$<ct>` with AES-256-GCM under the newest key, AAD = a fixed OAuth-sign-in context ‖ column (access or refresh token) ‖ keyId; ID tokens are not stored. A value that cannot be opened (unknown key, tampered, wrong column) is an error that stops the read, never returned | Done | `apps/server/src/secrets/oauth-token.ts`, `apps/server/src/connections/oauth-sign-in.test.ts` |
+| Expiring GitLab and Bitbucket sign-in access tokens are refreshed server-side before an own-token read (60 seconds before expiry; a Bitbucket job's full time budget before it). One refresh per account at a time: callers in a process share one exchange and a lock row (`maintenance_lock`, `oauth_token_refresh:<account row>`) serializes the web and worker processes; under the lock the row is read again, so a refresh token is never spent twice. The request is built with Better Auth's `refreshAccessTokenRequest` (GitLab: client in the form body; Bitbucket: HTTP Basic) and sent through the provider HTTP client (no retries, bounded response), never the global `fetch`. The new pair is sealed and stored only while the row still holds the refresh token that was spent (compared opened, so a key rotation's re-seal is not a conflict, a new sign-in is). Only `invalid_grant` (or an expired refresh token) deletes the stored tokens and answers `sign_in_again`; a network error, `5xx`, `429` or `invalid_client` answers `unavailable` and keeps them. A refreshed token reporting a scope beyond the sign-in's is refused and never stored. Logs carry the provider and outcome only, never a token, the client secret or the endpoint's body | Done | `apps/server/src/connections/login-tokens.ts` (`createLoginTokenSource`), `apps/server/src/connections/login-token-refresh.test.ts`, `apps/server/src/connections/claims-gitlab.test.ts`, `apps/server/src/connections/claims-bitbucket.test.ts` |
+| The nightly maintenance run re-encrypts OAuth sign-in tokens that use an older key (the row's `updated_at` is not changed). That run is the only re-seal trigger: a token read, adding a key file or a restart re-seals nothing (only a new sign-in of the same account writes fresh tokens, sealed under the newest key), so after adding a key keep the older one until a maintenance run has finished (`GET /api/owner/health`, `maintenance.lastRunAt`) | Done | `apps/server/src/connections/login-tokens.ts`, `apps/server/src/connections/token-upkeep.test.ts` |
 | A `secrets.rotate` job re-encrypts every row with the newest key and reports when an old key can be removed | Deferred (P6-A32) | Manual rotation: a credential moves to the newest key when it is written again; keep old rotation files until then |
 
 ## §11.4 Sensitive-field toggles
@@ -197,11 +202,164 @@ Details and the full redaction table: [sharing.md](sharing.md).
 | Bind `127.0.0.1:3000` by default in compose | Done (P1-A10) | `docker/compose.yaml`, `scripts/check-image.sh` |
 | Login throttling: 5 failed attempts per 15 minutes per client address | Done (P1-A5: fixed window, no escalating backoff) | `apps/server/src/http/login-throttle.ts`, `apps/server/src/http/login-throttle.test.ts` |
 | Telemetry: none; no outbound calls except to configured providers | Done (P1-A11: no global `fetch` outside the provider HTTP client) | `scripts/check-no-fetch.mjs`, `apps/server/src/read-e2e/zero-outbound.test.ts`, `apps/server/src/read-e2e/wrapped-zero-outbound.test.ts`, `apps/web/e2e/15-wrapped-no-external.spec.ts` |
-| Public pages: off until the admin publishes one; publishing and revoking need a session, the admin role and the `Origin` check; one live page per Wrapped; `robots: noindex`; no cookie, session or third-party request on `/p/:slug`; slugs masked in logs; uniform 404 for missing, revoked and stale pages | Done (§11.7 public pages) | `apps/server/src/http/routes/publications.ts`, `apps/server/src/http/routes/publications.test.ts`, `apps/server/src/http/spa.ts`, `apps/server/src/logger.ts`, `apps/web/e2e/03-csrf.spec.ts`, `apps/web/e2e/26-public-publish.spec.ts`, `apps/web/e2e/27-public-page.spec.ts` |
+| Public pages: off until the admin publishes one; publishing and revoking need a session, the owner role and the `Origin` check; one live page per Wrapped; `robots: noindex`; no cookie, session or third-party request on `/p/:slug`; slugs masked in logs; uniform 404 for missing, revoked and stale pages | Done (§11.7 public pages) | `apps/server/src/http/routes/publications.ts`, `apps/server/src/http/routes/publications.test.ts`, `apps/server/src/http/spa.ts`, `apps/server/src/logger.ts`, `apps/web/e2e/03-csrf.spec.ts`, `apps/web/e2e/26-public-publish.spec.ts`, `apps/web/e2e/27-public-page.spec.ts` |
 | Public-page abuse limits: per-address rate limits, PNG render gate, 5-minute image cache, ETag revalidation | Done | `apps/server/src/http/public-rate-limit.ts`, `apps/server/src/http/routes/embed.ts` |
 | Logs: typed serializers (`serializeProviderError`, `serializeJob`, `serializeRequest`); deep `redact` paths as a backstop; a test seeds tokens at depth 3 or more | Done | `apps/server/src/logger.ts`, `apps/server/src/logger.test.ts`, `apps/server/src/connections/leak.test.ts` |
 
+## OAuth sign-in
+
+Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set, or `ODW_BITBUCKET_LOGIN_*` with `ODW_BITBUCKET_LOOKUP=on`
+([env-reference.md](env-reference.md), "OAuth sign-in").
+
+- The OAuth state and PKCE verifier are kept in a short-lived `verification` row in the database (Better Auth's
+  database state strategy); the browser holds only the state, in a `__Host-` cookie (Secure, path `/`, no Domain) over
+  HTTPS, like the session cookie.
+- Scopes are minimal: GitHub `read:user` (the default scopes are not requested), GitLab `read_user openid profile`.
+  Bitbucket Cloud fixes the permissions on the consumer, so no `scope` is sent; the operator gives the consumer
+  Account, Repositories and Pull requests read only, and every Bitbucket sign-in checks the permissions Bitbucket
+  reports for the token (`x-oauth-scopes` on `GET /2.0/user`) before anything else: a token with any other
+  permission, or none reported, is refused and nothing is stored. Bitbucket does not document that header or PKCE
+  support; ODW sends a PKCE S256 challenge anyway, and the `__Host-` state cookie and the state row protect the flow
+  either way. The Bitbucket client authenticates with HTTP Basic at the token endpoint.
+- No implicit account linking: an OAuth identity is never attached to an existing account by email. An OAuth sign-in
+  never yields the owner role; new accounts get the role `user` and exist only with `ODW_PUBLIC_SIGNUP=on`.
+- Until the owner exists and has completed setup (`POST /api/setup/complete`), the sign-in start
+  (`POST /api/auth/sign-in/social`) answers 403 `OWNER_SETUP_PENDING` without a state row or cookie, and no OAuth
+  user or account is created, even from a state minted earlier (the database create hooks refuse it).
+- Audit (`auth.login`, method `oauth`): only a provider callback whose `state` parameter names an unexpired
+  `auth-state:<state>` row in `verification` writes a row up front, so audit rows from unauthenticated callbacks are
+  bounded by the sign-in start rate limit (one denied row per started sign-in); the Cookie header plays no part in that decision (a parser that reads it differently from
+  Better Auth could otherwise hide a real sign-in). Other callbacks reach Better Auth unaudited (same redirect) and are
+  summed in a warning at most once a minute, without the state or the address; should one of them still set a session
+  cookie, it gets an `ok` row after the fact, or `503 audit_unavailable` without the cookie when that row cannot be
+  written. The state row is deleted after the audited callback whatever
+  its outcome (Better Auth keeps it when the state cookie fails its signature check), and a second callback for a
+  state still in progress is refused, so each started sign-in yields at most one row. Someone who learns an in-flight state can end that sign-in (accepted by design). A state lookup that fails answers
+  `503 audit_unavailable`. A client under the login lockout gets `429` on the callback.
+  `UNIQUE(provider_id, account_id)` on the account table stops one provider identity from mapping to two accounts.
+- Step-up: the owner confirms sensitive actions with the password as before. An account without a password confirms
+  them with a session started in the last 10 minutes (a new provider or passkey sign-in).
+- `user` accounts reach only `/api/me/*` (export, sign out other sessions, delete own account); every other route stays
+  owner-only.
+
+## Claimed reports (public users)
+
+Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
+
+- **No claim by identifier.** Every claim route takes an empty body (`{}`; any key is a `400`). The claimed subject
+  is the provider's numeric account id read on the server from the session user's own sealed sign-in row
+  (`account.account_id`), so no request can name another account. One provider account can be claimed by one user
+  (`UNIQUE(provider, instance, external_id)`); a claim never moves to another user. The subject is always the pair
+  (provider, numeric id): a GitLab sign-in only ever claims or refreshes a GitLab report, and a claim row of another
+  provider is never refreshed with this sign-in's token, even when the numbers match
+  (`apps/server/src/connections/claims-gitlab.test.ts`).
+- **Isolation.** Every handler reads and writes only rows keyed by the session's user id. Tests sign in two users and
+  the owner and call every claim route as each: no answer contains another account's data and no row changes. Owner
+  routes stay `403` for `user` accounts.
+- **Own-token refresh.** The token is opened on the server only for the refresh request and is never logged, returned
+  or written elsewhere. The provider answer is accepted only if the token's granted scopes are within `read:user`
+  and the answer's account id equals the claimed one; otherwise nothing is stored. Refreshed data goes to the claim,
+  never to the shared lookup cache. When the stored login no longer answers for the claimed account (a provider
+  rename), the current login is resolved once by the numeric account id (`GET /user/{id}`, same token and scope
+  check) and the answer's account id is checked again. A served refresh starts the same one-minute per-account
+  cooldown as a cold lookup; a provider failure (`unavailable`) leaves a 10-second backoff instead
+  (`OWN_UNAVAILABLE_BACKOFF_MS`, capped by the cooldown). Refreshes have their own circuit breaker, separate from
+  the cold path's so a failure a user can provoke never pauses anonymous lookups: it counts only provider failures
+  (5xx, network errors; not timeouts or answers that do not parse), each account at most once per one-minute window, so
+  it opens only when five different accounts fail within one window; no refresh starts while it is open. A successful refresh clears the counted accounts; the window restarts with the first failure seen after the previous window expired. They share the cold path's bounded concurrency gate (a full gate answers 503 `busy` with Retry-After: 5 and sets no cooldown),
+  so many accounts cannot fan out unbounded provider requests; refreshes may use at most a quarter of the lookup concurrency (at least one slot, no queue), so public lookups always keep room. They do not use the per-client or global
+  daily quotas: each refresh spends the holder's own token budget, not the instance token's. A refreshed copy is never published
+  (the store refuses it and the public read requires `source = 'lookup'`), and a refresh of a published year
+  unpublishes it in the same transaction: what the provider counts for the holder's own token is not measured.
+- **Published pages.** `/api/u/<slug>`: a 128-bit random slug, the stored allow-listed view model only, rate limited
+  per client like other public routes, one `404` for every slug that is not live, `X-Robots-Tag: noindex`,
+  `Cache-Control: public, no-cache` with an ETag (no shared cache may serve it without asking), so unpublish and
+  account deletion take effect on the next request. The `/u/:slug` HTML carries link-preview meta (login, year and
+  public contribution total of the stored copy, HTML-escaped, and `og:image` pointing at the share card while the page
+  is live), is `no-store` and rate limited like `/api/u/*`, and gets the generic meta (no image) with `404` for every
+  slug that is not live. The share card (`/embed/u/<slug>/card.png|svg`) reads the slug through the same published
+  read, so an unpublished, taken-down or own-token slug answers the same `404` body as an unknown one; it is drawn from
+  allow-listed view-model fields only (no private or restricted count, rank or percentile), shares the embed rate
+  limit, render gate and PNG cache (keyed by slug and content ETag, so one slug never serves another's bytes), and
+  keeps the `/embed/` image CSP and cross-origin CORP unchanged. Both `/api/u/*` and the card use
+  `Cache-Control: public, no-cache` with an ETag rather than the plan's `max-age=300`: deliberately stricter, so
+  unpublish and takedown are not left in shared caches for minutes (304 keeps revalidation cheap).
+- **Operator takedown.** While the claimed account has an `operator` or `subject_request` block, its pages answer
+  `404` and publish and refresh answer `403 operator_block`. Such a block replaces a `self` block (never the other
+  way round), so the holder cannot opt out first and then lift the operator's block.
+- **Opt-out.** A `self` block can be lifted only by the same provider account; an `operator` or `subject_request`
+  block answers `403 operator_block`. Account deletion keeps a `self` block.
+- **Audit.** Every claim route that changes state writes its audit row first and refuses with `503` when it cannot.
+- **Not revoked at the provider.** Delete removes the stored tokens but does not call the provider to revoke the grant
+  (ODW only reads from providers).
+- **Bitbucket own-token lane (`ODW_BITBUCKET_LOOKUP=on`).** No route takes a Bitbucket username: the subject is the
+  pair (provider `bitbucket`, account UUID) from the session user's own sealed sign-in row, so a renamed account is
+  the same subject and a GitHub or GitLab claim is never touched by a Bitbucket sign-in, nor the other way round
+  (`apps/server/src/connections/claims-bitbucket.test.ts`). Generation runs as a background job: the token is opened
+  on the server for that job only, held in its closure while it runs, sent only as `Authorization: Bearer` to
+  `api.bitbucket.org` with `GET` requests, and never logged, stored elsewhere or returned. Jobs are keyed by the
+  session user: another user's job id, an expired one and an unknown one answer the same `404`. One job per account
+  at a time and one job record per account (a new start replaces the finished one, so one user cannot fill the table),
+  at most 1,000 records kept (10 minutes after they finish, in memory), at most 6 starts per user a minute (refused
+  before the audit row and the job), the Bitbucket lane's own gate (separate from the GitHub and GitLab lanes) with
+  at most a quarter of its slots and the own-token breaker as for refreshes, the per-account cooldown, and per read at most 20
+  repositories, 200 requests and 60 seconds (a cut-short read is stored as partial). A `429` with or without
+  `Retry-After` ends the job `rate_limited` (60 seconds when the header is missing). The result is an own-token copy:
+  the store refuses to publish it, so `/api/u/*`, `/u/*` and the cards never serve it. It is stored in one
+  transaction that checks again for an operator block and for an unclaim or a deleted user during the read; any of
+  these wins and nothing is stored. The `generate` route writes its audit row (`lookup.generate`) first and refuses
+  with `503` when it cannot.
+
+## Public username lookup
+
+Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no lookup variable is read
+(`apps/server/src/http/access-lookup.test.ts`, `apps/server/src/lookup/bootstrap-lookup.test.ts`).
+
+- **Read-only, server-side token.** One GraphQL query, no mutation, with `ODW_GITHUB_LOOKUP_TOKEN` in the
+  `Authorization` header. The token is never logged, stored or sent to the browser; use one without scopes. When
+  GitHub reports any scope for it (`x-oauth-scopes`), the answer is discarded unread and lookups pause. A
+  fine-grained token reports no scopes, so this check cannot catch it: use a dedicated token owner account with no
+  organization memberships and no private repositories
+  (`packages/provider-github/src/lookup.test.ts`, `apps/server/src/lookup/service.test.ts`).
+- **Bot check fails closed.** A lookup that has to ask GitHub needs a Turnstile token in the `x-turnstile-token`
+  header (never in the URL). A missing or rejected token is refused (`403`); when Cloudflare cannot be reached the
+  lookup is refused too (`503`). `ODW_TURNSTILE=off` is refused at startup on an `https` instance. The CSP allows
+  `https://challenges.cloudflare.com` only on the `/lookup` pages and only when a site key is configured; Cloudflare's testing secret keys are refused at startup on an `https` instance. A success for another action or for a page
+  on a host this instance does not serve is refused as well (`apps/server/src/lookup/turnstile.test.ts`).
+- **Abuse limits.** 10 requests per minute per client address (memory), 50 uncached lookups per day per keyed address
+  hash and `ODW_LOOKUP_DAILY_LIMIT` per day for the instance (database, survive restarts), one uncached lookup per
+  login and year per minute, one shared request for concurrent identical lookups, at most 8 GitHub requests at once
+  with a bounded queue, a circuit breaker after 5 failures in a row, and no uncached lookup while less than 20 % of
+  the token's GitHub rate limit is left. When a limit applies, a saved copy is served if there is one, else `429` or
+  `503` with `Retry-After`. Below `ODW_LOOKUP_QUOTA_ALARM` (default 30 %) the server logs `lookup.quota_low` once per
+  reset window, and it logs each breaker opening and closing once; neither log carries the token. The owner sees each
+  lane's last quota and breaker state in `GET /api/owner/health` (`lookup`), which answers `401` without a session and
+  `403` to any other user (`apps/server/src/lookup/service-quota.test.ts`,
+  `apps/server/src/http/routes/owner-health.test.ts`).
+- **Allow-list projection.** The answer and the stored report contain only the fields of `LookupViewModel`
+  (`packages/reports/src/lookup-types.ts`); the GraphQL response is never stored or forwarded.
+- **No account enumeration through the opt-out.** A blocked account answers byte-for-byte the same `404` as an
+  unknown login (`apps/server/src/http/routes/lookup.test.ts`).
+- **No indexing.** `X-Robots-Tag: noindex` on every lookup answer and on the `/lookup` pages.
+- **GitLab lane (`ODW_GITLAB_LOOKUP=on`).** gitlab.com only, read with no `Authorization`, `Private-Token` or cookie
+  header, so only public events can be counted (`apps/server/src/lookup/service-gitlab.test.ts`). It has its own
+  service (gate, breaker, cooldowns) and shares the store, the bot check and every daily quota with the GitHub lane,
+  so it adds no capacity. A read is bounded by 20 pages of 100 events and 12 seconds for all of its requests, the account lookup and a page
+  in flight included; a capped read is stored as `partial` and kept fresh for 1 hour, and a read that runs out of time
+  before any page of events is `unavailable` (nothing stored). A `429` opens that lane's breaker for `Retry-After`, else until `RateLimit-Reset`, else 60 seconds. A
+  GitLab own-token refresh first checks the token with `GET /oauth/token/info` and uses it only when every scope is
+  in `read_user openid profile`, sends it only as `Authorization: Bearer` to gitlab.com, resolves a rename with
+  `GET /users/<id>`, and uses the own-token breaker and the quarter-of-the-gate cap like GitHub refreshes. Blocks are
+  per (provider, id): `odw lookup block --provider gitlab` never blocks a GitHub account with the same number, and a
+  blocked GitLab account answers the same `404` bytes as an unknown one.
+
 ## Known limitations
+
+- **OAuth token AAD does not bind the database row id.** Better Auth's update hook does not pass the row id, so the AAD
+  binds only the column and the key: someone who can already write the database could swap a ciphertext between two
+  rows' same column. It never moves between columns, into provider connection credentials, or across keys.
+- **Unused OAuth tokens are deleted locally only.** ODW makes read-only calls to providers, so the 90-day sweep does
+  not revoke the grant at the provider.
 
 - **Sessions cannot be listed or ended one by one.** "Sign out other sessions" on `/settings/security` ends every
   session except the current one, and changing the password does the same. To end every session including your own,
@@ -216,6 +374,11 @@ Details and the full redaction table: [sharing.md](sharing.md).
 - Treat every backup and replica as private data: it holds plaintext activity metadata.
 - Prefer a read-only fine-grained GitHub token or a GitHub App user token ([auth-setup.md](auth-setup.md)).
 - After "Delete everything", delete your backups as well.
+- Public lookup (`ODW_PUBLIC_LOOKUP=on`): use a GitHub token without any scope (a fine-grained one limited to public
+  repositories, owned by a dedicated account with no organization memberships and no private repositories) for
+  `ODW_GITHUB_LOOKUP_TOKEN`, keep
+  Turnstile on, set `ODW_TRUSTED_PROXIES` so the limits see real client addresses, and handle opt-out requests with
+  `odw lookup block <login> --reason subject_request` (add `--provider gitlab` for a gitlab.com account).
 - Public pages: `ODW_PUBLIC_URL` must be the origin visitors use (for example `https://wrapped.example.invalid`).
   Public links, embed snippets and link-preview images are built from it, and the `Host` check rejects other names.
 - Public pages: if your reverse proxy caches, cache `/embed/*` for no longer than the `Cache-Control` the app sends

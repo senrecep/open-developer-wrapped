@@ -1,0 +1,36 @@
+# EXPERIMENTAL overlay: run the web app and the background work as two processes over one data volume.
+#   docker compose -f docker/compose.yaml -f docker/compose.split.yaml up -d --build
+# `odw` becomes the web process (ODW_PROCESS_ROLE=web): HTTP only; it migrates the database and queues sync jobs.
+# `odw-worker` (ODW_PROCESS_ROLE=worker) runs the sync jobs, the sync schedule and the daily maintenance. It publishes
+# no port; its health endpoint listens on the container's loopback interface only. See docs/docker.md,
+# "Separate web and worker processes". Scheduled backups run in the worker, so with compose.backup.yaml also add
+# compose.split-backup.yaml after it (see that file); otherwise only `odw` gets /backups and backups stop.
+services:
+  odw:
+    environment:
+      ODW_PROCESS_ROLE: web
+
+  odw-worker:
+    extends:
+      file: compose.yaml
+      service: odw
+    ports: !reset []
+    environment:
+      ODW_PROCESS_ROLE: worker
+      ODW_WORKER_HEALTH_PORT: "3001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/live').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      odw:
+        condition: service_started
+    # A stopping worker finishes the provider page in flight, stores its cursor and hands its job back (up to 60 s).
+    stop_grace_period: 90s
+    deploy:
+      update_config:
+        # Never two workers of one deployment at once during an update: the old one stops before the new one starts.
+        # Read by Docker Swarm only; plain `docker compose up` ignores it (see docs/docker.md).
+        order: stop-first

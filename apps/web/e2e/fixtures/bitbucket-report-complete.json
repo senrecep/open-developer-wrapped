@@ -1,0 +1,270 @@
+{
+  "version": 1,
+  "lane": "aggregate",
+  "account": {
+    "login": "example-user",
+    "profileUrl": "https://bitbucket.org/%7B0f0e0d0c-0b0a-4908-8706-050403020100%7D/"
+  },
+  "providerName": "Bitbucket",
+  "year": 2025,
+  "period": {
+    "start": "2025-01-01",
+    "endExclusive": "2026-01-01",
+    "complete": true
+  },
+  "fetchedAt": "2026-06-01T10:00:00.000Z",
+  "contributions": {
+    "total": 33,
+    "label": "Commits",
+    "caveat": "Bitbucket has no contribution calendar; commits and pull requests are counted from your repositories.",
+    "activeDays": 33,
+    "longestStreak": 5,
+    "busiestDay": {
+      "date": "2025-01-15",
+      "count": 1
+    },
+    "byMonth": [
+      {
+        "month": "2025-01",
+        "count": 1
+      },
+      {
+        "month": "2025-02",
+        "count": 6
+      },
+      {
+        "month": "2025-03",
+        "count": 4
+      },
+      {
+        "month": "2025-04",
+        "count": 1
+      },
+      {
+        "month": "2025-05",
+        "count": 1
+      },
+      {
+        "month": "2025-06",
+        "count": 5
+      },
+      {
+        "month": "2025-07",
+        "count": 5
+      },
+      {
+        "month": "2025-08",
+        "count": 1
+      },
+      {
+        "month": "2025-09",
+        "count": 0
+      },
+      {
+        "month": "2025-10",
+        "count": 5
+      },
+      {
+        "month": "2025-11",
+        "count": 4
+      },
+      {
+        "month": "2025-12",
+        "count": 0
+      }
+    ],
+    "daily": [
+      {
+        "date": "2025-01-15",
+        "count": 1
+      },
+      {
+        "date": "2025-02-08",
+        "count": 1
+      },
+      {
+        "date": "2025-02-11",
+        "count": 1
+      },
+      {
+        "date": "2025-02-12",
+        "count": 1
+      },
+      {
+        "date": "2025-02-13",
+        "count": 1
+      },
+      {
+        "date": "2025-02-14",
+        "count": 1
+      },
+      {
+        "date": "2025-02-15",
+        "count": 1
+      },
+      {
+        "date": "2025-03-11",
+        "count": 1
+      },
+      {
+        "date": "2025-03-12",
+        "count": 1
+      },
+      {
+        "date": "2025-03-13",
+        "count": 1
+      },
+      {
+        "date": "2025-03-14",
+        "count": 1
+      },
+      {
+        "date": "2025-04-15",
+        "count": 1
+      },
+      {
+        "date": "2025-05-08",
+        "count": 1
+      },
+      {
+        "date": "2025-06-11",
+        "count": 1
+      },
+      {
+        "date": "2025-06-12",
+        "count": 1
+      },
+      {
+        "date": "2025-06-13",
+        "count": 1
+      },
+      {
+        "date": "2025-06-14",
+        "count": 1
+      },
+      {
+        "date": "2025-06-15",
+        "count": 1
+      },
+      {
+        "date": "2025-07-11",
+        "count": 1
+      },
+      {
+        "date": "2025-07-12",
+        "count": 1
+      },
+      {
+        "date": "2025-07-13",
+        "count": 1
+      },
+      {
+        "date": "2025-07-14",
+        "count": 1
+      },
+      {
+        "date": "2025-07-15",
+        "count": 1
+      },
+      {
+        "date": "2025-08-08",
+        "count": 1
+      },
+      {
+        "date": "2025-10-11",
+        "count": 1
+      },
+      {
+        "date": "2025-10-12",
+        "count": 1
+      },
+      {
+        "date": "2025-10-13",
+        "count": 1
+      },
+      {
+        "date": "2025-10-14",
+        "count": 1
+      },
+      {
+        "date": "2025-10-15",
+        "count": 1
+      },
+      {
+        "date": "2025-11-11",
+        "count": 1
+      },
+      {
+        "date": "2025-11-12",
+        "count": 1
+      },
+      {
+        "date": "2025-11-13",
+        "count": 1
+      },
+      {
+        "date": "2025-11-14",
+        "count": 1
+      }
+    ]
+  },
+  "providerCounts": {
+    "commits": {
+      "value": 33
+    },
+    "pullRequests": {
+      "value": 8
+    },
+    "reviews": {
+      "value": 0
+    },
+    "issues": {
+      "value": 0
+    }
+  },
+  "privateContributions": null,
+  "topRepositories": {
+    "items": [
+      {
+        "name": "example-workspace/project-02",
+        "commits": 18,
+        "language": null
+      },
+      {
+        "name": "example-workspace/project-01",
+        "commits": 15,
+        "language": null
+      }
+    ],
+    "lowerBound": true,
+    "repositoriesWithCommits": 2
+  },
+  "unavailable": [
+    "commit_streaks",
+    "lines_changed",
+    "commit_times",
+    "languages_by_size",
+    "pull_request_lifetimes",
+    "private_contributions",
+    "contribution_calendar",
+    "reviews",
+    "issues"
+  ],
+  "repoCoverage": {
+    "kind": "repos",
+    "partial": false,
+    "repositoriesRead": 2,
+    "repositoriesTotal": 2,
+    "commitsLowerBound": true,
+    "countLabels": {
+      "commits": [
+        "commit",
+        "commits"
+      ],
+      "pullRequests": [
+        "pull request opened",
+        "pull requests opened"
+      ]
+    }
+  }
+}

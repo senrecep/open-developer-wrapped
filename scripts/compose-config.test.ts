@@ -23,6 +23,9 @@ type Service = {
   environment?: Record<string, string | null>;
   volumes?: Volume[];
   logging?: { driver?: string; options?: Record<string, string> };
+  stop_grace_period?: string;
+  deploy?: { update_config?: { order?: string } };
+  healthcheck?: { test?: string[] };
 };
 type Config = { services: Record<string, Service>; volumes?: Record<string, unknown> };
 
@@ -32,6 +35,8 @@ const OVERLAYS = {
   backup: ['docker/compose.backup.yaml'],
   litestream: ['docker/compose.litestream.yaml'],
   all: ['docker/compose.caddy.yaml', 'docker/compose.backup.yaml', 'docker/compose.litestream.yaml'],
+  split: ['docker/compose.split.yaml'],
+  splitBackup: ['docker/compose.split.yaml', 'docker/compose.backup.yaml', 'docker/compose.split-backup.yaml'],
 } as const;
 
 /** Only the variables the overlays need, plus what docker itself needs; host ODW_* values never leak in. */
@@ -77,6 +82,40 @@ const PROVIDER_VARS = [
   'ODW_SYNC_CRON',
 ] as const;
 
+/**
+ * Hosted-mode flags, sign-in apps and tuning (F1): passed through with empty defaults, which the server reads as unset
+ * (off or the documented default), so the default compose behaves as a self-hosted instance without them.
+ */
+const HOSTED_VARS = [
+  'ODW_RENDER_WORKERS',
+  'ODW_DB_BUSY_TIMEOUT_MS',
+  'ODW_AUDIT',
+  'ODW_AUDIT_RAW_IP',
+  'ODW_ANALYTICS_SINK',
+  'ODW_UMAMI_URL',
+  'ODW_UMAMI_WEBSITE_ID',
+  'ODW_PUBLIC_SIGNUP',
+  'ODW_OWNER_PROFILE_SLUG',
+  'ODW_GITHUB_LOGIN_CLIENT_ID',
+  'ODW_GITHUB_LOGIN_CLIENT_SECRET',
+  'ODW_GITLAB_LOGIN_CLIENT_ID',
+  'ODW_GITLAB_LOGIN_CLIENT_SECRET',
+  'ODW_PUBLIC_LOOKUP',
+  'ODW_GITHUB_LOOKUP_TOKEN',
+  'ODW_TURNSTILE',
+  'ODW_TURNSTILE_SITE_KEY',
+  'ODW_TURNSTILE_SECRET_KEY',
+  'ODW_LOOKUP_DAILY_LIMIT',
+  'ODW_LOOKUP_QUOTA_ALARM',
+  'ODW_GITLAB_LOOKUP',
+  'ODW_BITBUCKET_LOOKUP',
+  'ODW_BITBUCKET_LOGIN_CLIENT_ID',
+  'ODW_BITBUCKET_LOGIN_CLIENT_SECRET',
+] as const;
+
+/** The services that run the server in an overlay: odw, and odw-worker under the split overlay. */
+const serverServices = (c: Config) => (['odw', 'odw-worker'] as const).filter((n) => c.services[n] !== undefined);
+
 const targets = (svc: Service | undefined) => (svc?.volumes ?? []).map((v) => v.target);
 
 describe.runIf(hasDocker)('docker compose config', () => {
@@ -116,6 +155,79 @@ describe.runIf(hasDocker)('docker compose config', () => {
     const extra = Object.fromEntries(PROVIDER_VARS.map((k) => [k, `synthetic-${k.toLowerCase()}`]));
     const env = config(OVERLAYS.base, controlledEnv(extra)).services.odw?.environment ?? {};
     for (const key of PROVIDER_VARS) expect(env[key], key).toBe(`synthetic-${key.toLowerCase()}`);
+  });
+
+  it.each(Object.keys(OVERLAYS))('%s: every server process receives the hosted-mode variables, empty by default (F1)', (name) => {
+    const c = resolved[name as keyof typeof OVERLAYS];
+    for (const svc of serverServices(c)) {
+      const env = c.services[svc]?.environment ?? {};
+      for (const key of HOSTED_VARS) expect(env[key], `${svc} ${key}`).toBe('');
+    }
+  });
+
+  it.each(['base', 'split'] as const)('%s: hosted-mode values set in the shell reach every server process', (name) => {
+    const extra = Object.fromEntries(HOSTED_VARS.map((k) => [k, `synthetic-${k.toLowerCase()}`]));
+    const c = config(OVERLAYS[name], controlledEnv(extra));
+    expect(serverServices(c)).toEqual(name === 'base' ? ['odw'] : ['odw', 'odw-worker']);
+    for (const svc of serverServices(c)) {
+      const env = c.services[svc]?.environment ?? {};
+      for (const key of HOSTED_VARS) expect(env[key], `${svc} ${key}`).toBe(`synthetic-${key.toLowerCase()}`);
+    }
+  });
+
+  it.each(Object.keys(OVERLAYS))('%s: the process role and the worker health port come from the split overlay only', (name) => {
+    const c = resolved[name as keyof typeof OVERLAYS];
+    const split = name.startsWith('split');
+    expect(c.services.odw?.environment?.['ODW_PROCESS_ROLE']).toBe(split ? 'web' : undefined);
+    expect(c.services.odw?.environment?.['ODW_WORKER_HEALTH_PORT']).toBeUndefined();
+  });
+
+  it('split: only the web service publishes a port; the worker shares the volumes and stops gracefully', () => {
+    const { services } = resolved.split;
+    expect(Object.keys(services).sort()).toEqual(['odw', 'odw-worker']);
+    const web = services.odw;
+    const worker = services['odw-worker'];
+    expect(JSON.stringify(web?.ports)).toContain('"host_ip":"127.0.0.1"');
+    expect(web?.environment?.['ODW_PROCESS_ROLE']).toBe('web');
+    expect(worker?.ports ?? []).toEqual([]);
+    expect(worker?.environment?.['ODW_PROCESS_ROLE']).toBe('worker');
+    expectHardened(worker, 'odw-worker');
+    expect(worker?.cap_add ?? []).toEqual([]);
+    expect(targets(worker)).toEqual(expect.arrayContaining(['/data', '/secrets']));
+    expect(worker?.volumes?.find((v) => v.target === '/data')?.source).toBe(web?.volumes?.find((v) => v.target === '/data')?.source);
+    expect(worker?.volumes?.find((v) => v.target === '/secrets')?.source).toBe(web?.volumes?.find((v) => v.target === '/secrets')?.source);
+    const grace = worker?.stop_grace_period ?? '';
+    const seconds = /^(?:(\d+)m)?(?:(\d+)s)?$/.exec(grace);
+    expect(seconds, grace).not.toBeNull();
+    expect(Number(seconds?.[1] ?? 0) * 60 + Number(seconds?.[2] ?? 0)).toBeGreaterThanOrEqual(30);
+    expect(worker?.deploy?.update_config?.order).toBe('stop-first');
+    expect(JSON.stringify(worker?.healthcheck?.test)).toContain('/health/live');
+  });
+
+  it('split + backup: the worker, which runs the scheduled backup, gets the same /backups volume and settings as odw', () => {
+    const { services } = resolved.splitBackup;
+    expect(Object.keys(services).sort()).toEqual(['odw', 'odw-worker']);
+    for (const name of ['odw', 'odw-worker'] as const) {
+      const svc = services[name];
+      expect(svc?.volumes?.find((v) => v.target === '/backups'), name).toMatchObject({ type: 'volume', source: 'odw-backups' });
+      expect(svc?.environment?.['ODW_BACKUP_DIR'], name).toBe('/backups');
+      expect(svc?.environment?.['ODW_BACKUP_RETENTION_DAYS'], name).toBe('7');
+    }
+    expect(services.odw?.environment?.['ODW_PROCESS_ROLE']).toBe('web');
+    expect(services['odw-worker']?.environment?.['ODW_PROCESS_ROLE']).toBe('worker');
+    expect(services['odw-worker']?.ports ?? []).toEqual([]);
+    expectHardened(services['odw-worker'], 'odw-worker');
+  });
+
+  it('split + backup without compose.split-backup.yaml leaves the worker without backups (why the third file exists)', () => {
+    const { services } = config(['docker/compose.split.yaml', 'docker/compose.backup.yaml']);
+    expect(services.odw?.environment?.['ODW_BACKUP_DIR']).toBe('/backups');
+    expect(services['odw-worker']?.environment?.['ODW_BACKUP_DIR']).toBeUndefined();
+  });
+
+  it('base: the default compose has no worker service and no process role', () => {
+    expect(resolved.base.services['odw-worker']).toBeUndefined();
+    expect(resolved.base.services.odw?.environment?.['ODW_PROCESS_ROLE']).toBeUndefined();
   });
 
   it('caddy: odw has no host port and the public URL uses ODW_DOMAIN over https', () => {

@@ -44,7 +44,7 @@ describe('access', () => {
   });
 
   it('403 for a non-admin', async () => {
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     expect((await get()).status).toBe(403);
     expect((await put()).status).toBe(403);
     expect((await del()).status).toBe(403);

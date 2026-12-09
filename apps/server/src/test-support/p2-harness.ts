@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import { createGovernorStore, openDatabase, runMigrations, type DatabaseHandle } from '@odw/db';
 import { createProviderRegistry, validateBaseUrl, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import type { Hono } from 'hono';
+import type { AnalyticsForwarder } from '../analytics/events.js';
+import { createAuditLog, type AuditLog } from '../audit/audit-log.js';
 import { createApp } from '../app.js';
-import { createAuth } from '../auth.js';
+import { createAuth, type CreateAuthOptions } from '../auth.js';
 import { createCredentialSource, type ConnectionCredentials, type CredentialSourceOptions } from '../connections/credential-source.js';
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from '../connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from '../connections/deps-factory.js';
@@ -17,6 +19,7 @@ import type { ConnectionStore, SyncEnginePort } from '../connections/ports.js';
 import { instanceLabelOf, type InstanceRegistry, type ProviderInstance } from '../connections/instances.js';
 import { createConnectionsService, type ConnectionsService } from '../connections/service.js';
 import { createLogger, createRedactingLogger, type Logger } from '../logger.js';
+import type { LookupService } from '../lookup/types.js';
 import type { DashboardBuilder } from '../read-model/dashboard.js';
 import type { WrappedBuilder, WrappedDigester } from '../read-model/wrapped.js';
 import { SetupToken } from '../setup-token.js';
@@ -66,6 +69,12 @@ export interface P2HarnessOptions {
    * a fake factory whose API and sign-in hosts are that root, built without the OAuth app values (token methods only).
    */
   extraInstances?: readonly string[];
+  /** Analytics forwarder (ODW_ANALYTICS_SINK=umami); absent keeps the sink off. */
+  analytics?: AnalyticsForwarder;
+  /** OAuth sign-in providers and their token cipher, passed to createAuth (absent: no social sign-in, as by default). */
+  auth?: Pick<CreateAuthOptions, 'socialProviders' | 'tokenCipher'>;
+  /** Public username lookup (ODW_PUBLIC_LOOKUP=on), built over this harness's database, audit log, logger and clock. */
+  lookup?: (ctx: { handle: DatabaseHandle; audit: AuditLog; logger: Logger; clock: TestClock }) => LookupService;
 }
 
 export interface P2Harness {
@@ -79,6 +88,10 @@ export interface P2Harness {
   credentials: ConnectionCredentials;
   factory: ProviderDepsFactory;
   service: ConnectionsService;
+  /** The audit log shared by the app, the connections service and the credential source. */
+  audit: AuditLog;
+  /** The Better Auth instance the app uses (tests may stub its session read). */
+  auth: ReturnType<typeof createAuth>;
   logger: Logger;
   /** Raw pino output lines. */
   logs: string[];
@@ -154,6 +167,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   );
 
   const connections = dbConnectionStore(handle.db);
+  const audit = createAuditLog({ sqlite: handle.sqlite, logger, now: () => new Date(clock.now()) });
   let factory: ProviderDepsFactory | undefined;
   const credentials = createCredentialSource({
     keyring: o.keyring ?? NO_KEYRING,
@@ -165,6 +179,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     },
     clock,
     logger: redacting.child({ module: 'credentials' }),
+    audit,
   });
   factory = createProviderDepsFactory(
     {
@@ -190,19 +205,24 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     publicOrigin: origin,
     clock,
     logger: redacting.child({ module: 'connections' }),
+    audit,
   });
 
   const tokenPath = join(dir, 'data', 'setup-token');
   const setupToken = new SetupToken(tokenPath, () => Date.now());
   setupToken.issue();
-  const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger });
+  const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger, ...o.auth });
+  const lookup = o.lookup?.({ handle, audit, logger, clock });
   const app = createApp({
+    ...(lookup !== undefined ? { lookup } : {}),
     config: { publicOrigin: origin, secure: false, allowedHosts: [new URL(origin).host], webDist },
     handle,
     auth,
     keyInfo: { keyId: 'kid-test-01', source: 'file', path: '/secrets/odw.key' },
     setupToken,
     logger,
+    audit,
+    ...(o.analytics !== undefined ? { analytics: o.analytics } : {}),
     p2: {
       connections: service,
       engine: routedEngine,
@@ -267,6 +287,8 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     credentials,
     factory,
     service,
+    audit,
+    auth,
     logger,
     logs,
     bodies,
@@ -277,6 +299,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
     del: (path, cookie, headers = {}) => request(path, { method: 'DELETE', headers: { origin, ...withCookie(cookie, headers) } }),
     signIn,
     close() {
+      lookup?.close();
       if (ownsDatabase) handle.close();
       rmSync(dir, { recursive: true, force: true });
     },

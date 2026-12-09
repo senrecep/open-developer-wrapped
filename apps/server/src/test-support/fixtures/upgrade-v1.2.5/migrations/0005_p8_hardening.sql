@@ -1,0 +1,1 @@
+ALTER TABLE `repo_seen_sha` ADD `co_authors_json` text;

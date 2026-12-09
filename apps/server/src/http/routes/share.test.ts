@@ -9,6 +9,7 @@ import { createP2Harness, type P2Harness } from '../../test-support/p2-harness.j
 import { DATASET, seedCommit, seedDataset, seedSha } from '../../test-support/seed.js';
 import type { ApiEnv } from '../env.js';
 import { PNG_SOFTWARE, PNG_SOURCE, readPngText } from '../../render/png-text.js';
+import { RenderPoolError } from '../../render/render-pool.js';
 import { periodSlug, shareRoutes } from './share.js';
 
 let h: P2Harness;
@@ -114,7 +115,7 @@ describe('GET /api/share/:reportId through the API', () => {
 
   it('403 for a non-admin', async () => {
     const id = await createReport();
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     const res = await h.get(`/api/share/${id}`, cookie);
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'forbidden' });
@@ -215,6 +216,26 @@ describe('GET /share/:reportId/card.png', () => {
     expect(await res.json()).toEqual({ error: 'snapshot_stale' });
   });
 
+  it('with the worker pool (ODW_RENDER_WORKERS > 0): an async render is served; a pool refusal is 503 busy', async () => {
+    const id = await createReport();
+    let next: () => Promise<Buffer> = async () => Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const pooled = new Hono<ApiEnv>().route('/share', shareRoutes({ db: h.handle.db, now: () => h.clock.now(), renderPng: () => next() }));
+    const ok = await pooled.request(`/share/${id}/card.png?size=story&theme=paper`);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toBe('image/png');
+    for (const kind of ['busy', 'timeout', 'crashed', 'closed'] as const) {
+      next = () => Promise.reject(new RenderPoolError(kind));
+      const res = await pooled.request(`/share/${id}/card.png?size=story&theme=paper`);
+      expect(res.status, kind).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('1');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(await res.json()).toEqual({ error: 'busy' });
+    }
+    next = () => Promise.reject(new RenderPoolError('failed'));
+    pooled.onError((_err, c) => c.json({ error: 'internal' }, 500));
+    expect((await pooled.request(`/share/${id}/card.png?size=story&theme=paper`)).status).toBe(500);
+  });
+
   it('periodSlug and cardPngFilename keep only digits, hyphens and underscores', () => {
     const d = (year: number, month: number, day: number) => ({ year, month, day });
     expect(periodSlug({ kind: 'year', start: d(2025, 1, 1), end: d(2025, 12, 31) })).toBe('2025');
@@ -241,7 +262,7 @@ describe('GET /api/share/:reportId/card.png through the API', () => {
 
   it('403 for a non-admin', async () => {
     const id = await createReport();
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     const res = await h.get(`/api/share/${id}/card.png?size=square&theme=paper`, cookie);
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'forbidden' });

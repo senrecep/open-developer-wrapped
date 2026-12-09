@@ -17,6 +17,7 @@ import { parseCapabilities } from '../read-model/to-domain.js';
 import {
   DuplicateAlias,
   DuplicateConnection,
+  credentialVersion,
   type ConnectionStore,
   type CredentialRowStore,
   type IdentityStore,
@@ -77,6 +78,26 @@ export function dbCredentialRowStore(db: OdwDatabase): CredentialRowStore {
       db.transaction((tx) => {
         for (const r of rows) credentials.upsert(tx, r);
       });
+    },
+    upsertAllIfVersion(id, expected, rows) {
+      return db.transaction(
+        (tx) => {
+          if (credentialVersion(credentials.listForConnection(tx, id)) !== expected) return false;
+          for (const r of rows) credentials.upsert(tx, r);
+          return true;
+        },
+        { behavior: 'immediate' },
+      );
+    },
+    deleteForConnectionIfVersion(id, expected) {
+      return db.transaction(
+        (tx) => {
+          if (credentialVersion(credentials.listForConnection(tx, id)) !== expected) return false;
+          credentials.deleteForConnection(tx, id);
+          return true;
+        },
+        { behavior: 'immediate' },
+      );
     },
   };
 }

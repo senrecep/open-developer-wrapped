@@ -9,6 +9,155 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+### Changed
+
+- `docker/compose.yaml` now passes the hosted-mode variables (`ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, the sign-in
+  apps, Turnstile, analytics, audit and their tuning) from `docker/.env` to the server, and the split overlay's worker
+  now gets `ODW_DB_BUSY_TIMEOUT_MS` too. Left unset, each reaches the server empty, which means unset: features stay off.
+- **Behavior change:** the account role is renamed: the instance owner's role is now `owner` (it was `admin`), and
+  any other account has the role `user` (it was `member`; no release creates one). The session payload
+  (`GET /api/auth/get-session`) reports `"role": "owner"` for the account created by the setup wizard or
+  `odw admin create`. The upgrade migration renames the stored role in place; sessions, passkeys and the password
+  are kept, so nobody has to sign in again. The CLI command keeps its name `odw admin create`. After the upgrade,
+  v1.2.5 can no longer run on the database: it starts and signs the owner in, but every owner page answers `403`. To go
+  back, restore the pre-upgrade backup with the old image ([docs/self-hosting.md](docs/self-hosting.md), "Rollback").
+- Every API route now requires the owner role unless it is on a short public allow-list (health check, setup status
+  and the setup-token account creation, sign-in, session and sign-out, and published public pages and cards).
+  `GET /api/me` joins the owner-only routes; it previously answered any signed-in account. A self-hosted instance
+  has only the owner account, so nothing changes in use.
+- New environment variables `ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, `ODW_PROCESS_ROLE`, `ODW_OWNER_PROFILE_SLUG`
+  and `ODW_ANALYTICS_SINK` are reserved for a later hosted mode. They are validated at startup (an invalid value stops
+  the server with an error naming the variable) but not used yet; the defaults keep the current behavior.
+  `ODW_PROCESS_ROLE`, `ODW_ANALYTICS_SINK` and `ODW_PUBLIC_LOOKUP` are now used, `ODW_PUBLIC_LOOKUP=on` or `ODW_PUBLIC_SIGNUP=on`
+  turns the audit log on (`ODW_AUDIT`), and `ODW_PUBLIC_SIGNUP=on` lets a first OAuth sign-in create a `user` account,
+  see "Added".
+- Re-attributing commits after an alias change (adding, confirming or rejecting an alias) no longer runs as one
+  database transaction: it writes in page-sized steps, so web requests never wait long behind it. It is therefore no
+  longer atomic. If it stops part-way (a crash or restart), the dashboard can show some commits attributed under the
+  new aliases and others not yet; the next alias change or sync run finishes it.
+- [docs/privacy.md](docs/privacy.md) now says that with the Litestream overlay the "erasing it fully from disk
+  finishes within a day" note does not hold, because Litestream keeps the WAL checkpoint after a delete pending, and
+  how to finish an erase under that overlay.
+
+### Added
+
+- `odw lookup block|unblock <provider>:<id>` names the lookup lane and the account id in one argument, and blocks a
+  Bitbucket account by its account UUID (`odw lookup block bitbucket:{uuid}`), which stops its own-token report
+  generation (`403 operator_block`). `odw lookup list [--provider <id>]` prints the block list. Works with the lookup
+  flags off; block and unblock are audited as before.
+- With `ODW_PUBLIC_LOOKUP=on` only: an erasure page at `/privacy/erasure`, linked from the lookup pages, explaining
+  how to opt out (by signing in, or by asking the operator). Optional `ODW_OPERATOR_CONTACT` (email address or https
+  URL) and `ODW_PRIVACY_URL` (link to the operator's published privacy policy) show on it; unset, the page shows a
+  neutral text and the lookup marker is unchanged. Draft privacy policy, subprocessor list and erasure text for
+  hosted operators in `docs/hosted/` (drafts: they need legal review before publication).
+- With `ODW_PUBLIC_LOOKUP=on`, expiring GitLab and Bitbucket sign-in tokens are now refreshed server-side before a
+  user's own-token read (the GitLab report refresh, the Bitbucket report job) instead of asking the user to sign in
+  again after about two hours. One refresh per account runs at a time across the web and worker processes, the new
+  tokens are stored encrypted, and only a refused refresh (`invalid_grant`) asks to sign in again; an unreachable
+  token endpoint answers `503 unavailable` and keeps the stored tokens. Self-hosted instances without public lookup
+  are unchanged.
+- Lookup quota alarm and breaker logs, only with `ODW_PUBLIC_LOOKUP=on`: `ODW_LOOKUP_QUOTA_ALARM` (default `30%`,
+  `off`, a percentage or a count) logs one `lookup.quota_low` warning per rate-limit window, and at most one per lane every 15 minutes, when a lookup
+  lane's remaining provider budget drops below it, and with the Umami sink also sends the server event `provider_quota`. Each
+  lookup breaker opening and closing is logged once. `GET /api/owner/health` adds a `lookup` key with each lane's
+  last-seen quota (`low` turns `false` once the reported reset time has passed) and breaker states; with the public
+  lookup off the answer is unchanged.
+- Sign-in for public users and claimed reports (P2), only with OAuth sign-in and, for claims, the public lookup
+  configured: `/login` shows a "Sign in with ..." button per configured provider (from the server's page marker, no
+  provider list in the bundle) and honest texts for `?error=` codes. A signed-in user's home `/me` claims the
+  lookup report of their own sign-in account (the id comes from the server's sign-in record), refreshes it with
+  their own read-only token, publishes it at `/u/<slug>` (allow-listed fields, `public, no-cache` + ETag, so
+  unpublish is immediate) and can take their account out of the public lookup (`self` block, liftable only by
+  them). `/me/settings` shows what is stored, exports it, signs out other sessions and deletes the account (a
+  session older than 10 minutes signs in again first; the user repeats the step). New audit actions `lookup.claim`,
+  `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`, `lookup.self_block`,
+  `lookup.self_unblock`, each with the user id as target, so a self-delete tombstones them. Migration `0016` adds `lookup_claim` and `lookup_claim_report` and the `self` block reason.
+  Only a copy of the public lookup can be published: a copy refreshed with the user's own token stays private, and
+  refreshing a published year unpublishes it. An operator or subject-request block takes the account's pages down
+  and replaces a `self` block. Published pages have a text-only link preview (no card image or embed yet). A public user's
+  `POST /api/me/delete` is audited as `account.delete` and also removes their claim, stored copies and pages; their
+  own lookup opt-out stays. With the flags off nothing changes.
+- Public username lookup, off by default (`ODW_PUBLIC_LOOKUP=on`): `/lookup` and `GET /api/lookup/github/<login>`
+  build a fast report of a GitHub account's year from the totals GitHub publishes (contribution calendar, GitHub's own
+  counts, top public repositories, partial lists marked as such, no rankings), without signing in. It needs an
+  instance token without scopes (`ODW_GITHUB_LOOKUP_TOKEN`; the answers for a token GitHub reports scopes for are
+  discarded and lookups pause) and Cloudflare Turnstile keys (`ODW_TURNSTILE`,
+  `ODW_TURNSTILE_SITE_KEY`, `ODW_TURNSTILE_SECRET_KEY`), and is bounded by per-address and daily limits
+  (`ODW_LOOKUP_DAILY_LIMIT`), a cache and a circuit breaker. `odw lookup block <login>` takes an account out of the
+  lookup and deletes its stored reports; `odw lookup unblock` lifts it. The block list survives "Delete everything". Migration 0015 adds the lookup tables, which
+  stay empty while the flag is off. See [docs/env-reference.md](docs/env-reference.md#public-username-lookup) and
+  [docs/privacy.md](docs/privacy.md#public-username-lookup).
+- GitLab lookup lane, off by default (`ODW_GITLAB_LOOKUP=on`, only with `ODW_PUBLIC_LOOKUP=on`): `/lookup` gets a
+  "Code host" choice and `GET /api/lookup/gitlab/<login>` builds an approximate report of a gitlab.com account's year
+  from its public event feed, read without any token (pushed commits, merge requests opened, approvals, issues
+  opened and events per day; no private count, no repository list, no rankings). Every figure is labelled
+  approximate; a read stopped by its budget (20 pages, 12 seconds for all of its GitLab requests) is labelled partial
+  ("at least") and cached for 1 hour, and one that runs out of time before reading any events answers unavailable
+  instead of an empty report; years older than GitLab's event retention say "No data (GitLab event retention)" instead of zero. It
+  shares the bot check, the daily limits and the store with the GitHub lane and has its own breaker. A GitLab
+  sign-in can claim, refresh (with its own `read_user openid profile` token, checked first) and publish its own
+  GitLab report; `odw lookup block` and `unblock` take `--provider gitlab`. No migration.
+- Bitbucket own-token lane, off by default (`ODW_BITBUCKET_LOOKUP=on`, only with `ODW_PUBLIC_LOOKUP=on`, needs
+  `ODW_BITBUCKET_LOGIN_CLIENT_ID`/`_SECRET`): "Sign in with Bitbucket" (a Bitbucket Cloud consumer with only the
+  Account, Repositories and Pull requests read permissions, checked before use), and on `/me` "Generate report" builds a
+  private report of the signed-in user's own Bitbucket year with their own token, in the background
+  (`POST /api/me/report/<year>/generate` answers `202` with a job id; the page polls
+  `GET /api/me/report-jobs/<id>`). There is no lookup by username. It reads at most 20 repositories and 200 requests
+  in 60 seconds; a report cut short says "partial: N/M repos" on every figure. Commits are a lower bound, pull
+  requests are counted in all four states, nothing is ranked, and the report can never be published. One generation
+  runs per account at a time and a user may start at most 6 a minute. A generation is audited as `lookup.generate`.
+  Bitbucket sign-in tokens are not refreshed: after they expire, sign in again to generate. No migration.
+- Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,
+  `ODW_GITLAB_LOGIN_CLIENT_ID`/`_SECRET`), off by default. OAuth accounts get the role `user`, are never linked to an
+  existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on` and only after the owner exists and has completed setup (the
+  sign-in start answers 403 until then), ask the
+  provider for read-only profile scopes only, and can export, sign out other sessions and
+  delete their own account under `/api/me/*`. Their provider tokens are stored encrypted and deleted after 90 days
+  without use (audit action `connection.token_revoked`). A provider callback writes an `auth.login` audit row only
+  for a sign-in the server started (its state parameter names an unexpired state row; the Cookie header is not
+  consulted), at most once per sign-in, so audit rows from unauthenticated callbacks are bounded by the sign-in start rate limit (one denied row per started sign-in); someone who learns an in-flight state can end that sign-in (accepted by design); any other callback that still signs someone in gets its row after the fact, or
+  a `503 audit_unavailable` without the session cookie.
+  See docs/env-reference.md, "OAuth sign-in".
+- `GET /api/owner/health` (owner only): database, migration, worker heartbeat, queue and last maintenance run status.
+  To report it, the daily maintenance run now records when it last finished in the database (`app_settings`, left
+  out of the data export) on every instance, flags on or off.
+- `POST /api/account/delete-everything` takes `scope: "data"` to delete the synced data but keep accounts and settings.
+  With accounts besides the owner, the default `"instance"` scope also needs `confirmInstance: "DELETE ALL ACCOUNTS"`.
+- `ODW_RENDER_WORKERS` (0-8, default 0): render card PNGs in a bounded worker thread pool; a full queue answers
+  `503 {"error": "busy"}`. A worker that keeps failing is restarted with a growing delay; after five failures in a row
+  without a finished render, card images answer `503 busy`, the server logs `render.pool_circuit_open` once, and one
+  worker is retried every 30 seconds until a render succeeds.
+
+- **Experimental:** the server can run as two processes over one data volume. `ODW_PROCESS_ROLE=web` serves the web
+  app and API and queues sync jobs in the database; `ODW_PROCESS_ROLE=worker` runs the sync jobs, the sync schedule
+  and the daily maintenance and serves no public HTTP. A worker holds a renewable lease on each job, so two workers
+  never run the same job, and a job of a worker that was killed is resumed from its last stored page once its lease
+  expires (about a minute). A worker that finds the database locked by the web process skips that poll and tries
+  again; a web request (sign-in included) that finds it locked answers `503` with `Retry-After`. New variables
+  `ODW_DB_BUSY_TIMEOUT_MS` and `ODW_WORKER_HEALTH_PORT` (the worker health endpoint listens on loopback only); an optional
+  `docker/compose.split.yaml` overlay runs both, and `docker/compose.split-backup.yaml` gives its worker the scheduled
+  backups of `docker/compose.backup.yaml`. The default (`all`, one process) is unchanged. See
+  [docs/docker.md](docs/docker.md), "Separate web and worker processes".
+- Optional audit log of security-relevant actions, off by default: new variable `ODW_AUDIT` (`off`; turned on by
+  `ODW_PUBLIC_LOOKUP` or `ODW_PUBLIC_SIGNUP`). With `ODW_AUDIT=on` it records sign-in and sign-out, admin account
+  creation (setup wizard and `odw admin create`), adding and removing a connection, a connection needing
+  re-authorization, data export, "Delete everything", publishing and unpublishing a public page, and settings
+  changes. Each action writes its audit row first; if that row cannot be written the action is not carried out and
+  the API answers `503 {"error": "audit_unavailable"}` (the connection sign-in flow returns with that error,
+  `odw admin create` exits with an error). Rows hold a keyed hash of the client address, never the address itself,
+  and are kept for 12 months; "Delete everything" keeps them with every account id replaced by a keyed tombstone. The
+  owner reads them with `GET /api/owner/audit` (filters and paging in [docs/env-reference.md](docs/env-reference.md),
+  "Audit log API"). New variable `ODW_AUDIT_RAW_IP` (default `off`, only with `ODW_AUDIT=on`) also keeps raw client
+  addresses for 30 days. With the default `off` nothing changes. See [docs/privacy.md](docs/privacy.md), "Audit log".
+- Optional first-party analytics: `ODW_ANALYTICS_SINK=umami` with `ODW_UMAMI_URL` and `ODW_UMAMI_WEBSITE_ID` sends a
+  few fixed funnel events (report view, share click, sign-in start and finish) from the browser to `POST /_e` on the
+  server, which forwards them to your Umami instance without the visitor's address or browser string. Browsers with
+  Do Not Track or Global Privacy Control send nothing. The default `off` changes nothing: no marker in the page, no
+  request from the browser, `POST /_e` answers `404`. See [docs/privacy.md](docs/privacy.md), "Analytics".
+- `odw backup now` refuses with `the database is busy (... in progress); try again in a few minutes` (exit 1) while
+  a server running as separate web and worker processes is running its own backup or maintenance, or "Delete
+  everything". Backup files no longer carry that lock.
+
 ## [1.2.5] - 2026-12-08
 
 ### Fixed

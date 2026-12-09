@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, DEFAULT_FILTERED_MODE_THRESHOLD, loadConfig } from './config.js';
+import { ConfigError, DEFAULT_FILTERED_MODE_THRESHOLD, loadConfig, loadLookupConfig } from './config.js';
 import { DEFAULT_MAINTENANCE_CRON } from './jobs/maintenance.js';
 import { DEFAULT_SYNC_CRON } from './jobs/scheduler.js';
 import { DEFAULT_PROVIDER_IDS, providerEnvName, SELF_MANAGED_CAPABLE } from './providers.js';
@@ -23,7 +24,7 @@ describe('loadConfig', () => {
       keyFile: '/srv/odw/secrets/odw.key',
       logLevel: 'info',
     });
-    expect(secrets).toEqual({ appEncryptionKey: undefined, sessionSecret: undefined, providerClientSecrets: {} });
+    expect(secrets).toEqual({ appEncryptionKey: undefined, sessionSecret: undefined, providerClientSecrets: {}, loginProviders: [] });
     expect(config).toMatchObject({ providers: [...DEFAULT_PROVIDER_IDS], syncCron: DEFAULT_SYNC_CRON, allowPrivateProviderHosts: false, providerClientIds: {}, providerBaseUrls: {} });
   });
 
@@ -289,5 +290,197 @@ describe('loadConfig', () => {
         expect(() => loadConfig({ ODW_MAINTENANCE_CRON: bad }, '/')).toThrow('ODW_MAINTENANCE_CRON');
       }
     });
+  });
+
+  describe('capability flags', () => {
+    it('default to the self-host behaviour: every flag off, role all, no owner slug, no analytics', () => {
+      expect(loadConfig({}, '/').config.capabilities).toEqual({
+        publicLookup: false,
+        publicSignup: false,
+        processRole: 'all',
+        ownerProfileSlug: null,
+        analyticsSink: 'off',
+        umami: null,
+        audit: false,
+        auditRawIp: false,
+        dbBusyTimeoutMs: 5_000,
+        workerHealthPort: null,
+        renderWorkers: 0,
+      });
+    });
+
+    it('treats empty values as unset (compose passes unset variables as "")', () => {
+      const env = { ODW_PUBLIC_LOOKUP: '', ODW_PUBLIC_SIGNUP: ' ', ODW_PROCESS_ROLE: '', ODW_OWNER_PROFILE_SLUG: '', ODW_ANALYTICS_SINK: '', ODW_UMAMI_URL: '', ODW_UMAMI_WEBSITE_ID: '', ODW_AUDIT: '', ODW_AUDIT_RAW_IP: '' };
+      expect(loadConfig(env, '/').config.capabilities).toEqual({
+        publicLookup: false,
+        publicSignup: false,
+        processRole: 'all',
+        ownerProfileSlug: null,
+        analyticsSink: 'off',
+        umami: null,
+        audit: false,
+        auditRawIp: false,
+        dbBusyTimeoutMs: 5_000,
+        workerHealthPort: null,
+        renderWorkers: 0,
+      });
+    });
+
+    it('parses every accepted value, trimmed and case-insensitive', () => {
+      const env = {
+        ODW_PUBLIC_LOOKUP: 'on',
+        ODW_PUBLIC_SIGNUP: ' ON ',
+        ODW_PROCESS_ROLE: 'Worker',
+        ODW_OWNER_PROFILE_SLUG: 'octocat',
+        ODW_ANALYTICS_SINK: 'umami',
+        ODW_UMAMI_URL: 'https://umami.example.test/stats/',
+        ODW_UMAMI_WEBSITE_ID: '0F0E0D0C-0B0A-4908-8706-050403020100',
+        ODW_AUDIT_RAW_IP: 'On',
+      };
+      expect(loadConfig(env, '/').config.capabilities).toEqual({
+        publicLookup: true,
+        publicSignup: true,
+        processRole: 'worker',
+        ownerProfileSlug: 'octocat',
+        analyticsSink: 'umami',
+        umami: { url: 'https://umami.example.test/stats', websiteId: '0f0e0d0c-0b0a-4908-8706-050403020100' },
+        audit: true,
+        auditRawIp: true,
+        dbBusyTimeoutMs: 5_000,
+        workerHealthPort: null,
+        renderWorkers: 0,
+      });
+      expect(loadConfig({ ODW_PROCESS_ROLE: 'web', ODW_PUBLIC_LOOKUP: 'off' }, '/').config.capabilities).toMatchObject({ processRole: 'web', publicLookup: false });
+      expect(loadConfig({ ODW_OWNER_PROFILE_SLUG: 'example-org-2' }, '/').config.capabilities.ownerProfileSlug).toBe('example-org-2');
+    });
+
+    it.each([
+      [{ ODW_PUBLIC_LOOKUP: '1' }, 'ODW_PUBLIC_LOOKUP must be one of on, off'],
+      [{ ODW_PUBLIC_LOOKUP: 'true' }, 'ODW_PUBLIC_LOOKUP'],
+      [{ ODW_PUBLIC_SIGNUP: 'yes' }, 'ODW_PUBLIC_SIGNUP must be one of on, off'],
+      [{ ODW_PROCESS_ROLE: 'both' }, 'ODW_PROCESS_ROLE must be one of all, web, worker'],
+      [{ ODW_ANALYTICS_SINK: 'plausible' }, 'ODW_ANALYTICS_SINK must be one of off, umami'],
+      [{ ODW_ANALYTICS_SINK: 'umami' }, 'ODW_ANALYTICS_SINK=umami needs ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'https://umami.example.test' }, 'needs ODW_UMAMI_URL and ODW_UMAMI_WEBSITE_ID'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'http://umami.example.test', ODW_UMAMI_WEBSITE_ID: '0f0e0d0c-0b0a-4908-8706-050403020100' }, 'ODW_UMAMI_URL must use https'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'https://u:p@umami.example.test', ODW_UMAMI_WEBSITE_ID: '0f0e0d0c-0b0a-4908-8706-050403020100' }, 'ODW_UMAMI_URL must not contain credentials'],
+      [{ ODW_ANALYTICS_SINK: 'umami', ODW_UMAMI_URL: 'https://umami.example.test', ODW_UMAMI_WEBSITE_ID: 'site-1' }, 'ODW_UMAMI_WEBSITE_ID must be a UUID'],
+      [{ ODW_UMAMI_URL: 'https://umami.example.test' }, 'only valid with ODW_ANALYTICS_SINK=umami'],
+      [{ ODW_ANALYTICS_SINK: 'off', ODW_UMAMI_WEBSITE_ID: '0f0e0d0c-0b0a-4908-8706-050403020100' }, 'only valid with ODW_ANALYTICS_SINK=umami'],
+      [{ ODW_AUDIT_RAW_IP: '1' }, 'ODW_AUDIT_RAW_IP must be one of on, off'],
+      [{ ODW_AUDIT: 'yes' }, 'ODW_AUDIT must be one of on, off'],
+      [{ ODW_AUDIT_RAW_IP: 'on' }, 'ODW_AUDIT_RAW_IP=on is only valid with ODW_AUDIT=on'],
+      [{ ODW_AUDIT: 'off', ODW_AUDIT_RAW_IP: 'on' }, 'ODW_AUDIT_RAW_IP=on is only valid with ODW_AUDIT=on'],
+      [{ ODW_PUBLIC_LOOKUP: 'on', ODW_AUDIT: 'off' }, 'ODW_AUDIT=off is not allowed with ODW_PUBLIC_LOOKUP or ODW_PUBLIC_SIGNUP'],
+      [{ ODW_PUBLIC_SIGNUP: 'on', ODW_AUDIT: 'off' }, 'ODW_AUDIT=off is not allowed with ODW_PUBLIC_LOOKUP or ODW_PUBLIC_SIGNUP'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'Octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: '-octocat' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'octocat-' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'octo/cat' }, 'ODW_OWNER_PROFILE_SLUG'],
+      [{ ODW_OWNER_PROFILE_SLUG: 'a'.repeat(65) }, 'ODW_OWNER_PROFILE_SLUG'],
+    ])('rejects %j', (env, fragment) => {
+      expect(() => loadConfig(env, '/')).toThrow(ConfigError);
+      expect(() => loadConfig(env, '/')).toThrow(fragment);
+    });
+
+    it('keeps the audit log off unless ODW_AUDIT=on or a public feature is on', () => {
+      const caps = (env: Record<string, string>) => loadConfig(env, '/').config.capabilities;
+      expect(caps({}).audit).toBe(false);
+      expect(caps({ ODW_AUDIT: 'off' }).audit).toBe(false);
+      expect(caps({ ODW_AUDIT: 'on' })).toMatchObject({ audit: true, auditRawIp: false });
+      expect(caps({ ODW_AUDIT: 'on', ODW_AUDIT_RAW_IP: 'on' })).toMatchObject({ audit: true, auditRawIp: true });
+      expect(caps({ ODW_PUBLIC_LOOKUP: 'on' }).audit).toBe(true);
+      expect(caps({ ODW_PUBLIC_SIGNUP: 'on' }).audit).toBe(true);
+      expect(caps({ ODW_PUBLIC_SIGNUP: 'on', ODW_AUDIT: 'on' }).audit).toBe(true);
+    });
+
+    it('gives role web a short database busy timeout and lets ODW_DB_BUSY_TIMEOUT_MS override it', () => {
+      const caps = (env: Record<string, string>) => loadConfig(env, '/').config.capabilities;
+      expect(caps({}).dbBusyTimeoutMs).toBe(5_000);
+      expect(caps({ ODW_PROCESS_ROLE: 'worker' }).dbBusyTimeoutMs).toBe(5_000);
+      expect(caps({ ODW_PROCESS_ROLE: 'web' }).dbBusyTimeoutMs).toBe(250);
+      expect(caps({ ODW_PROCESS_ROLE: 'web', ODW_DB_BUSY_TIMEOUT_MS: '1000' }).dbBusyTimeoutMs).toBe(1_000);
+      expect(caps({ ODW_DB_BUSY_TIMEOUT_MS: '0' }).dbBusyTimeoutMs).toBe(0);
+      expect(() => caps({ ODW_DB_BUSY_TIMEOUT_MS: '60001' })).toThrow('ODW_DB_BUSY_TIMEOUT_MS must be between 0 and 60000');
+      expect(() => caps({ ODW_DB_BUSY_TIMEOUT_MS: 'soon' })).toThrow('ODW_DB_BUSY_TIMEOUT_MS must be an integer');
+    });
+
+    it('accepts ODW_WORKER_HEALTH_PORT only for role worker (off by default)', () => {
+      const caps = (env: Record<string, string>) => loadConfig(env, '/').config.capabilities;
+      expect(caps({ ODW_PROCESS_ROLE: 'worker' }).workerHealthPort).toBeNull();
+      expect(caps({ ODW_PROCESS_ROLE: 'worker', ODW_WORKER_HEALTH_PORT: '3001' }).workerHealthPort).toBe(3001);
+      expect(caps({}).renderWorkers).toBe(0);
+      expect(caps({ ODW_RENDER_WORKERS: '2' }).renderWorkers).toBe(2);
+      expect(() => caps({ ODW_RENDER_WORKERS: '9' })).toThrow(/ODW_RENDER_WORKERS/);
+      expect(() => caps({ ODW_WORKER_HEALTH_PORT: '3001' })).toThrow('only valid with ODW_PROCESS_ROLE=worker');
+      expect(() => caps({ ODW_PROCESS_ROLE: 'web', ODW_WORKER_HEALTH_PORT: '3001' })).toThrow(ConfigError);
+      expect(() => caps({ ODW_PROCESS_ROLE: 'worker', ODW_WORKER_HEALTH_PORT: '0' })).toThrow('between 1 and 65535');
+    });
+
+    it('accepts a 64-character slug and never echoes a rejected value', () => {
+      expect(loadConfig({ ODW_OWNER_PROFILE_SLUG: 'a'.repeat(64) }, '/').config.capabilities.ownerProfileSlug).toBe('a'.repeat(64));
+      expect(() => loadConfig({ ODW_OWNER_PROFILE_SLUG: 'Secret-Value' }, '/')).not.toThrow(/Secret-Value/);
+      expect(() => loadConfig({ ODW_PROCESS_ROLE: 'Secret-Value' }, '/')).not.toThrow(/Secret-Value/);
+    });
+  });
+});
+
+describe('loadLookupConfig: ODW_OPERATOR_CONTACT and ODW_PRIVACY_URL (erasure page)', () => {
+  const required = { ODW_GITHUB_LOOKUP_TOKEN: 'synthetic-lookup-token', ODW_TURNSTILE: 'off' };
+  const http = { secure: false };
+
+  it('both unset: neither field is present (the lookup marker stays as before)', () => {
+    const c = loadLookupConfig(required, http);
+    expect('operatorContact' in c).toBe(false);
+    expect('privacyUrl' in c).toBe(false);
+  });
+
+  it('an email address or an https URL is a contact; the privacy URL is an https URL', () => {
+    expect(loadLookupConfig({ ...required, ODW_OPERATOR_CONTACT: ' privacy@example.org ' }, http).operatorContact).toEqual({ kind: 'email', value: 'privacy@example.org' });
+    expect(loadLookupConfig({ ...required, ODW_OPERATOR_CONTACT: 'https://example.org/contact' }, http).operatorContact).toEqual({ kind: 'url', value: 'https://example.org/contact' });
+    expect(loadLookupConfig({ ...required, ODW_PRIVACY_URL: 'https://example.org/privacy' }, http).privacyUrl).toBe('https://example.org/privacy');
+  });
+
+  it('http URLs only on an http instance', () => {
+    expect(loadLookupConfig({ ...required, ODW_PRIVACY_URL: 'http://localhost:3000/privacy' }, http).privacyUrl).toBe('http://localhost:3000/privacy');
+    const secure = { ODW_GITHUB_LOOKUP_TOKEN: 'synthetic-lookup-token', ODW_TURNSTILE_SITE_KEY: 'site-key', ODW_TURNSTILE_SECRET_KEY: 'real-looking-secret-key' };
+    expect(() => loadLookupConfig({ ...secure, ODW_PRIVACY_URL: 'http://example.org/privacy' }, { secure: true })).toThrow(/ODW_PRIVACY_URL/);
+    expect(() => loadLookupConfig({ ...secure, ODW_OPERATOR_CONTACT: 'http://example.org/contact' }, { secure: true })).toThrow(/ODW_OPERATOR_CONTACT/);
+  });
+
+  it.each([
+    ['ODW_OPERATOR_CONTACT', 'javascript:alert(1)'],
+    ['ODW_OPERATOR_CONTACT', 'Call the operator'],
+    ['ODW_OPERATOR_CONTACT', 'https://user:pass@example.org/'],
+    ['ODW_OPERATOR_CONTACT', 'mailto:privacy@example.org'],
+    ['ODW_OPERATOR_CONTACT', 'a"b@example.org'],
+    ['ODW_PRIVACY_URL', 'example.org/privacy'],
+    ['ODW_PRIVACY_URL', 'data:text/html,hi'],
+    ['ODW_PRIVACY_URL', 'https://example.org/<script>'],
+    ['ODW_PRIVACY_URL', `https://example.org/${'a'.repeat(2048)}`],
+  ])('refuses %s=%s', (name, value) => {
+    expect(() => loadLookupConfig({ ...required, [name]: value }, http)).toThrow(ConfigError);
+  });
+});
+
+describe('docker compose passes unset variables as empty strings (F1)', () => {
+  // Every `NAME: ${NAME:-}` entry of docker/compose.yaml: compose sets each of them, empty when the shell has no value.
+  const compose = readFileSync(new URL('../../../docker/compose.yaml', import.meta.url), 'utf8');
+  const names = [...compose.matchAll(/^\s+((?:ODW|APP)_[A-Z0-9_]+): \$\{\1:-\}$/gm)].map((m) => m[1] as string);
+  const empty = Object.fromEntries(names.map((n) => [n, '']));
+
+  it('passes the hosted-mode variables through', () => {
+    expect(names).toEqual(expect.arrayContaining(['ODW_PUBLIC_LOOKUP', 'ODW_PUBLIC_SIGNUP', 'ODW_GITHUB_LOOKUP_TOKEN', 'ODW_LOOKUP_QUOTA_ALARM', 'ODW_ANALYTICS_SINK', 'ODW_AUDIT']));
+    expect(names).not.toContain('ODW_PROCESS_ROLE');
+  });
+
+  it('every empty value reads exactly as unset: same configuration, secrets and warnings as an empty environment', () => {
+    expect(loadConfig(empty, '/srv/odw')).toEqual(loadConfig({}, '/srv/odw'));
+  });
+
+  it('the lookup configuration too: empty optional lookup variables are their defaults', () => {
+    const required = { ODW_GITHUB_LOOKUP_TOKEN: 'synthetic-lookup-token', ODW_TURNSTILE: 'off' };
+    const secure = { secure: false };
+    expect(loadLookupConfig({ ...empty, ...required }, secure)).toEqual(loadLookupConfig(required, secure));
   });
 });

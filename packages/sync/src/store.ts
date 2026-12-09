@@ -15,9 +15,21 @@ export type Param = string | number | bigint | null | Buffer;
 
 /** Statement cache plus small typed helpers around a better-sqlite3 connection. */
 export class Store {
-  private readonly cache = new Map<string, Statement>();
+  /**
+   * @param guard runs as the first statement of every outermost transaction of this store (lease-checked writes): it
+   * throws to abort the transaction before anything is written. A plain `run` outside a transaction gets its own
+   * guarded transaction. Without a guard (role `all`) the store behaves as before.
+   */
+  constructor(
+    readonly sql: SqlClient,
+    private readonly cache = new Map<string, Statement>(),
+    private readonly guard?: () => void,
+  ) {}
 
-  constructor(readonly sql: SqlClient) {}
+  /** The same connection and statement cache, with `guard` checked before the first write of each transaction. */
+  withWriteGuard(guard: () => void): Store {
+    return new Store(this.sql, this.cache, guard);
+  }
 
   private stmt(q: string): Statement {
     let s = this.cache.get(q);
@@ -37,13 +49,32 @@ export class Store {
   }
 
   run(q: string, ...params: Param[]): number {
+    if (this.guard !== undefined && !this.sql.inTransaction) return this.tx(() => this.run(q, ...params));
     return this.stmt(q).run(...params).changes;
   }
 
   /** Runs `fn` in one transaction (nested calls become savepoints). `fn` must be synchronous. */
   tx<T>(fn: () => T): T {
-    return this.sql.transaction(fn)();
+    const guard = this.guard;
+    if (guard === undefined || this.sql.inTransaction) return this.sql.transaction(fn)();
+    return this.sql.transaction(() => {
+      guard();
+      return fn();
+    })();
   }
+}
+
+/**
+ * Most rows a sync handler writes in one transaction (S7 launch condition 3): a worker transaction stays near one
+ * provider page, so the web process's short busy timeout is never exceeded while the worker writes.
+ */
+export const WRITE_CHUNK = 100;
+
+/** Splits `items` into consecutive slices of at most `size`. */
+export function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
 }
 
 export function bool(v: unknown): boolean {

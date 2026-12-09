@@ -18,8 +18,14 @@ export interface OdwExport {
  * exactly one of {@link EXPORT_TABLES} and {@link EXPORT_EXCLUDED_TABLES} (a test enforces this, so a new table forces
  * a decision).
  */
-export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly string[] }>> = {
-  app_settings: { omitColumns: [] },
+/**
+ * `app_settings` keys with this prefix are operational bookkeeping written by the process itself (e.g. the last
+ * maintenance run), not owner settings: never exported, so the export stays the same across maintenance runs.
+ */
+export const OPERATIONAL_SETTING_PREFIX = 'maintenance.';
+
+export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly string[]; omitKeyPrefix?: string }>> = {
+  app_settings: { omitColumns: [], omitKeyPrefix: OPERATIONAL_SETTING_PREFIX },
   developer: { omitColumns: [] },
   identity_alias: { omitColumns: [] },
   provider_account: { omitColumns: [] },
@@ -41,7 +47,8 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
   language_stat: { omitColumns: [] },
   contribution_day: { omitColumns: [] },
   sync_run: { omitColumns: [] },
-  sync_job: { omitColumns: [] },
+  /** The lease columns (P1.5) only describe which process runs a job right now: not exported. */
+  sync_job: { omitColumns: ['lease_owner', 'lease_expires_at', 'heartbeat_at'] },
   sync_checkpoint: { omitColumns: [] },
   sync_issue: { omitColumns: [] },
   coverage_item: { omitColumns: [] },
@@ -54,8 +61,11 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
 
 /**
  * Tables never exported: Better Auth state (users, sessions, credential accounts with password hashes and OAuth
- * tokens, verification values, passkeys, rate-limit counters), ODW step-up tokens, encrypted provider tokens, and
- * migration bookkeeping.
+ * tokens, verification values, passkeys, rate-limit counters), ODW step-up tokens, encrypted provider tokens, the
+ * cross-process maintenance lock, migration bookkeeping, and the instance audit log (keyed IP hashes and raw addresses
+ * of every client, not part of the account holder's own data), and the public lookup cache, block list and counters
+ * (public provider data about other people and keyed client hashes, not the account holder's data), and public
+ * users' claimed lookup reports (theirs, exported by `/api/me/export`, not the owner's).
  */
 export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   '__drizzle_migrations',
@@ -67,6 +77,15 @@ export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   'rate_limit',
   'step_up_token',
   'provider_credential',
+  'maintenance_lock',
+  'audit_events',
+  'audit_ip_raw',
+  'lookup_login',
+  'lookup_snapshot',
+  'lookup_block',
+  'lookup_quota',
+  'lookup_claim',
+  'lookup_claim_report',
 ];
 
 /** Approximate size of one emitted chunk; rows are batched so the writer is not called once per row. */
@@ -108,13 +127,18 @@ export function* domainExportChunks(handle: Pick<DatabaseHandle, 'sqlite'>, now:
   };
   let buf = `${JSON.stringify(head).slice(0, -1)},"tables":{`;
   let firstTable = true;
-  for (const [table, { omitColumns }] of Object.entries(EXPORT_TABLES)) {
+  for (const [table, { omitColumns, omitKeyPrefix }] of Object.entries(EXPORT_TABLES)) {
     if (!present.has(table)) continue;
     buf += `${firstTable ? '' : ','}${JSON.stringify(table)}:[`;
     firstTable = false;
     const omit = new Set(omitColumns);
     let firstRow = true;
-    for (const row of sqlite.prepare(`SELECT * FROM ${quoteIdent(table)}`).iterate() as IterableIterator<Record<string, unknown>>) {
+    const rows = (
+      omitKeyPrefix === undefined
+        ? sqlite.prepare(`SELECT * FROM ${quoteIdent(table)}`).iterate()
+        : sqlite.prepare(`SELECT * FROM ${quoteIdent(table)} WHERE substr("key", 1, ?) <> ?`).iterate(omitKeyPrefix.length, omitKeyPrefix)
+    ) as IterableIterator<Record<string, unknown>>;
+    for (const row of rows) {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(row)) if (!omit.has(k)) out[k] = jsonValue(v);
       buf += `${firstRow ? '' : ','}${JSON.stringify(out)}`;

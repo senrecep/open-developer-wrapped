@@ -122,6 +122,8 @@ describe('serializeRequest', () => {
       expect(serializeRequest({ method: 'GET', url: `http://x.test${raw}` })).toEqual({ method: 'GET', path: masked });
     }
     expect(maskPublicSlug(`/p/${slug}`)).not.toContain(slug);
+    for (const path of [`/u/${slug}`, `/api/u/${slug}`]) expect(maskPublicSlug(path)).not.toContain(slug);
+    expect(maskPublicSlug(`/api/u/${slug}`)).toBe('/api/u/:slug');
   });
 });
 

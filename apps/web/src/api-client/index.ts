@@ -573,6 +573,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   sync_running: "A sync is running. Wait for it to finish, or cancel it on the Sync screen, then try again.",
   maintenance_running: "A backup or maintenance task is running. Try again in a few minutes.",
   export_running: "An export is still downloading. Wait for it to finish, or cancel the download, then try again.",
+  audit_unavailable: "The server could not record this action in its audit log, so it did nothing. Try again in a moment.",
   // Account security (1.0 settings).
   password_unchanged: "The new password must differ from the current one.",
   password_change_failed: "The password could not be changed. Try again.",

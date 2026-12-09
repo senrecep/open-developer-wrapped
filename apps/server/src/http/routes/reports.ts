@@ -12,7 +12,7 @@ export interface ReportRouteDeps {
 
 /**
  * `/api/reports` (P5, contract K3). `GET /monthly/:yyyy-mm`: the Wrapped story over one month, computed live and never
- * stored. Database only: no engine, no provider call. Admin-only (mounted behind requireSession + requireAdmin).
+ * stored. Database only: no engine, no provider call. Owner-only (mounted behind the owner guard).
  */
 export function reportRoutes(deps: ReportRouteDeps): Hono<ApiEnv> {
   const r = new Hono<ApiEnv>();

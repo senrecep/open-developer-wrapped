@@ -15,10 +15,20 @@ export const REAUTH_BODY_MAX_BYTES = 4 * 1024;
 export type ReauthFailure =
   | { status: 400; body: { error: 'invalid_body' } }
   | { status: 401; body: { error: 'reauth_failed' } }
+  | { status: 401; body: { error: 'fresh_sign_in_required' } }
   | { status: 429; body: { error: 'too_many_attempts' }; retryAfter: number };
 
 export const INVALID_BODY: ReauthFailure = { status: 400, body: { error: 'invalid_body' } };
 const REAUTH_FAILED: ReauthFailure = { status: 401, body: { error: 'reauth_failed' } };
+const FRESH_SIGN_IN_REQUIRED: ReauthFailure = { status: 401, body: { error: 'fresh_sign_in_required' } };
+
+/**
+ * How recent a session must be to stand in for the password of a public user who has none (signed up with OAuth,
+ * P1.5-e): signing in again, with the provider or with a passkey, starts a new session and so passes the step-up.
+ * The passkey path is not reachable yet (a `user` account cannot register a passkey) and so has no test; add one
+ * when passkey registration opens to `user` accounts.
+ */
+export const FRESH_SESSION_MS = 10 * 60 * 1000;
 
 export interface ReauthDeps {
   handle: DatabaseHandle;
@@ -27,9 +37,12 @@ export interface ReauthDeps {
   /** Throttle key of the requesting client (same derivation as for sign-in). */
   clientKey(c: Context<ApiEnv>): string;
   logger: Logger;
+  /** Wall clock for the session age check (Better Auth writes session rows with the system clock). */
+  now?: () => number;
 }
 
-export type VerifyReauth = (c: Context<ApiEnv>, password: string) => Promise<'ok' | ReauthFailure>;
+/** `password` null: the request carried no password (only a public user without one may pass, see FRESH_SESSION_MS). */
+export type VerifyReauth = (c: Context<ApiEnv>, password: string | null) => Promise<'ok' | ReauthFailure>;
 
 /**
  * Reads a JSON object body of at most `maxBytes` with a JSON content type. Returns `{ value }` (wrapped, so a body
@@ -60,10 +73,12 @@ export function isPasswordInput(v: unknown): v is string {
  * Reads a small JSON object body for a re-auth route: at most {@link REAUTH_BODY_MAX_BYTES}, JSON content type,
  * an object with `password` of 1-128 characters. Returns the parsed object or the 400 failure.
  */
-export async function readReauthBody(c: Context<ApiEnv>): Promise<{ password: string; body: Record<string, unknown> } | ReauthFailure> {
+export async function readReauthBody(c: Context<ApiEnv>): Promise<{ password: string | null; body: Record<string, unknown> } | ReauthFailure> {
   const read = await readBoundedJsonObject(c, REAUTH_BODY_MAX_BYTES);
   if (isReauthFailure(read)) return read;
   const password = read.value['password'];
+  // Absent: decided by the verifier (400 for anyone with a password, as before). Present but not 1-128 chars: 400.
+  if (password === undefined) return { password: null, body: read.value };
   if (!isPasswordInput(password)) return INVALID_BODY;
   return { password, body: read.value };
 }
@@ -85,23 +100,35 @@ export function reauthFailureResponse(c: Context<ApiEnv>, f: ReauthFailure): Res
  */
 export function createReauthVerifier(deps: ReauthDeps): VerifyReauth {
   const { handle, throttle, logger } = deps;
+  const now = deps.now ?? Date.now;
+  const passwordHash = (userId: string) =>
+    (handle.sqlite.prepare("SELECT password AS hash FROM account WHERE user_id = ? AND provider_id = 'credential'").get(userId) as { hash: string | null } | undefined)
+      ?.hash ?? null;
   return async (c, password) => {
+    if (password === null) {
+      const session = c.get('session');
+      // The owner always has a password and keeps the password check; so does any user who set one.
+      if (session.user.role === 'owner' || passwordHash(session.user.id) !== null) return INVALID_BODY;
+      const row = handle.sqlite.prepare('SELECT created_at AS createdAt FROM session WHERE id = ? AND user_id = ?').get(session.sessionId, session.user.id) as
+        | { createdAt: number }
+        | undefined;
+      const fresh = row !== undefined && now() - row.createdAt <= FRESH_SESSION_MS && row.createdAt <= now() + 60_000;
+      logger.info({ event: 'auth.reauth', outcome: fresh ? 'ok' : 'stale_session', method: 'fresh_session' }, fresh ? 're-authentication succeeded' : 're-authentication refused: sign in again');
+      return fresh ? 'ok' : FRESH_SIGN_IN_REQUIRED;
+    }
     const decision = throttle.begin(deps.clientKey(c));
     if (!decision.allowed) {
       logger.warn({ event: 'auth.reauth', outcome: 'throttled' }, 're-authentication refused: too many failed attempts');
       return { status: 429, body: { error: 'too_many_attempts' }, retryAfter: decision.retryAfterSeconds };
     }
     try {
-      const userId = c.get('session').user.id;
-      const row = handle.sqlite.prepare("SELECT password AS hash FROM account WHERE user_id = ? AND provider_id = 'credential'").get(userId) as
-        | { hash: string | null }
-        | undefined;
-      if (row?.hash === null || row?.hash === undefined) {
+      const hash = passwordHash(c.get('session').user.id);
+      if (hash === null) {
         decision.finish('neutral');
         logger.warn({ event: 'auth.reauth', outcome: 'no_password' }, 're-authentication failed: no password account');
         return REAUTH_FAILED;
       }
-      const ok = await verifyPassword({ hash: row.hash, password });
+      const ok = await verifyPassword({ hash, password });
       decision.finish(ok ? 'success' : 'failure');
       logger.info({ event: 'auth.reauth', outcome: ok ? 'ok' : 'failed' }, ok ? 're-authentication succeeded' : 're-authentication failed');
       return ok ? 'ok' : REAUTH_FAILED;

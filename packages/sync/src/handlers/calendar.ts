@@ -1,6 +1,6 @@
 // connection.calendar: one contribution calendar per local calendar year (§12.4 "GitHub calendar", §12.6).
 import { toLocalDate, type InstantUtc } from '@odw/domain';
-import { developerTimeZone, recordIssue, resolveIssues, type Store } from '../store.js';
+import { chunks, developerTimeZone, recordIssue, resolveIssues, WRITE_CHUNK, type Store } from '../store.js';
 import { iso, localYear, localYearWindow } from '../time.js';
 import type { HandlerContext, HandlerResult } from './context.js';
 
@@ -57,20 +57,26 @@ export async function connectionCalendar(ctx: HandlerContext, payload: { year: n
   const last = `${String(payload.year).padStart(4, '0')}-12-31`;
   const source = JSON.stringify({ provider: conn.provider, year: payload.year });
   const fetchedAt = ctx.now();
+  // At most WRITE_CHUNK days per transaction (S7: worker transactions stay near one page). Each day is an
+  // independent idempotent upsert, so a reader between chunks sees some days already refreshed, never a wrong one.
+  const days = result.value.days.filter((d) => d.date >= first && d.date <= last);
+  for (const chunk of chunks(days, WRITE_CHUNK)) {
+    store.tx(() => {
+      for (const d of chunk) {
+        store.run(
+          `INSERT INTO contribution_day (connection_id, date, count, fetched_at, source_json) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (connection_id, date) DO UPDATE SET count = excluded.count, fetched_at = excluded.fetched_at,
+             source_json = excluded.source_json`,
+          conn.id,
+          d.date,
+          d.count,
+          fetchedAt,
+          source,
+        );
+      }
+    });
+  }
   store.tx(() => {
-    for (const d of result.value.days) {
-      if (d.date < first || d.date > last) continue;
-      store.run(
-        `INSERT INTO contribution_day (connection_id, date, count, fetched_at, source_json) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (connection_id, date) DO UPDATE SET count = excluded.count, fetched_at = excluded.fetched_at,
-           source_json = excluded.source_json`,
-        conn.id,
-        d.date,
-        d.count,
-        fetchedAt,
-        source,
-      );
-    }
     store.run(
       `INSERT INTO coverage_restricted (connection_id, year, count) VALUES (?, ?, ?)
        ON CONFLICT (connection_id, year) DO UPDATE SET count = excluded.count`,

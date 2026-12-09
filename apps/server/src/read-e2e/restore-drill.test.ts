@@ -3,19 +3,33 @@
 // with `odw restore --yes`: the server boots, the admin signs in, the Wrapped reads back identical and the stored
 // credential decrypts with the copied key. Without the key file (directory D) the restored database refuses to boot
 // with ODW_KEY_MISSING and its bytes are left as restored. The provider is MSW (no network).
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+//
+// Hosted mode (P6): instance A runs the public lookup with OAuth sign-in and the audit log. A signed-in user claims and
+// publishes their lookup report (audit rows, a sealed sign-in token in `account`); after `odw restore` into C with A's
+// key file, the claimed report and its public page read back identical with the pre-backup session, the audit table
+// still refuses UPDATE and DELETE while new audited actions append, and a refresh with the user's own token works (the
+// sealed token unseals with the copied key). A restore into D, whose key file holds a different key, is refused
+// naming the account token's key id, and writes nothing.
+import { randomBytes } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
-import { openDatabase } from '@odw/db';
+import { openDatabase, setupState } from '@odw/db';
 import { asConnectionId } from '@odw/domain';
+import { LOOKUP_PROVIDER } from '@odw/provider-github';
+import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startServer, type RunningServer } from '../bootstrap.js';
 import { runCli, type CliIo } from '../cli/run.js';
 import { loadConfig } from '../config.js';
 import { createLogger, type Logger } from '../logger.js';
+import { loadLookupConfig } from '../lookup/config.js';
+import { LOGIN_PROVIDER_IDS, loginProviderEnvName } from '../providers.js';
+import { lookupUserBody, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN } from '../test-support/fixtures/lookup.js';
+import { oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
 import { createFakeHub, FAKE_PROVIDER_ID, fakeToken, METHOD } from '../test-support/fixtures/provider.js';
-import { httpSend, serverConfig, setupAdminOverHttp, signInOverHttp, tempDir } from '../test-support/lifecycle.js';
+import { httpSend, jarFrom, serverConfig, setupAdminOverHttp, signInOverHttp, tempDir } from '../test-support/lifecycle.js';
 import { seedCommit, seedRepo } from '../test-support/seed.js';
 import { createTestWiring } from '../test-support/wiring.js';
 
@@ -27,6 +41,7 @@ afterAll(() => msw.close());
 let tmp: ReturnType<typeof tempDir> | undefined;
 const servers: RunningServer[] = [];
 afterEach(async () => {
+  msw.resetHandlers();
   for (const s of servers.splice(0)) await s.close();
   tmp?.remove();
   tmp = undefined;
@@ -145,5 +160,132 @@ describe('restore drill (real server)', () => {
       const p = `${D.dbPath}${suffix}`;
       if (existsSync(p)) expect(readFileSync(p).length, suffix).toBeLessThanOrEqual(suffix === '-wal' ? 0 : 32768);
     }
+  });
+
+  it('hosted mode: a claimed report, audit rows and a sealed sign-in token survive the restore; a foreign key is refused', async () => {
+    tmp = tempDir('odw-restore-hosted-');
+    const root = tmp.dir;
+    const [GH] = LOGIN_PROVIDER_IDS;
+    // A completed year by the server's own (system) clock: always within the lookup's year range, whatever day the
+    // drill runs, and its report no longer changes, so every step reads the same year's copy.
+    const YEAR = new Date().getUTCFullYear() - 1;
+    const P = LOOKUP_PROVIDER.provider;
+    const userToken = `synthetic-oauth-${randomBytes(8).toString('hex')}`;
+    const oauth: FakeOAuthState = { identity: { id: Number(OCTOCAT_ID), login: 'octocat', email: null, accessToken: userToken }, tokenRequests: [] };
+    const graphqlAuth: string[] = [];
+    msw.use(
+      http.post(new URL('/graphql', LOOKUP_PROVIDER.instance).href, ({ request }) => {
+        graphqlAuth.push(request.headers.get('authorization') ?? '');
+        return new HttpResponse(lookupUserBody(), { status: 200, headers: { 'content-type': 'application/json' } });
+      }),
+      ...oauthProviderHandlers(oauth),
+    );
+    const hosted: Record<string, string> = {
+      ODW_PUBLIC_LOOKUP: 'on',
+      ODW_PUBLIC_SIGNUP: 'on',
+      ODW_TURNSTILE: 'off',
+      ODW_GITHUB_LOOKUP_TOKEN: SYNTHETIC_LOOKUP_TOKEN,
+      [loginProviderEnvName(GH, 'LOGIN_CLIENT_ID')]: 'example-login-client-id',
+      [loginProviderEnvName(GH, 'LOGIN_CLIENT_SECRET')]: 'example-login-client-secret',
+    };
+    const bootHosted = async (dataDir: string, keyFile: string) => {
+      const config = serverConfig(dataDir, keyFile, hosted);
+      const env = { ODW_DATA_DIR: dataDir, APP_ENCRYPTION_KEY_FILE: keyFile, ...hosted };
+      const { secrets } = loadConfig(env, '/');
+      const server = await startServer(config, secrets, quietLogger().logger, createTestWiring(), { lookup: loadLookupConfig(env, config) });
+      servers.push(server);
+      return server;
+    };
+    const auditCount = (s: RunningServer) => (s.handle.sqlite.prepare('SELECT count(*) AS n FROM audit_events').get() as { n: number }).n;
+
+    // --- instance A: owner, a public lookup, an OAuth user who claims and publishes their report ---
+    const A = instance(root, 'a');
+    const a = await bootHosted(A.dataDir, A.keyFile);
+    await setupAdminOverHttp(a.port, A.dataDir);
+    setupState.complete(a.handle.db, 'UTC');
+    expect((await httpSend(a.port, 'GET', `/api/lookup/${P}/octocat?year=${YEAR}`)).status).toBe(200);
+    const start = await httpSend(a.port, 'POST', '/api/auth/sign-in/social', { body: { provider: GH, callbackURL: '/me', errorCallbackURL: '/login' } });
+    expect(start.status, start.text).toBe(200);
+    const state = new URL((JSON.parse(start.text) as { url: string }).url).searchParams.get('state') ?? '';
+    const callback = await httpSend(a.port, 'GET', `/api/auth/callback/${GH}?code=c&state=${encodeURIComponent(state)}`, { cookie: jarFrom(start.setCookies) });
+    expect(callback.status, callback.text).toBe(302);
+    const userJar = jarFrom(callback.setCookies);
+    const claimed = await httpSend(a.port, 'POST', '/api/me/claim', { cookie: userJar, body: {} });
+    expect(JSON.parse(claimed.text)).toEqual({ claimed: true, copied: 1 });
+    const published = await httpSend(a.port, 'POST', `/api/me/report/${YEAR}/publish`, { cookie: userJar, body: {} });
+    expect(published.status, published.text).toBe(200);
+    const { slug } = JSON.parse(published.text) as { slug: string };
+    const reportA = await httpSend(a.port, 'GET', `/api/me/report/${YEAR}`, { cookie: userJar });
+    const pageA = await httpSend(a.port, 'GET', `/api/u/${slug}`);
+    expect(reportA.status).toBe(200);
+    expect(pageA.status).toBe(200);
+    const actionsA = (a.handle.sqlite.prepare('SELECT action FROM audit_events').all() as Array<{ action: string }>).map((r) => r.action);
+    expect(actionsA).toEqual(expect.arrayContaining(['lookup.claim', 'lookup.publish']));
+    const auditA = auditCount(a);
+    // The sign-in token is stored sealed: no provider credential, so the account envelope is the backup's only key id.
+    const sealed = (a.handle.sqlite.prepare('SELECT access_token AS t FROM account WHERE provider_id = ?').get(GH) as { t: string }).t;
+    expect(sealed).toMatch(/^odw\$v1\$[^$]+\$/);
+    expect(sealed).not.toContain(userToken);
+    const keyIdA = sealed.split('$')[2] ?? '';
+    expect((a.handle.sqlite.prepare('SELECT count(*) AS n FROM provider_credential').get() as { n: number }).n).toBe(0);
+
+    // --- online backup while A runs ---
+    const backups = join(root, 'b');
+    const backup = await cli(['backup', 'now', '--dir', backups], A.env, root);
+    expect(backup.code, backup.stderr).toBe(0);
+    const [file] = readdirSync(backups).filter((n) => n.endsWith('.db'));
+    const backupFile = join(backups, file ?? '');
+    const bytes = readFileSync(backupFile);
+    for (const secret of [userToken, SYNTHETIC_LOOKUP_TOKEN]) expect(bytes.includes(Buffer.from(secret, 'utf8'))).toBe(false);
+    const verified = await cli(['backup', 'verify', backupFile], A.env, root);
+    expect(verified.code, verified.stderr).toBe(0);
+    expect(verified.stdout).toContain(`credential key ids: ${keyIdA}`);
+    await a.close();
+    servers.splice(servers.indexOf(a), 1);
+
+    // --- restore into C with A's key file ---
+    const C = instance(root, 'c');
+    mkdirSync(join(root, 'c', 'secrets'), { recursive: true, mode: 0o700 });
+    copyFileSync(A.keyFile, C.keyFile);
+    const restored = await cli(['restore', backupFile, '--yes'], C.env, root);
+    expect(restored.code, restored.stderr).toBe(0);
+    const c = await bootHosted(C.dataDir, C.keyFile);
+
+    // The claimed report and its public page read back identical, with the session from before the backup.
+    const reportC = await httpSend(c.port, 'GET', `/api/me/report/${YEAR}`, { cookie: userJar });
+    expect(reportC.status).toBe(200);
+    expect(JSON.parse(reportC.text)).toEqual(JSON.parse(reportA.text));
+    const pageC = await httpSend(c.port, 'GET', `/api/u/${slug}`);
+    expect(pageC.status).toBe(200);
+    expect(JSON.parse(pageC.text)).toEqual(JSON.parse(pageA.text));
+
+    // The audit rows came back and the append-only triggers are still in force.
+    expect(auditCount(c)).toBe(auditA);
+    expect(() => c.handle.sqlite.prepare("UPDATE audit_events SET action = 'lookup.unclaim'").run()).toThrow(/append-only/);
+    expect(() => c.handle.sqlite.prepare('DELETE FROM audit_events').run()).toThrow(/append-only/);
+    expect(auditCount(c)).toBe(auditA);
+
+    // A refresh reads the sealed sign-in token with the copied key: the provider sees the user's own token.
+    graphqlAuth.length = 0;
+    const refreshed = await httpSend(c.port, 'POST', `/api/me/report/${YEAR}/refresh`, { cookie: userJar, body: {} });
+    expect(refreshed.status, refreshed.text).toBe(200);
+    expect(graphqlAuth).toEqual([`Bearer ${userToken}`]);
+    expect(refreshed.text).not.toContain(userToken);
+    // New audited actions still append.
+    expect(auditCount(c)).toBeGreaterThan(auditA);
+    await c.close();
+    servers.splice(servers.indexOf(c), 1);
+
+    // --- restore into D, whose key file holds another key: refused, naming A's key id, nothing written ---
+    const D = instance(root, 'd');
+    mkdirSync(join(root, 'd', 'secrets'), { recursive: true, mode: 0o700 });
+    writeFileSync(D.keyFile, `${randomBytes(32).toString('base64')}\n`, { mode: 0o600 });
+    const refused = await cli(['restore', backupFile, '--yes'], D.env, root);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toMatch(/refusing to restore: no loaded master key for key ids/);
+    expect(refused.stderr).toContain(keyIdA);
+    expect(refused.stderr).not.toContain(userToken);
+    expect(existsSync(D.dbPath)).toBe(false);
+    expect(existsSync(`${D.dbPath}.restore-tmp`)).toBe(false);
   });
 });

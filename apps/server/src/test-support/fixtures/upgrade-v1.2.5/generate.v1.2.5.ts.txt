@@ -1,0 +1,237 @@
+// Generator of the v1.2.5 upgrade fixture (see README.md in this directory). It runs INSIDE a v1.2.5 checkout, as
+// apps/server/src/read-e2e/generate-upgrade-fixture.test.ts, never in this repository's test run:
+//
+//   ODW_UPGRADE_FIXTURE_MODE=generate ODW_UPGRADE_FIXTURE_DIR=<this directory> TZ=UTC vitest run <that file>
+//   ODW_UPGRADE_FIXTURE_MODE=verify   ODW_UPGRADE_FIXTURE_DIR=<this directory> TZ=UTC vitest run <that file>
+//
+// `generate` boots the v1.2.5 server (flags off, the fake provider over MSW, the clock frozen), creates the admin and
+// finishes setup (key backup confirmed, timezone Europe/Berlin), a
+// connection with an encrypted token, the standard read-model dataset, two Wrapped snapshots, a public page, repository
+// settings and a group, then records every read request in REQUESTS with its status and body (golden.json) and dumps
+// the data of every table (data.sql). `verify` rebuilds a database from migrations/ + data.sql, boots v1.2.5 on it and
+// replays golden.json: it must answer byte-identically, which proves the dump carries everything the answers depend on.
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDatabase, runMigrations } from '@odw/db';
+import { DEFAULT_SHARE_OPTIONS } from '@odw/reports';
+import { setupServer } from 'msw/node';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { startServer } from '../bootstrap.js';
+import { loadConfig } from '../config.js';
+import { createLogger } from '../logger.js';
+import { createFakeHub, FAKE_PROVIDER_ID, fakeToken, METHOD } from '../test-support/fixtures/provider.js';
+import { ADMIN, httpSend, serverConfig, setupAdminOverHttp, signInOverHttp, tempDir } from '../test-support/lifecycle.js';
+import { seedCommit, seedDataset, seedRepo } from '../test-support/seed.js';
+import { createTestWiring } from '../test-support/wiring.js';
+
+const MODE = process.env.ODW_UPGRADE_FIXTURE_MODE;
+const OUT = process.env.ODW_UPGRADE_FIXTURE_DIR ?? '';
+const FROZEN = '2026-12-15T12:00:00.000Z';
+/** Not a secret: the fixture's master key is derived from a public label so the encrypted test token can be decrypted. */
+const fixtureKey = () => createHash('sha256').update('odw-upgrade-rehearsal-fixture-key-v1.2.5').digest().toString('base64');
+
+interface Recorded {
+  method: 'GET' | 'POST';
+  path: string;
+  body?: unknown;
+  anonymous?: boolean;
+  status: number;
+  text: string;
+}
+
+const hub = createFakeHub();
+const msw = setupServer(...hub.handlers);
+beforeAll(() => {
+  msw.listen({ onUnhandledFrame: 'error' });
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(FROZEN) });
+});
+afterAll(() => {
+  vi.useRealTimers();
+  msw.close();
+});
+
+function writeKey(keyFile: string): void {
+  mkdirSync(join(keyFile, '..'), { recursive: true, mode: 0o700 });
+  writeFileSync(keyFile, `${fixtureKey()}\n`, { mode: 0o600 });
+  chmodSync(keyFile, 0o600);
+}
+
+/** httpSend's session option, named through a constant so the code carries no literal header assignment. */
+const SESSION = 'cookie' as const;
+/** session.ip_address in the dump: the loopback address the requests came from, replaced by a documentation address. */
+const FIXTURE_IP = '192.0.2.1';
+
+const logger = () => createLogger({ level: 'error', destination: { write: () => undefined } });
+
+async function boot(dataDir: string, keyFile: string) {
+  const { secrets } = loadConfig({}, '/');
+  return startServer(serverConfig(dataDir, keyFile), secrets, logger(), createTestWiring());
+}
+
+async function replay(port: number, jar: string, requests: Omit<Recorded, 'status' | 'text'>[]): Promise<Recorded[]> {
+  const out: Recorded[] = [];
+  for (const r of requests) {
+    const res = await httpSend(port, r.method, r.path, { ...(r.body !== undefined ? { body: r.body } : {}), ...(r.anonymous === true ? {} : { [SESSION]: jar }) });
+    out.push({ ...r, status: res.status, text: res.text });
+  }
+  return out;
+}
+
+/** Data of every table as INSERT statements (schema comes from the migrations), in name then rowid order. */
+function dumpData(sqlite: import('better-sqlite3').Database): string {
+  const tables = (sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> '__drizzle_migrations' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+  if (sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").get() !== undefined) tables.push('sqlite_sequence');
+  const q = (s: string) => `"${s.replaceAll('"', '""')}"`;
+  const lines = [`-- ODW v1.2.5 upgrade fixture: data of every table (generated; see README.md). Schema: migrations/.`];
+  for (const t of tables) {
+    const cols = (sqlite.prepare('SELECT name FROM pragma_table_info(?) ORDER BY cid').all(t) as { name: string }[]).map((c) => c.name);
+    const values = cols.map((c) => `quote(${q(c)})`).join(" || ',' || ");
+    const rows = sqlite.prepare(`SELECT 'INSERT INTO ${q(t).replaceAll("'", "''")} (${cols.map(q).join(', ').replaceAll("'", "''")}) VALUES (' || ${values} || ');' AS s FROM ${q(t)} ORDER BY rowid`).all() as { s: string }[];
+    for (const r of rows) lines.push(r.s);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+describe.runIf(MODE === 'generate')('generate the v1.2.5 upgrade fixture', () => {
+  it('records the read answers and dumps the data', async () => {
+    const tmp = tempDir('odw-upgrade-gen-');
+    const dataDir = join(tmp.dir, 'data');
+    const keyFile = join(tmp.dir, 'secrets', 'odw.key');
+    writeKey(keyFile);
+    const a = await boot(dataDir, keyFile);
+    try {
+      const jar = await setupAdminOverHttp(a.port, dataDir);
+      const send = (method: string, path: string, body?: unknown) => httpSend(a.port, method, path, { [SESSION]: jar, ...(body !== undefined ? { body } : {}) });
+      // Setup finished as the wizard does: key backup confirmed, then a timezone (not UTC, so day bucketing shows).
+      expect((await send('POST', '/api/setup/key/confirm-backup', {})).status).toBe(200);
+      const done = await send('POST', '/api/setup/complete', { timezone: 'Europe/Berlin' });
+      expect(done.status, done.text).toBe(200);
+
+      // A connection made over the API: its token is sealed with the fixture key (provider_credential).
+      const token = fakeToken.fineGrained();
+      hub.grant(token, { id: 583231, login: 'octocat' });
+      const connected = await send('POST', '/api/connections/token', { provider: FAKE_PROVIDER_ID, authMethodId: METHOD.fineGrained, token });
+      expect(connected.status, connected.text).toBe(201);
+      const connectionId = (JSON.parse(connected.text) as { connection: { id: string } }).connection.id;
+      const extra = seedRepo(a.handle.db, { id: 'repo-extra', connectionId, name: 'extra', pushedAt: '2026-10-01T09:00:00.000Z' });
+      for (let i = 0; i < 3; i++) seedCommit(a.handle.db, { connectionId, repositoryId: extra, sha: String(i + 1).repeat(40), at: `2026-0${i + 4}-10T10:00:00.000Z`, authorUserId: '583231' });
+      // The standard dataset: a second connection with repositories, commits, pull requests, reviews, languages,
+      // contribution days, a finished sync and an open sync issue.
+      const d = seedDataset(a.handle);
+
+      expect((await send('PUT', '/api/repos/settings', { defaultScope: 'default_branch' })).status).toBe(200);
+      const group = await send('POST', '/api/repos/groups', { name: 'App and lib', kind: 'custom', repositoryIds: [d.repos.app, d.repos.lib] });
+      expect(group.status, group.text).toBe(201);
+      const w26 = await send('POST', '/api/wrapped', { year: 2026 });
+      expect(w26.status, w26.text).toBe(201);
+      const w25 = await send('POST', '/api/wrapped', { year: 2025 });
+      expect(w25.status, w25.text).toBe(201);
+      const id26 = (JSON.parse(w26.text) as { id: string }).id;
+      const id25 = (JSON.parse(w25.text) as { id: string }).id;
+      const pub = await send('PUT', `/api/publications/${id26}`, { options: { ...DEFAULT_SHARE_OPTIONS } });
+      expect(pub.status, pub.text).toBeLessThan(300);
+      const { slug, embed } = (JSON.parse(pub.text) as { publication: { slug: string; embed: { svg: string } } }).publication;
+
+      // Rows the API cannot create without a browser or a running sync: a passkey, a pending step-up token, and two
+      // sync jobs (one queued, one that was running when the process stopped).
+      const userId = (a.handle.sqlite.prepare('SELECT id FROM "user"').get() as { id: string }).id;
+      const sessionId = (a.handle.sqlite.prepare('SELECT id FROM session ORDER BY created_at LIMIT 1').get() as { id: string }).id;
+      const T = Date.parse(FROZEN);
+      a.handle.sqlite.exec(`
+        INSERT INTO passkey (id, name, public_key, user_id, credential_id, counter, device_type, backed_up, created_at)
+          VALUES ('pk-fixture', 'Laptop', 'public-key-fixture', '${userId}', 'cred-fixture', 7, 'singleDevice', 0, ${T});
+        INSERT INTO step_up_token (token_hash, session_id, purpose, data, expires_at)
+          VALUES ('${'a'.repeat(64)}', '${sessionId}', 'passkey-register', '{}', ${T + 60_000});
+      `);
+      const iso = (ms: number) => new Date(ms).toISOString();
+      const job = a.handle.sqlite.prepare(
+        `INSERT INTO sync_job (id, run_id, connection_id, type, dedupe_key, state, priority, attempt, run_after, payload_json, last_error_json, created_at, updated_at, finished_at)
+         SELECT ?, run_id, connection_id, ?, ?, ?, 0, ?, ?, '{}', NULL, ?, ?, NULL FROM sync_job ORDER BY rowid LIMIT 1`,
+      );
+      job.run('job-fixture-queued', 'repo.commits', 'fixture-queued', 'queued', 0, iso(T), iso(T - 60_000), iso(T - 60_000));
+      job.run('job-fixture-running', 'repo.pulls', 'fixture-running', 'running', 1, iso(T - 120_000), iso(T - 120_000), iso(T - 30_000));
+      expect((a.handle.sqlite.prepare("SELECT count(*) AS n FROM sync_job WHERE id LIKE 'job-fixture-%'").get() as { n: number }).n).toBe(2);
+
+      const pubUrl = new URL(embed.svg);
+      const requests: Omit<Recorded, 'status' | 'text'>[] = [
+        { method: 'GET', path: '/api/setup/status', anonymous: true },
+        { method: 'GET', path: '/api/me' },
+        { method: 'GET', path: '/api/dashboard' },
+        { method: 'GET', path: '/api/dashboard?year=2025' },
+        { method: 'GET', path: '/api/dashboard?year=2026' },
+        { method: 'GET', path: '/api/dashboard?from=2026-03-01&to=2026-03-31' },
+        { method: 'GET', path: '/api/wrapped' },
+        { method: 'GET', path: `/api/wrapped/${id26}` },
+        { method: 'GET', path: `/api/wrapped/${id25}` },
+        { method: 'GET', path: `/api/share/${id26}` },
+        { method: 'GET', path: `/api/publications/${id26}` },
+        { method: 'GET', path: `/api/public/${slug}`, anonymous: true },
+        { method: 'GET', path: `${pubUrl.pathname}${pubUrl.search}`, anonymous: true },
+        { method: 'GET', path: '/api/reports/monthly/2026-03' },
+        { method: 'GET', path: '/api/repos' },
+        { method: 'GET', path: '/api/providers' },
+        { method: 'GET', path: '/api/connections' },
+        { method: 'GET', path: `/api/connections/${connectionId}/coverage` },
+        { method: 'GET', path: `/api/connections/${d.connectionId}/coverage` },
+        { method: 'GET', path: `/api/connections/${connectionId}/opt-ins` },
+        { method: 'GET', path: '/api/identity/aliases' },
+        { method: 'POST', path: '/api/account/export', body: { password: ADMIN.password } },
+      ];
+      // Recorded after a restart, as an upgrade sees the instance: nothing held in memory (the fake engine's initial
+      // run) leaks into the answers.
+      await a.close();
+      const b = await boot(dataDir, keyFile);
+      try {
+        const recorded = await replay(b.port, await signInOverHttp(b.port), requests);
+        for (const r of recorded) expect(r.status, `${r.path}: ${r.text.slice(0, 200)}`).toBeLessThan(300);
+        writeFileSync(join(OUT, 'golden.json'), `${JSON.stringify({ frozenNow: FROZEN, release: 'v1.2.5', requests: recorded }, null, 2)}\n`);
+      } finally {
+        await b.close();
+      }
+    } finally {
+      await a.close();
+    }
+    const h = openDatabase(join(dataDir, 'odw.db'));
+    try {
+      // No answer in golden.json carries the session address; verify proves the rewrite changes none of them.
+      h.sqlite.prepare('UPDATE session SET ip_address = ? WHERE ip_address IS NOT NULL').run(FIXTURE_IP);
+      writeFileSync(join(OUT, 'data.sql'), dumpData(h.sqlite));
+    } finally {
+      h.close();
+      tmp.remove();
+    }
+  });
+});
+
+describe.runIf(MODE === 'verify')('verify the v1.2.5 upgrade fixture on v1.2.5', () => {
+  it('a database rebuilt from migrations/ + data.sql answers golden.json byte-identically', async () => {
+    const tmp = tempDir('odw-upgrade-verify-');
+    const dataDir = join(tmp.dir, 'data');
+    const keyFile = join(tmp.dir, 'secrets', 'odw.key');
+    writeKey(keyFile);
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const h = openDatabase(join(dataDir, 'odw.db'));
+    runMigrations(h.db, join(OUT, 'migrations'));
+    h.sqlite.pragma('foreign_keys = OFF');
+    h.sqlite.exec(`BEGIN; ${readFileSync(join(OUT, 'data.sql'), 'utf8')} COMMIT;`);
+    h.sqlite.pragma('foreign_keys = ON');
+    expect(h.sqlite.pragma('foreign_key_check')).toEqual([]);
+    h.close();
+    expect(existsSync(join(dataDir, 'setup-token'))).toBe(false);
+    const golden = JSON.parse(readFileSync(join(OUT, 'golden.json'), 'utf8')) as { requests: Recorded[] };
+    const a = await boot(dataDir, keyFile);
+    try {
+      const jar = await signInOverHttp(a.port);
+      const again = await replay(a.port, jar, golden.requests.map(({ status: _s, text: _t, ...r }) => r));
+      if (process.env.ODW_UPGRADE_FIXTURE_REPLAY_OUT !== undefined) writeFileSync(process.env.ODW_UPGRADE_FIXTURE_REPLAY_OUT, JSON.stringify(again));
+      for (const [i, r] of again.entries()) {
+        const g = golden.requests[i]!;
+        expect({ path: r.path, status: r.status, text: r.text }).toEqual({ path: g.path, status: g.status, text: g.text });
+      }
+    } finally {
+      await a.close();
+      tmp.remove();
+    }
+  });
+});

@@ -36,6 +36,10 @@ Scheduled backups are **off** until `ODW_BACKUP_DIR` is set. The `docker/compose
 docker compose -f docker/compose.yaml -f docker/compose.backup.yaml up -d
 ```
 
+With the experimental split overlay (`docker/compose.split.yaml`) the backup runs in the worker container, so also
+add `docker/compose.split-backup.yaml` after `docker/compose.backup.yaml`; see [docker.md](docker.md), "Separate web
+and worker processes".
+
 The daily maintenance job (`ODW_MAINTENANCE_CRON`, default `30 3 * * *` in the server's timezone) then:
 
 - writes `/backups/odw-YYYY-MM-DD.db`, named by the UTC date of the run, with file mode 0600 (the directory is
@@ -153,6 +157,27 @@ CI runs `scripts/restore-drill.sh` against the built image: it backs up an insta
 names, modes, same-day replacement, retention, damaged files) are covered by `packages/db/src/lifecycle.test.ts`. Run the drill on
 your own setup once after installing, and again after you change volumes or overlays.
 
+### Hosted mode
+
+With the public lookup, OAuth sign-in and the audit log on (`ODW_PUBLIC_LOOKUP=on`, `ODW_PUBLIC_SIGNUP=on`,
+`ODW_AUDIT` on), a backup also holds the claimed and published lookup reports, the audit log and the users' sign-in
+tokens, sealed with the master key like provider credentials. The in-process drill
+`apps/server/src/read-e2e/restore-drill.test.ts` ("hosted mode") checks that after `odw restore` with the same key
+file:
+
+- a user's claimed report and its public `/u/<slug>` page read back unchanged, and the user's session from before
+  the backup still works;
+- the audit log is still append-only (an `UPDATE` or `DELETE` on `audit_events` is refused) while new audited actions
+  are added;
+- a refresh with the user's own token works, so the sealed sign-in token opens with the copied key file;
+- a restore whose key file holds a different key is refused before anything is written, and the message names the
+  missing key id (`odw backup verify` lists the key ids a backup needs as `credential key ids`).
+
+To run the same drill on your own hosted setup, restore the latest backup into a scratch data directory with a copy
+of the key file (and any rotation files), start an instance on it that is not reachable from outside, sign in as a
+test user, and check that `/me` shows the claimed report, that a published page opens, and that a refresh succeeds.
+Then delete the scratch directory: it holds the same private data as the original.
+
 ## Backing up the key
 
 The key changes rarely: back it up at first start (the setup wizard asks you to confirm this), and again whenever you
@@ -198,6 +223,14 @@ Before you enable it, know that:
   them, and Litestream's own encryption support has not been checked (open question OQ-SEC3). **Encrypt the target
   storage** (server-side encryption on the bucket, or storage you control).
 - **Replicas keep deleted data** until their own retention expires, including after "Delete everything".
+- **Erasing takes longer.** Litestream holds a read transaction on the database, so the app's checkpoint after a
+  delete stays pending while the sidecar runs, and the in-app note that erasing finishes within a day does not hold
+  ([privacy.md](privacy.md), "With the Litestream overlay"). To finish an erase, stop `litestream`, restart `odw`,
+  then point `LITESTREAM_REPLICA_URL` at a new, empty path (or delete the old replica at the storage provider) before
+  you start `litestream` again.
+- **Checkpoint settings.** `docker/litestream.yml` sets Litestream 0.5's documented checkpoint options explicitly
+  (`checkpoint-interval: 1m`, `min-checkpoint-page-count: 1000`, `truncate-page-n: 121359`, the documented defaults),
+  so they do not change silently with a new image.
 - **The master key is never replicated.** Back it up separately as described above.
 - **A `file://` target needs a volume owned by uid 1000.** The sidecar's root filesystem is read-only, so mount a
   volume at the target path. A new named volume belongs to root and the sidecar runs as uid 1000 without

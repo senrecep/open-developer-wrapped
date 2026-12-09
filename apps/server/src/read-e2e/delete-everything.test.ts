@@ -58,11 +58,15 @@ function rowCounts(server: RunningServer): Record<string, number> {
 }
 
 describe('delete everything (real server)', () => {
-  it('leaves no row and no marker byte behind, ends the session and reopens first-run setup', async () => {
+  // Audit off is the self-host default (every table emptied, as in v1.2.5); with ODW_AUDIT=on the audit log is kept.
+  it.each([
+    ['the audit log off (default)', false],
+    ['ODW_AUDIT=on', true],
+  ])('leaves no row and no marker byte behind, ends the session and reopens first-run setup, with %s', async (_label, auditOn) => {
     tmp = tempDir('odw-wipe-e2e-');
     const dataDir = join(tmp.dir, 'data');
     const keyFile = join(tmp.dir, 'secrets', 'odw.key');
-    const config = serverConfig(dataDir, keyFile);
+    const config = serverConfig(dataDir, keyFile, auditOn ? { ODW_AUDIT: 'on' } : {});
     const { secrets } = loadConfig({}, '/');
     const logs: string[] = [];
     const logger = createLogger({ level: 'debug', destination: { write: (s: string) => void logs.push(s) } });
@@ -98,6 +102,7 @@ describe('delete everything (real server)', () => {
     expect((await httpSend(port, 'GET', `/api/public/${slug}`)).status).toBe(200);
 
     const before = rowCounts(server);
+    const adminId = (server.handle.sqlite.prepare('SELECT id FROM "user"').get() as { id: string }).id;
     for (const t of ['user', 'session', 'provider_credential', 'provider_connection', 'identity_alias', 'repository', 'commit_observation', 'pull_request', 'report_snapshot', 'publication']) expect(before[t], t).toBeGreaterThan(0);
     const ciphertexts = (server.handle.sqlite.prepare('SELECT ciphertext FROM provider_credential').all() as Array<{ ciphertext: string }>).map((r) => r.ciphertext);
     expect(ciphertexts.length).toBeGreaterThan(0);
@@ -112,7 +117,22 @@ describe('delete everything (real server)', () => {
 
     const after = rowCounts(server);
     expect(Object.keys(after).length).toBeGreaterThan(10);
-    for (const [t, n] of Object.entries(after)) expect(n, t).toBe(0);
+    if (!auditOn) for (const [t, n] of Object.entries(after)) expect(n, t).toBe(0);
+    else {
+      // The audit log is kept (plan §11), with every account id replaced by a keyed tombstone.
+      const { audit_events: auditRows, ...others } = after;
+      for (const [t, n] of Object.entries(others)) expect(n, t).toBe(0);
+      expect(auditRows).toBeGreaterThan(0);
+      const audit = server.handle.sqlite.prepare('SELECT action, outcome, actor_id, actor_tombstone, target_kind, target_id FROM audit_events').all() as Array<Record<string, string | null>>;
+      expect(audit.map((r) => r['action'])).toEqual(expect.arrayContaining(['admin.create', 'connection.add', 'share.publish', 'account.delete_everything']));
+      expect(audit.find((r) => r['action'] === 'account.delete_everything')).toMatchObject({ outcome: 'ok', actor_id: null });
+      for (const r of audit) {
+        expect(r['actor_id']).toBeNull();
+        if (r['target_kind'] === 'user') expect(r['target_id']).toBeNull();
+      }
+      expect(audit.some((r) => r['actor_tombstone'] !== null)).toBe(true);
+    }
+    expect(holds(Buffer.concat(Object.values(dbFiles(config.databasePath))), adminId)).toBe(false);
     expect((await httpSend(port, 'GET', `/api/public/${slug}`)).status).toBe(404);
     expect((await httpSend(port, 'GET', `/embed/${slug}/card.svg`)).status).toBe(404);
     for (const [name, buf] of Object.entries(dbFiles(config.databasePath))) {

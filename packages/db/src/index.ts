@@ -2,8 +2,11 @@ export * as schema from './schema.js';
 export * from './schema.js';
 export {
   MIGRATIONS_FOLDER,
+  MigrationForeignKeyError,
   openDatabase,
   runMigrations,
+  schemaIsCurrent,
+  setBusyTimeout,
   type DatabaseHandle,
   type DbExecutor,
   type OdwDatabase,
@@ -28,10 +31,12 @@ export {
   countLiveStepUpTokens,
   countOtherSessions,
   deleteAllStepUpTokens,
+  deleteVerifications,
   insertStepUpToken,
   pruneExpiredStepUpTokens,
   pruneExpiredVerifications,
   takeStepUpToken,
+  verificationLive,
   type InsertStepUpToken,
   type StepUpTokenRow,
 } from './auth-records.js';
@@ -142,12 +147,46 @@ export {
 export {
   EXPORT_EXCLUDED_TABLES,
   EXPORT_TABLES,
+  OPERATIONAL_SETTING_PREFIX,
   appliedMigrationCount,
   domainExportChunks,
   streamDomainExport,
   type OdwExport,
 } from './export.js';
-export { deleteEverything, wipeableTables, WipeIncompleteError, type DeleteEverythingResult } from './wipe.js';
+export {
+  currentDbLock,
+  DB_MAINTENANCE_LOCK,
+  newLockOwnerId,
+  releaseDbLock,
+  renewDbLock,
+  tryAcquireDbLock,
+  type DbLockOptions,
+  type DbLockState,
+} from './db-lock.js';
+export {
+  deleteEverything,
+  deleteUserAccount,
+  OwnerAccountDeleteError,
+  WIPE_SCOPES,
+  wipeableTables,
+  WipeIncompleteError,
+  type WipeScope,
+  type DeleteEverythingOptions,
+  type DeleteEverythingResult,
+} from './wipe.js';
+export {
+  anonymiseAuditAccounts,
+  finishAuditEvent,
+  insertAuditEvent,
+  listAuditEvents,
+  pruneAuditEvents,
+  pruneAuditIpRaw,
+  registerAuditGuard,
+  type AuditEventInsert,
+  type AuditEventRow,
+  type AuditFinish,
+  type ListAuditEventsQuery,
+} from './audit.js';
 export {
   checkpointTruncate,
   checkpointTruncateAsync,
@@ -171,3 +210,38 @@ export {
   type BackupInspection,
   type BackupResult,
 } from './backup.js';
+export {
+  clearUnusedOAuthToken,
+  listOAuthTokenKeyIds,
+  listUnusedOAuthTokens,
+  pageOAuthTokenRows,
+  readOAuthAccountTokens,
+  readOAuthAccountTokensById,
+  replaceOAuthTokens,
+  storeRefreshedOAuthTokens,
+  touchOAuthTokenUse,
+  type OAuthAccountTokens,
+  type OAuthTokenReplace,
+  type RefreshedOAuthTokens,
+  type OAuthTokenRowRecord,
+  type UnusedOAuthToken,
+} from './oauth-account-tokens.js';
+export {
+  LOOKUP_CAPS,
+  createLookupStore,
+  type LookupBlockRow,
+  type LookupLoginRow,
+  type LookupQuotaHit,
+  type LookupSnapshotRow,
+  type LookupStore,
+  type LookupSubjectKey,
+} from './lookup.js';
+export {
+  createClaimStore,
+  type ClaimReportRow,
+  type ClaimResult,
+  type ClaimRow,
+  type ClaimStore,
+  type ClaimSubject,
+  type SelfUnblockResult,
+} from './claims.js';

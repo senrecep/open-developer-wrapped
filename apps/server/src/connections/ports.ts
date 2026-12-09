@@ -59,6 +59,24 @@ export interface CredentialRowStore {
   upsertAll(rows: readonly EncryptedCredential[]): void;
   /** Deletes every row of the connection. */
   deleteForConnection(id: ConnectionId): void;
+  /**
+   * Compare-and-swap for cross-process refreshes: writes `rows` in one IMMEDIATE transaction only while the
+   * connection's stored rows still have version `expected` (see credentialVersion); true when written.
+   */
+  upsertAllIfVersion?(id: ConnectionId, expected: string, rows: readonly EncryptedCredential[]): boolean;
+  /** Deletes every row of the connection only while its stored rows still have version `expected`; true when deleted. */
+  deleteForConnectionIfVersion?(id: ConnectionId, expected: string): boolean;
+}
+
+/**
+ * Version of a connection's stored credential rows: every seal uses a fresh random nonce, so any rewrite (a refresh in
+ * another process included) changes it. Empty when no rows are stored.
+ */
+export function credentialVersion(rows: readonly Pick<EncryptedCredential, 'field' | 'nonce'>[]): string {
+  return rows
+    .map((r) => `${r.field}:${r.nonce}`)
+    .sort()
+    .join('|');
 }
 
 export type AliasView = ReturnType<(typeof aliasesRepo)['list']>[number];

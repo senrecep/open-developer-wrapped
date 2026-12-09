@@ -9,9 +9,9 @@ import {
 } from '../store.js';
 import { addMs, initialRangeStart, MS_PER_DAY } from '../time.js';
 import { Frontier, type RowSource, type TraversalOptions, type WalkRow } from '../walk/traversal.js';
-import { developerTimeZone, primarySource, upsertCoverageItem } from '../store.js';
+import { chunks, developerTimeZone, primarySource, upsertCoverageItem, WRITE_CHUNK } from '../store.js';
 import { recomputeAttributionAll } from './attribution.js';
-import { promoteSeenRow, type PromotableSeenRow } from '../observation.js';
+import { PROMOTE_CHUNK, promoteSeenRow, type PromotableSeenRow } from '../observation.js';
 import { avail, insertObservation, storePage, storedSemantics } from './commit-rows.js';
 import {
   eligibleFilter,
@@ -377,16 +377,22 @@ async function walkBranch(
         );
       }
     }
+    // The completed walk's rows are closed at most WRITE_CHUNK per transaction (S7), the checkpoint goes idle after
+    // the last chunk. A run stopped in between resumes the walk with the checkpoint still in progress.
+    for (const chunk of chunks(frontier.completion(), WRITE_CHUNK)) {
+      store.tx(() => {
+        for (const c of chunk) {
+          store.run(
+            'UPDATE repo_seen_sha SET closed = 1, old_run = ?, is_boundary = ? WHERE repository_id = ? AND sha = ?',
+            c.oldRun,
+            c.isBoundary ? 1 : 0,
+            repo.id,
+            c.sha,
+          );
+        }
+      });
+    }
     store.tx(() => {
-      for (const c of frontier.completion()) {
-        store.run(
-          'UPDATE repo_seen_sha SET closed = 1, old_run = ?, is_boundary = ? WHERE repository_id = ? AND sha = ?',
-          c.oldRun,
-          c.isBoundary ? 1 : 0,
-          repo.id,
-          c.sha,
-        );
-      }
       upsertCheckpoint(
         store,
         key,
@@ -697,30 +703,35 @@ function recomputeReachability(
 ): void {
   const reach = closure(store, repoId, tips);
   const onDefault = defaultTip === undefined ? new Set<string>() : defaultWindow(store, repoId, defaultTip, opts);
-  store.tx(() => {
-    for (const r of store.all<{ sha: string }>('SELECT sha FROM repo_seen_sha WHERE repository_id = ?', repoId)) {
-      const reachable = reach.has(r.sha);
-      const def = onDefault.has(r.sha);
-      if (complete) {
+  // Only rows whose flags change are written, at most WRITE_CHUNK per transaction (S7: worker transactions stay near
+  // one page). Every write is idempotent and recomputed on the next walk, so a run stopped between chunks loses nothing.
+  const updates: Array<[sha: string, reachable: number, def: number]> = [];
+  for (const r of store.all<{ sha: string; reachable: number; on_default_branch: number }>(
+    'SELECT sha, reachable, on_default_branch FROM repo_seen_sha WHERE repository_id = ?',
+    repoId,
+  )) {
+    let reachable = reach.has(r.sha) ? 1 : 0;
+    let def = onDefault.has(r.sha) ? 1 : 0;
+    // An incomplete run only sets flags on rows it reaches.
+    if (!complete) {
+      reachable = Math.max(reachable, r.reachable);
+      def = Math.max(def, r.on_default_branch);
+    }
+    if (reachable !== r.reachable || def !== r.on_default_branch) updates.push([r.sha, reachable, def]);
+  }
+  for (const chunk of chunks(updates, WRITE_CHUNK)) {
+    store.tx(() => {
+      for (const [sha, reachable, def] of chunk) {
         store.run(
           'UPDATE repo_seen_sha SET reachable = ?, on_default_branch = ? WHERE repository_id = ? AND sha = ?',
-          reachable ? 1 : 0,
-          def ? 1 : 0,
+          reachable,
+          def,
           repoId,
-          r.sha,
-        );
-      } else if (reachable || def) {
-        store.run(
-          `UPDATE repo_seen_sha SET reachable = CASE WHEN ? THEN 1 ELSE reachable END,
-             on_default_branch = CASE WHEN ? THEN 1 ELSE on_default_branch END WHERE repository_id = ? AND sha = ?`,
-          reachable ? 1 : 0,
-          def ? 1 : 0,
-          repoId,
-          r.sha,
+          sha,
         );
       }
-    }
-  });
+    });
+  }
 }
 
 /**
@@ -754,22 +765,31 @@ function wantedShas(ctx: HandlerContext, repoId: string, pendingOnly = false): S
  */
 function promoteWanted(ctx: HandlerContext, repoId: string, shas: ReadonlySet<string>): string[] {
   const { store } = ctx;
-  return store.tx(() => {
-    const rows = store.all<PromotableSeenRow>(
-      `SELECT ? AS connection_id, s.repository_id, s.sha, s.parents_json, s.author_user_id, s.author_email_norm,
-              s.author_date, s.committer_date, s.provider_date, s.provider_date_kind, s.author_is_bot
-         FROM repo_seen_sha s
-        WHERE s.repository_id = ? AND s.sha IN (SELECT value FROM json_each(?))
-          AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
-          AND s.author_is_bot_pending = 0
-        ORDER BY s.sha`,
-      ctx.conn.id,
-      repoId,
-      JSON.stringify([...shas]),
+  const promoted: string[] = [];
+  // One transaction per PROMOTE_CHUNK SHAs (a promotion writes several rows), so a large backlog never holds the
+  // write lock for one long transaction. Each chunk is complete on its own; a SHA promoted by an earlier chunk has an
+  // observation and is no longer wanted by a later run.
+  for (const part of chunks([...shas].sort(), PROMOTE_CHUNK)) {
+    promoted.push(
+      ...store.tx(() => {
+        const rows = store.all<PromotableSeenRow>(
+          `SELECT ? AS connection_id, s.repository_id, s.sha, s.parents_json, s.author_user_id, s.author_email_norm,
+                  s.author_date, s.committer_date, s.provider_date, s.provider_date_kind, s.author_is_bot
+             FROM repo_seen_sha s
+            WHERE s.repository_id = ? AND s.sha IN (SELECT value FROM json_each(?))
+              AND (s.author_date IS NOT NULL OR s.committer_date IS NOT NULL OR s.provider_date IS NOT NULL)
+              AND s.author_is_bot_pending = 0
+            ORDER BY s.sha`,
+          ctx.conn.id,
+          repoId,
+          JSON.stringify(part),
+        );
+        for (const row of rows) promoteSeenRow(store, row, ctx.nowMs(), ctx.now());
+        return rows.map((r) => r.sha);
+      }),
     );
-    for (const row of rows) promoteSeenRow(store, row, ctx.nowMs(), ctx.now());
-    return rows.map((r) => r.sha);
-  });
+  }
+  return promoted;
 }
 
 function markLost(ctx: HandlerContext, repo: RepoRow): void {

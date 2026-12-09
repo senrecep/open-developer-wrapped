@@ -115,6 +115,10 @@ function inList(col: AnySQLiteColumn, values: readonly string[]): SQL {
   return sql`${col} IN (${sql.raw(values.map((v) => `'${v}'`).join(','))})`;
 }
 
+/** Values of `user.role`. */
+export const USER_ROLES = ['owner', 'user'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
 const nowMs = sql`(cast(unixepoch('subsecond') * 1000 as integer))`;
 const nowIso = sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`;
 
@@ -124,8 +128,9 @@ const nowIso = sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`;
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * Better Auth `user`. `role` is an ODW column with a DB default of 'admin': ODW is single-user, so every
- * user created through the setup wizard is the admin without the server having to set the field.
+ * Better Auth `user`. `role` is an ODW column: `owner` is the instance owner, created only by the setup wizard
+ * (`POST /api/setup/admin`) and `odw admin create`, which both set it explicitly. Every other row defaults to the
+ * least privileged `user` (migration 0011 renamed the earlier `admin`/`member` values).
  */
 export const user = sqliteTable(
   'user',
@@ -140,9 +145,9 @@ export const user = sqliteTable(
       .default(nowMs)
       .$onUpdate(() => new Date())
       .notNull(),
-    role: text('role').default('admin').notNull(),
+    role: text('role').default('user').notNull(),
   },
-  (t) => [check('user_role_check', inList(t.role, ['admin', 'member']))],
+  (t) => [check('user_role_check', inList(t.role, USER_ROLES))],
 );
 
 export const session = sqliteTable(
@@ -184,8 +189,14 @@ export const account = sqliteTable(
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
       .$onUpdate(() => new Date())
       .notNull(),
+    /**
+     * ODW column (not Better Auth's): when ODW last used this row's stored OAuth token. Null until first use; the
+     * unused-token sweep then falls back to `updated_at` (the last sign-in that wrote the token).
+     */
+    tokenLastUsedAt: integer('token_last_used_at', { mode: 'timestamp_ms' }),
   },
-  (t) => [index('account_userId_idx').on(t.userId)],
+  // One row per external account: two concurrent OAuth callbacks for the same provider account cannot create two.
+  (t) => [index('account_userId_idx').on(t.userId), uniqueIndex('account_provider_account_unique').on(t.providerId, t.accountId)],
 );
 
 export const verification = sqliteTable(
@@ -1129,6 +1140,14 @@ export const syncJob = sqliteTable(
     createdAt: text('created_at').default(nowIso).notNull(),
     updatedAt: text('updated_at').default(nowIso).notNull(),
     finishedAt: text('finished_at'),
+    /**
+     * Lease of a running job (P1.5): the opaque id of the engine that claimed it, when the lease ends unless renewed,
+     * and the last heartbeat. NULL while the job is not running, and on every row an engine without leases (process
+     * role `all`) claims. Another worker may take a `running` job over only once `lease_expires_at` has passed.
+     */
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: text('lease_expires_at'),
+    heartbeatAt: text('heartbeat_at'),
   },
   (t) => [
     check('sync_job_state_check', inList(t.state, SYNC_JOB_STATES)),
@@ -1356,5 +1375,268 @@ export const publication = sqliteTable(
     uniqueIndex('publication_live_report_uq').on(t.reportSnapshotId).where(sql`${t.revokedAt} IS NULL`),
     index('publication_developer_idx').on(t.developerId),
     instantCheck('publication_instants_check', [t.createdAt, t.updatedAt, t.revokedAt]),
+  ],
+);
+
+/**
+ * Database-wide maintenance lock (P1.5): one row per lock name while it is held. Backups, VACUUM, the daily maintenance
+ * run and "Delete everything" take the `db` lock so that two processes (role `web` and `worker`) never run them at the
+ * same time. `owner` is an opaque random id of the holding process; a holder that died leaves the row until
+ * `expires_at`, after which anyone may take it over. Holds no user data and is not emptied by a wipe.
+ */
+export const maintenanceLock = sqliteTable('maintenance_lock', {
+  name: text('name').primaryKey(),
+  holder: text('holder').notNull(),
+  owner: text('owner').notNull(),
+  acquiredAt: text('acquired_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Audit log (P1.5-d)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Who performed an audited action: the instance owner, another account, an unauthenticated client, or the server. */
+export const AUDIT_ACTOR_KINDS = ['owner', 'user', 'anonymous', 'system'] as const;
+export type AuditActorKind = (typeof AUDIT_ACTOR_KINDS)[number];
+/** `started` is written before a security-relevant action runs and is finalised to one of the others afterwards. */
+export const AUDIT_OUTCOMES = ['started', 'ok', 'denied', 'error'] as const;
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
+/** Coarse client class derived from the User-Agent header; the header itself is never stored. */
+export const AUDIT_USER_AGENT_CLASSES = ['browser', 'bot', 'cli', 'unknown'] as const;
+export type AuditUserAgentClass = (typeof AUDIT_USER_AGENT_CLASSES)[number];
+
+/**
+ * Append-only audit log of security-relevant actions. Migration 0013 adds triggers that reject every DELETE outside the
+ * retention job, an INSERT that reuses an id, and every UPDATE except finalising a `started` row (outcome, finished_at,
+ * and filling actor_id / target_id that were still NULL) or anonymising a deleted account (audit-guard.ts). No foreign
+ * keys: a cascade would run into the triggers. `ip_hash` is a keyed hash, never the address; `detail_json` holds only
+ * allow-listed fields per action (apps/server/src/audit). Kept by "Delete everything", with every account id replaced
+ * by a tombstone.
+ */
+export const auditEvents = sqliteTable(
+  'audit_events',
+  {
+    id: text('id').primaryKey(),
+    ts: text('ts').notNull(),
+    actorKind: text('actor_kind', { enum: AUDIT_ACTOR_KINDS }).notNull(),
+    actorId: text('actor_id'),
+    /** Keyed hash of a deleted account's id that replaced actor_id (non-reversible; links rows of one account). */
+    actorTombstone: text('actor_tombstone'),
+    action: text('action').notNull(),
+    targetKind: text('target_kind'),
+    targetId: text('target_id'),
+    targetTombstone: text('target_tombstone'),
+    outcome: text('outcome', { enum: AUDIT_OUTCOMES }).notNull(),
+    finishedAt: text('finished_at'),
+    requestId: text('request_id'),
+    ipHash: text('ip_hash'),
+    userAgentClass: text('user_agent_class', { enum: AUDIT_USER_AGENT_CLASSES }).notNull(),
+    detailJson: text('detail_json'),
+  },
+  (t) => [
+    index('audit_events_ts_idx').on(t.ts, t.id),
+    index('audit_events_action_ts_idx').on(t.action, t.ts),
+    index('audit_events_actor_idx').on(t.actorId),
+    check('audit_events_actor_kind_check', inList(t.actorKind, AUDIT_ACTOR_KINDS)),
+    check('audit_events_outcome_check', inList(t.outcome, AUDIT_OUTCOMES)),
+    check('audit_events_user_agent_class_check', inList(t.userAgentClass, AUDIT_USER_AGENT_CLASSES)),
+    check('audit_events_detail_check', sql`${t.detailJson} IS NULL OR json_valid(${t.detailJson})`),
+    instantCheck('audit_events_instants_check', [t.ts, t.finishedAt]),
+  ],
+);
+
+/**
+ * Raw client addresses of audit events, only written with `ODW_AUDIT_RAW_IP=on` and purged by the daily maintenance
+ * run after 30 days. Emptied by "Delete everything". Not exported.
+ */
+export const auditIpRaw = sqliteTable(
+  'audit_ip_raw',
+  {
+    eventId: text('event_id').primaryKey(),
+    ts: text('ts').notNull(),
+    ip: text('ip').notNull(),
+  },
+  (t) => [index('audit_ip_raw_ts_idx').on(t.ts), instantCheck('audit_ip_raw_instants_check', [t.ts])],
+);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Public lookup (P1 fast lane, ODW_PUBLIC_LOOKUP; empty while the flag is off)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Largest stored lookup payload (characters of JSON). The fetcher's response cap keeps real payloads far below it. */
+export const LOOKUP_PAYLOAD_MAX_CHARS = 262_144;
+/** What a login resolved to: a user account, no account, or an organization (not looked up). */
+export const LOOKUP_LOGIN_KINDS = ['user', 'unknown', 'organization'] as const;
+export type LookupLoginKind = (typeof LOOKUP_LOGIN_KINDS)[number];
+/** Why a subject is blocked from public lookups. */
+/**
+ * `self`: the signed-in account holder opted out from the settings page (P2); only that reason can be lifted by the
+ * account holder, `subject_request` and `operator` only by the operator (`odw lookup unblock`).
+ */
+export const LOOKUP_BLOCK_REASONS = ['subject_request', 'operator', 'self'] as const;
+export type LookupBlockReason = (typeof LOOKUP_BLOCK_REASONS)[number];
+
+/**
+ * Login → provider account resolution of the public lookup, keyed by the lower-cased login. `external_id` is the
+ * provider's numeric account id, NULL for an `unknown` login (negative cache). Rows expire (`expires_at`) and are
+ * pruned; the table is capped by the lookup store. Public provider data only; not exported.
+ */
+export const lookupLogin = sqliteTable(
+  'lookup_login',
+  {
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    login: text('login').notNull(),
+    kind: text('kind', { enum: LOOKUP_LOGIN_KINDS }).notNull(),
+    externalId: text('external_id'),
+    resolvedAt: text('resolved_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.instance, t.login] }),
+    index('lookup_login_external_idx').on(t.provider, t.instance, t.externalId),
+    index('lookup_login_expires_idx').on(t.expiresAt),
+    check('lookup_login_kind_check', inList(t.kind, LOOKUP_LOGIN_KINDS)),
+    check('lookup_login_external_check', sql`(${t.kind} = 'user') = (${t.externalId} IS NOT NULL)`),
+    check('lookup_login_login_check', sql`${t.login} = lower(${t.login}) AND length(${t.login}) BETWEEN 1 AND 39`),
+    instantCheck('lookup_login_instants_check', [t.resolvedAt, t.expiresAt]),
+  ],
+);
+
+/**
+ * Aggregate report of one public account for one year (the fast lane's only stored data), keyed by the provider's
+ * numeric account id, never by the login. `payload_json` is the allow-listed view model, capped in size. Fresh until
+ * `fresh_until`, served as stale until `stale_until`, then pruned.
+ */
+export const lookupSnapshot = sqliteTable(
+  'lookup_snapshot',
+  {
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    externalId: text('external_id').notNull(),
+    year: integer('year').notNull(),
+    scope: text('scope').notNull(),
+    login: text('login').notNull(),
+    schemaVersion: integer('schema_version').notNull(),
+    payloadJson: text('payload_json').notNull(),
+    etag: text('etag').notNull(),
+    fetchedAt: text('fetched_at').notNull(),
+    freshUntil: text('fresh_until').notNull(),
+    staleUntil: text('stale_until').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.instance, t.externalId, t.year, t.scope] }),
+    index('lookup_snapshot_stale_idx').on(t.staleUntil),
+    check('lookup_snapshot_scope_check', inList(t.scope, ['aggregate'])),
+    check(
+      'lookup_snapshot_payload_check',
+      sql`json_valid(${t.payloadJson}) AND length(${t.payloadJson}) <= ${sql.raw(String(LOOKUP_PAYLOAD_MAX_CHARS))}`,
+    ),
+    instantCheck('lookup_snapshot_instants_check', [t.fetchedAt, t.freshUntil, t.staleUntil]),
+  ],
+);
+
+/**
+ * Accounts that must never be looked up (opt-out), keyed by the provider's numeric account id so a rename does not
+ * lift the block. A blocked account gets the same answer as an unknown login. Kept by a `data` wipe.
+ */
+export const lookupBlock = sqliteTable(
+  'lookup_block',
+  {
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    externalId: text('external_id').notNull(),
+    reason: text('reason', { enum: LOOKUP_BLOCK_REASONS }).notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.instance, t.externalId] }),
+    check('lookup_block_reason_check', inList(t.reason, LOOKUP_BLOCK_REASONS)),
+    instantCheck('lookup_block_instants_check', [t.createdAt]),
+  ],
+);
+
+/**
+ * Fixed-window daily counters of the public lookup (per keyed client hash, and `global` for the instance). They live
+ * in the database so a restart does not reset them (the one-minute per-login cooldown is kept in memory instead). `key` never holds a raw address. Expired rows are pruned.
+ */
+export const lookupQuota = sqliteTable(
+  'lookup_quota',
+  {
+    key: text('key').primaryKey(),
+    windowStart: text('window_start').notNull(),
+    count: integer('count').notNull(),
+    expiresAt: text('expires_at').notNull(),
+  },
+  (t) => [
+    index('lookup_quota_expires_idx').on(t.expiresAt),
+    check('lookup_quota_count_check', sql`${t.count} >= 0`),
+    instantCheck('lookup_quota_instants_check', [t.windowStart, t.expiresAt]),
+  ],
+);
+
+/** Length of a user publication slug: 16 random bytes, base64url without padding (128 bits). */
+export const CLAIM_SLUG_LENGTH = 22;
+/** Where a claimed report's figures came from: copied from the public lookup cache, or fetched with the user's own read-only sign-in token. */
+export const CLAIM_REPORT_SOURCES = ['lookup', 'own_token'] as const;
+export type ClaimReportSource = (typeof CLAIM_REPORT_SOURCES)[number];
+
+/**
+ * A signed-in public user's claim on the lookup subject that is their own sign-in account (P2). The external id is
+ * copied from the user's own OAuth `account` row on the server, never from a request. One claim per user and per
+ * subject; deleted with the user.
+ */
+export const lookupClaim = sqliteTable(
+  'lookup_claim',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    externalId: text('external_id').notNull(),
+    login: text('login').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('lookup_claim_subject_uq').on(t.provider, t.instance, t.externalId),
+    instantCheck('lookup_claim_instants_check', [t.createdAt]),
+  ],
+);
+
+/**
+ * A claimed report for one year: the same allow-listed lookup view model (`payload_json`), kept durably (the lookup
+ * cache is pruned) and private until the user publishes it. `slug` is set while it is published, null otherwise.
+ * Deleted with the claim (and so with the user).
+ */
+export const lookupClaimReport = sqliteTable(
+  'lookup_claim_report',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => lookupClaim.userId, { onDelete: 'cascade' }),
+    year: integer('year').notNull(),
+    source: text('source', { enum: CLAIM_REPORT_SOURCES }).notNull(),
+    payloadJson: text('payload_json').notNull(),
+    etag: text('etag').notNull(),
+    fetchedAt: text('fetched_at').notNull(),
+    slug: text('slug'),
+    publishedAt: text('published_at'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.year] }),
+    uniqueIndex('lookup_claim_report_slug_uq').on(t.slug),
+    check('lookup_claim_report_source_check', inList(t.source, CLAIM_REPORT_SOURCES)),
+    check(
+      'lookup_claim_report_payload_check',
+      sql`json_valid(${t.payloadJson}) AND length(${t.payloadJson}) <= ${sql.raw(String(LOOKUP_PAYLOAD_MAX_CHARS))}`,
+    ),
+    check(
+      'lookup_claim_report_slug_check',
+      sql`(${t.slug} IS NULL AND ${t.publishedAt} IS NULL) OR (${t.publishedAt} IS NOT NULL AND length(${t.slug}) = ${sql.raw(String(CLAIM_SLUG_LENGTH))} AND ${t.slug} NOT GLOB '*[^A-Za-z0-9_-]*')`,
+    ),
+    instantCheck('lookup_claim_report_instants_check', [t.fetchedAt, t.updatedAt, t.publishedAt]),
   ],
 );

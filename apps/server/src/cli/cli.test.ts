@@ -63,7 +63,7 @@ describe('odw admin create', () => {
     withDb((h) => {
       expect(users.countAll(h.db)).toBe(1);
       const row = h.sqlite.prepare(`SELECT email, role FROM "user"`).get() as { email: string; role: string };
-      expect(row).toEqual({ email: 'admin@example.com', role: 'admin' });
+      expect(row).toEqual({ email: 'admin@example.com', role: 'owner' });
       const acc = h.sqlite.prepare(`SELECT provider_id, password FROM account`).get() as { provider_id: string; password: string };
       expect(acc.provider_id).toBe('credential');
       expect(acc.password).not.toContain(PASSWORD);
@@ -72,6 +72,40 @@ describe('odw admin create', () => {
     const second = await run(['admin', 'create', '--name', 'Other', '--email', 'other@example.com'], `${PASSWORD}\n`);
     expect(second.code).toBe(2);
     expect(second.stderr).toContain('already exists');
+    withDb((h) => expect(users.countAll(h.db)).toBe(1));
+    // The audit log is off by default (ODW_AUDIT): no row.
+    withDb((h) => expect(h.sqlite.prepare('SELECT count(*) AS n FROM audit_events').get()).toEqual({ n: 0 }));
+  });
+
+  it('with ODW_AUDIT=on, audits both attempts as `system`, the second as denied', async () => {
+    env['ODW_AUDIT'] = 'on';
+    expect((await run(['admin', 'create', '--name', 'Admin', '--email', 'admin@example.com'], `${PASSWORD}\n`)).code).toBe(0);
+    expect((await run(['admin', 'create', '--name', 'Other', '--email', 'other@example.com'], `${PASSWORD}\n`)).code).toBe(2);
+    // No row names the email.
+    withDb((h) => {
+      const audit = h.sqlite.prepare("SELECT actor_kind, outcome, target_id, detail_json FROM audit_events WHERE action = 'admin.create' ORDER BY ts, id").all();
+      const id = (h.sqlite.prepare('SELECT id FROM "user"').get() as { id: string }).id;
+      expect(audit).toEqual([
+        { actor_kind: 'system', outcome: 'ok', target_id: id, detail_json: '{"via":"cli"}' },
+        { actor_kind: 'system', outcome: 'denied', target_id: null, detail_json: '{"via":"cli"}' },
+      ]);
+      expect(JSON.stringify(h.sqlite.prepare('SELECT * FROM audit_events').all())).not.toMatch(/example\.com/i);
+    });
+  });
+
+  it('with ODW_AUDIT=on, creates no account when the audit row cannot be written', async () => {
+    env['ODW_AUDIT'] = 'on';
+    withDb((h) => h.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END"));
+    const r = await run(['admin', 'create', '--name', 'Admin', '--email', 'admin@example.com'], `${PASSWORD}\n`);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('audit log could not be written');
+    withDb((h) => expect(users.countAll(h.db)).toBe(0));
+  });
+
+  it('with the audit log off, ignores a broken audit table and creates the account', async () => {
+    withDb((h) => h.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END"));
+    const r = await run(['admin', 'create', '--name', 'Admin', '--email', 'admin@example.com'], `${PASSWORD}\n`);
+    expect(r.code, r.stderr).toBe(0);
     withDb((h) => expect(users.countAll(h.db)).toBe(1));
   });
 

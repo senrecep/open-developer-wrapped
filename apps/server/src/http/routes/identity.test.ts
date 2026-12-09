@@ -204,7 +204,7 @@ describe('refused alias changes never re-run attribution', () => {
     const cross = await h.request(paths[0] as string, { method: 'POST', headers: { origin: 'https://evil.example', cookie } });
     expect(cross.status).toBe(403);
 
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     expect((await h.get('/api/identity/aliases', cookie)).status).toBe(403);
     for (const p of paths) {
       const res = await h.post(p, undefined, cookie);

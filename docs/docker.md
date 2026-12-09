@@ -69,7 +69,8 @@ docker compose -f docker/compose.yaml up -d --build
 ## Overlays
 
 Overlays are extra compose files that change or extend the base. Pass every file on every command, in the same order;
-they combine freely.
+they combine freely. With the experimental split overlay, backups need one more file (see "Separate web and worker
+processes").
 
 ### TLS with Caddy: `docker/compose.caddy.yaml`
 
@@ -112,6 +113,51 @@ ODW_DOMAIN=odw.example.com docker compose \
   -f docker/compose.yaml -f docker/compose.caddy.yaml -f docker/compose.backup.yaml \
   up -d
 ```
+
+### Separate web and worker processes: `docker/compose.split.yaml`
+
+**Experimental and optional.** The default `docker/compose.yaml` is unchanged and still runs everything in one process
+(`ODW_PROCESS_ROLE=all`). This overlay splits the work into two containers that use the same image and share the same
+`odw-data` and `odw-secrets` volumes:
+
+```sh
+docker compose -f docker/compose.yaml -f docker/compose.split.yaml up -d --build
+```
+
+- `odw` runs with `ODW_PROCESS_ROLE=web`. It serves HTTP, is the only service that publishes a port, and migrates the
+  database at startup. "Sync now" queues a job in the database for the worker instead of running it. A write
+  that cannot get the database within `ODW_DB_BUSY_TIMEOUT_MS` (250 ms by default for `web`) gets
+  `503 Service Unavailable` with `Retry-After: 2`.
+- `odw-worker` runs with `ODW_PROCESS_ROLE=worker`. It runs the sync jobs, the sync schedule and the daily maintenance.
+  It never migrates: at startup it waits up to 5 minutes for the web process to bring the schema up to date and stops
+  with an error if that does not happen. Its `/health/live` and `/health/ready` endpoints
+  (`ODW_WORKER_HEALTH_PORT=3001`) listen on the container's loopback interface only, for its own healthcheck.
+- A job is leased to one worker at a time. When the worker is stopped it finishes the provider page in flight, saves
+  the job's position and hands the job back, so the overlay gives it `stop_grace_period: 90s` and
+  `update_config.order: stop-first`. Plain Docker Compose ignores `update_config` (only Docker Swarm reads it);
+  `docker compose up -d` stops the old worker container before it starts the new one, so do not rely on the setting
+  outside Swarm and run one worker replica. If a worker is killed, the job is resumed from its saved position about a
+  minute later, when the lease runs out.
+- Maintenance, wipe and `odw backup now` take a lock in the database, so they never run at the same time in either
+  process.
+- An OAuth access token is refreshed by one process at a time. A request or job that needs the same connection's
+  token while the other process refreshes it waits for that refresh, at most 90 seconds (one 60-second token exchange
+  plus a margin); past that it fails as a temporary error and is retried.
+
+Scheduled backups with this overlay need `docker/compose.backup.yaml` and then `docker/compose.split-backup.yaml`, in
+this order:
+
+```sh
+docker compose -f docker/compose.yaml -f docker/compose.split.yaml -f docker/compose.backup.yaml \
+  -f docker/compose.split-backup.yaml up -d --build
+```
+
+The daily backup runs in `odw-worker`, which is defined with `extends` from `docker/compose.yaml` and so does not get
+what `docker/compose.backup.yaml` adds to `odw`. Without the third file only `odw` has `/backups`, the worker has no
+`ODW_BACKUP_DIR`, and scheduled backups stop without an error. The worker's backup, "Delete everything" in `odw` and
+`odw backup now` take the database lock, so a backup never copies a database that is half erased.
+
+Keep the defaults unless you have a reason to split the processes.
 
 ## Everyday commands
 

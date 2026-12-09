@@ -18,6 +18,14 @@ export const HKDF_INFO = {
   providerToken: 'odw/provider-token/v1',
   /** Better Auth secret when SESSION_SECRET is unset (docs/env-reference.md). */
   session: 'odw/v1/session',
+  /** HMAC key for the audit log's `ip_hash` (client addresses are never stored in clear unless ODW_AUDIT_RAW_IP=on). */
+  auditIp: 'odw/v1/audit-ip',
+  /** HMAC key for audit tombstones: the id of an erased account, replaced by a keyed hash. */
+  auditTombstone: 'odw/v1/audit-tombstone',
+  /** AES-256-GCM key for the OAuth login tokens Better Auth stores in `account` (secrets/oauth-token.ts). */
+  oauthToken: 'odw/v1/oauth-token',
+  /** HMAC key for the public lookup's per-client daily quota keys (client addresses are never stored in clear). */
+  lookupClient: 'odw/v1/lookup-client',
 } as const;
 
 export type KeyPurpose = Exclude<keyof typeof HKDF_INFO, 'keyId'>;

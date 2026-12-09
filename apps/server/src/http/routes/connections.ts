@@ -1,3 +1,4 @@
+import { AuditUnavailableError } from '../../audit/audit-log.js';
 import { Hono } from 'hono';
 import { ConnectionError, type DisconnectMode } from '../../connections/ports.js';
 import type { ConnectionsService } from '../../connections/service.js';
@@ -42,6 +43,8 @@ export function connectionRoutes(service: ConnectionsService, logger: Logger): H
       return c.redirect(returnUrl('connected', conn.id), 302);
     } catch (err) {
       if (err instanceof ConnectionError) return c.redirect(returnUrl('error', err.code), 302);
+      // Fail-closed audit: nothing was stored; the user can start the flow again.
+      if (err instanceof AuditUnavailableError) return c.redirect(returnUrl('error', 'audit_unavailable'), 302);
       logger.error({ event: 'connection.oauth_callback_failed', err }, 'OAuth callback failed');
       return c.redirect(returnUrl('error', 'oauth_failed'), 302);
     }

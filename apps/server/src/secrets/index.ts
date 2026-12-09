@@ -38,3 +38,19 @@ import type { MasterKey } from './master-key.js';
 export function deriveSessionSecret(key: MasterKey): string {
   return key.subKey('session').toString('base64url');
 }
+export {
+  OAUTH_TOKEN_ENVELOPE_PREFIX,
+  OAUTH_TOKEN_FIELDS,
+  oauthTokenCipher,
+  openOAuthToken,
+  parseOAuthTokenEnvelope,
+  ROTATION_BATCH,
+  rotateOAuthTokens,
+  sealOAuthToken,
+  type OAuthTokenChange,
+  type OAuthTokenCipher,
+  type OAuthTokenField,
+  type OAuthTokenRotationResult,
+  type OAuthTokenRow,
+  type OAuthTokenStore,
+} from './oauth-token.js';

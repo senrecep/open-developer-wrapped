@@ -113,16 +113,42 @@ export class Frontier {
   }
 
   /** Rows to write when the walk completes: every traversed row that is not a stop. */
+  /**
+   * The rows to close, ancestors before descendants: closed in this order in several transactions, every prefix
+   * leaves no closed row with an unclosed parent among them, so a walk stopped part-way finds the rest again.
+   */
   completion(): ClosedRow[] {
-    const out: ClosedRow[] = [];
+    const rows = new Map<string, { row: WalkRow; closed: ClosedRow }>();
     for (const [sha, label] of this.labels) {
       const row = this.source.get(sha);
       if (row === undefined || this.isStop(row, label)) continue;
-      out.push({
-        sha,
-        oldRun: label,
-        isBoundary: this.forcedBoundaries.has(sha) || this.isBoundary(row, label),
+      rows.set(sha, {
+        row,
+        closed: { sha, oldRun: label, isBoundary: this.forcedBoundaries.has(sha) || this.isBoundary(row, label) },
       });
+    }
+    // Iterative post-order over parents within the set.
+    const out: ClosedRow[] = [];
+    const done = new Set<string>();
+    for (const start of rows.keys()) {
+      if (done.has(start)) continue;
+      const stack: Array<{ sha: string; next: number }> = [{ sha: start, next: 0 }];
+      done.add(start);
+      while (stack.length > 0) {
+        const top = stack[stack.length - 1]!;
+        const entry = rows.get(top.sha)!;
+        const parents = entry.row.parents;
+        if (top.next < parents.length) {
+          const p = parents[top.next++]!;
+          if (rows.has(p) && !done.has(p)) {
+            done.add(p);
+            stack.push({ sha: p, next: 0 });
+          }
+          continue;
+        }
+        stack.pop();
+        out.push(entry.closed);
+      }
     }
     return out;
   }

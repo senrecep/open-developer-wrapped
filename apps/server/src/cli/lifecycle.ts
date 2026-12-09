@@ -2,7 +2,17 @@
 // check of a backup file against this build and the available master keys, and an offline restore.
 import { closeSync, copyFileSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { backupTo, bundledMigrationCount, inspectBackup, openDatabase, type BackupInspection } from '@odw/db';
+import {
+  backupTo,
+  bundledMigrationCount,
+  currentDbLock,
+  inspectBackup,
+  newLockOwnerId,
+  openDatabase,
+  releaseDbLock,
+  tryAcquireDbLock,
+  type BackupInspection,
+} from '@odw/db';
 import { loadConfig } from '../config.js';
 import { InvalidKeyFormatError, MasterKey, parseKeyFile, parseKeyText, rotationFilePattern } from '../secrets/index.js';
 
@@ -178,14 +188,33 @@ export function backupNow(dirArg: string | undefined, io: LifecycleIo): number {
     throw new LifecycleCliError(`no database at ${config.databasePath}`);
   }
   const handle = openDatabase(config.databasePath);
+  const now = io.now ?? (() => new Date());
+  // A server running as separate web and worker processes takes the database maintenance lock for its own backups,
+  // VACUUM and "Delete everything"; with a split role this backup refuses instead of copying a half-erased database.
+  // Role `all` keeps its in-process lock only, as before.
+  const owner = newLockOwnerId('cli');
+  const split = config.capabilities.processRole !== 'all';
   try {
-    const result = backupTo(handle, dir, (io.now ?? (() => new Date()))());
-    io.stdout.write(`Wrote ${result.path} (${result.bytes} bytes)\n`);
-    return 0;
+    if (split && !tryAcquireDbLock(handle.sqlite, { holder: 'backup', owner, ttlMs: CLI_BACKUP_LOCK_TTL_MS, now: now() })) {
+      const held = currentDbLock(handle.sqlite, now());
+      throw new LifecycleCliError(
+        `the database is busy (${held?.holder ?? 'maintenance'} in progress); try again in a few minutes`,
+      );
+    }
+    try {
+      const result = backupTo(handle, dir, now());
+      io.stdout.write(`Wrote ${result.path} (${result.bytes} bytes)\n`);
+      return 0;
+    } finally {
+      if (split) releaseDbLock(handle.sqlite, owner);
+    }
   } finally {
     handle.close();
   }
 }
+
+/** Lifetime of the CLI backup's lock row; the copy runs synchronously, so a killed CLI frees it after this. */
+const CLI_BACKUP_LOCK_TTL_MS = 30 * 60_000;
 
 /** `odw backup verify <file>`: exit 0 when this build can restore the file and every credential key is available. */
 export function backupVerify(file: string, io: LifecycleIo): number {

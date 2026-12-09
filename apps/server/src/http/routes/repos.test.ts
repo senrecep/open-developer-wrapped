@@ -87,7 +87,7 @@ describe('GET /api/repos', () => {
     const { h, cookie } = await setup();
     expect((await h.get('/api/repos')).status).toBe(401);
     expect((await h.get('/api/repos', cookie)).status).toBe(200);
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     expect((await h.get('/api/repos', cookie)).status).toBe(403);
   });
 });
@@ -272,7 +272,7 @@ describe('repository settings writes', () => {
     const crossOrigin = await h.request(`/api/repos/${app}`, { method: 'PATCH', headers: { origin: 'https://evil.example', cookie, 'content-type': 'application/json' }, body: '{"excluded":true}' });
     expect(crossOrigin.status).toBe(403);
 
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     const memberWrites = [
       h.send('PATCH', `/api/repos/${app}`, { excluded: true }, cookie),
       h.send('PUT', '/api/repos/settings', { defaultScope: 'default_branch' }, cookie),
@@ -283,7 +283,7 @@ describe('repository settings writes', () => {
       expect(res.status).toBe(403);
       expect(await json(res)).toEqual({ error: 'forbidden' });
     }
-    h.handle.db.update(user).set({ role: 'admin' }).run();
+    h.handle.db.update(user).set({ role: 'owner' }).run();
     const after = await json<ReposJson>(await h.get('/api/repos', cookie));
     expect(after).toMatchObject({ defaultScope: 'all_branches', groups: [] });
     expect(after.repos.every((r) => !r.excluded)).toBe(true);

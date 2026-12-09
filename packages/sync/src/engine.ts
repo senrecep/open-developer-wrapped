@@ -40,6 +40,21 @@ const MIN_RATE_WAIT_MS = 60_000;
 const MAX_RATE_WAIT_MS = MAX_RATE_BACKOFF_MS;
 /** Largest delay a Node timer honours; a longer one overflows and fires after 1 ms. */
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+/** Lease defaults (plan §14.4): a 60 s lease renewed every 15 s; the queue is polled every second. */
+export const DEFAULT_LEASE_TTL_MS = 60_000;
+export const DEFAULT_HEARTBEAT_MS = 15_000;
+export const DEFAULT_POLL_MS = 1_000;
+export const DEFAULT_CANCEL_WAIT_MS = 30_000;
+/** A job is not claimed while "Delete everything" holds the database maintenance lock. */
+const NO_WIPE_LOCK = "NOT EXISTS (SELECT 1 FROM maintenance_lock WHERE name = 'db' AND holder = 'wipe' AND expires_at > ?)";
+
+interface Lease {
+  owner: string;
+  ttlMs: number;
+  heartbeatMs: number;
+  pollMs: number;
+  cancelWaitMs: number;
+}
 
 /** Deterministic backoff after the n-th failed attempt (n >= 1): 2s * 2^(n-1), capped at 15 min. */
 export function backoffMs(attempt: number): number {
@@ -75,6 +90,10 @@ interface Running {
   runId: string | null;
   done: Promise<void>;
   stopping: boolean;
+  /** Lease mode: when the lease was last renewed (engine clock, ms). */
+  renewedAt: number;
+  /** Lease mode: the lease was lost (taken over or the row is gone); the job must not write its outcome. */
+  lost: boolean;
 }
 
 type Outcome =
@@ -89,6 +108,14 @@ type Outcome =
       refundAttempt: boolean;
     };
 
+/** A job's write was refused because this engine no longer holds the job's lease (lease-checked writes). */
+export class LeaseLostError extends Error {
+  override readonly name = 'LeaseLostError';
+  constructor() {
+    super('the job lease is no longer held by this worker');
+  }
+}
+
 class Engine implements TestableSyncEngine {
   private readonly store: Store;
   private readonly maxParallel: number;
@@ -100,11 +127,23 @@ class Engine implements TestableSyncEngine {
   private waiters: Array<() => void> = [];
   /** Optional adapter methods per connection, learnt whenever a handler builds the connection's adapter. */
   private readonly adapterMethods = new Map<string, AdapterMethods>();
+  private readonly lease: Lease | null;
 
   constructor(private readonly deps: SyncEngineDeps) {
     this.store = new Store(deps.db.$client);
     this.maxParallel = Math.max(1, deps.limits?.maxParallel ?? 4);
     this.maxPerConnection = Math.max(1, deps.limits?.maxPerConnection ?? 2);
+    const l = deps.lease;
+    this.lease =
+      l === undefined
+        ? null
+        : {
+            owner: l.owner,
+            ttlMs: Math.max(1, l.ttlMs ?? DEFAULT_LEASE_TTL_MS),
+            heartbeatMs: Math.max(1, l.heartbeatMs ?? DEFAULT_HEARTBEAT_MS),
+            pollMs: Math.max(1, l.pollMs ?? DEFAULT_POLL_MS),
+            cancelWaitMs: Math.max(0, l.cancelWaitMs ?? DEFAULT_CANCEL_WAIT_MS),
+          };
   }
 
   private nowMs(): number {
@@ -119,8 +158,14 @@ class Engine implements TestableSyncEngine {
     if (this.started) return;
     this.started = true;
     this.stopped = false;
-    // A crash leaves jobs `running`; nothing is running in this fresh process, so they go back to the queue.
-    this.store.run(`UPDATE sync_job SET state = 'queued', updated_at = ? WHERE state = 'running'`, this.now());
+    // A crash leaves jobs `running`; nothing is running in this fresh process, so they go back to the queue. With
+    // leases another process may be running them: they are taken over only once their lease has expired (claimNext).
+    // A lease a split deployment left behind (switched back to one process, or a restored backup) is cleared with it.
+    if (this.lease === null)
+      this.store.run(
+        `UPDATE sync_job SET state = 'queued', lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE state = 'running'`,
+        this.now(),
+      );
     this.pump();
   }
 
@@ -221,6 +266,9 @@ class Engine implements TestableSyncEngine {
         this.now(),
         runId,
       );
+      // Lease mode: a job another process runs is marked cancelled too; that process sees it on its next poll,
+      // stops, and only lets go of the lease (its outcome is not written over the cancellation).
+      if (this.lease !== null) this.cancelRemoteRunning('run_id = ?', runId);
       this.store.run(
         "UPDATE sync_run SET finished_at = ?, outcome = 'cancelled' WHERE id = ? AND finished_at IS NULL",
         this.now(),
@@ -235,6 +283,7 @@ class Engine implements TestableSyncEngine {
       }
     }
     await Promise.all(waits);
+    await this.awaitRemoteRelease('run_id = ?', runId);
     return true;
   }
 
@@ -250,6 +299,7 @@ class Engine implements TestableSyncEngine {
       this.now(),
       connectionId,
     );
+    if (this.lease !== null) this.cancelRemoteRunning('connection_id = ?', connectionId);
     const waits: Array<Promise<void>> = [];
     for (const r of this.running.values()) {
       if (r.connectionId === connectionId) {
@@ -258,6 +308,95 @@ class Engine implements TestableSyncEngine {
       }
     }
     await Promise.all(waits);
+    await this.awaitRemoteRelease('connection_id = ?', connectionId);
+  }
+
+  // ---------- leases (P1.5) ----------
+
+  /** Marks `running` jobs matching `where` that another engine runs as cancelled (lease mode only). */
+  private cancelRemoteRunning(where: string, param: string): void {
+    if (this.lease === null) return;
+    const local = [...this.running.keys()];
+    const notLocal = local.length > 0 ? `AND id NOT IN (${local.map(() => '?').join(',')})` : '';
+    this.store.run(
+      `UPDATE sync_job SET state = 'cancelled', finished_at = ?, updated_at = ? WHERE ${where} AND state = 'running' ${notLocal}`,
+      this.now(),
+      this.now(),
+      param,
+      ...local,
+    );
+  }
+
+  /**
+   * Waits (bounded) until no other engine holds a live lease on a job matching `where`: after a cancellation the
+   * caller may delete the connection's data, which must not happen while another process still writes it.
+   */
+  private async awaitRemoteRelease(where: string, param: string): Promise<void> {
+    const lease = this.lease;
+    if (lease === null) return;
+    const deadline = this.nowMs() + lease.cancelWaitMs;
+    const held = () =>
+      this.store.get(
+        `SELECT 1 FROM sync_job WHERE ${where} AND lease_owner IS NOT NULL AND lease_owner <> ? AND lease_expires_at > ? LIMIT 1`,
+        param,
+        lease.owner,
+        this.now(),
+      ) !== undefined;
+    while (held()) {
+      if (this.nowMs() >= deadline) {
+        this.deps.logger.warn({ event: 'sync.cancel_wait_timeout' }, 'another process still holds a cancelled sync job');
+        return;
+      }
+      await this.deps.clock.sleep(Math.min(100, lease.pollMs), new AbortController().signal);
+    }
+  }
+
+  /**
+   * Lease mode, on every pump: renews due leases and stops local jobs whose lease was lost, whose job row was
+   * cancelled by another process, whose run finished, or whose connection is gone or disabled.
+   */
+  private watchRunning(): void {
+    const lease = this.lease;
+    if (lease === null || this.running.size === 0) return;
+    const nowMs = this.nowMs();
+    for (const [jobId, r] of this.running) {
+      if (r.controller.signal.aborted) continue;
+      const row = this.store.get<{ state: string; lease_owner: string | null; run_finished: string | null; conn_status: string | null }>(
+        `SELECT j.state, j.lease_owner, r.finished_at AS run_finished, c.status AS conn_status
+           FROM sync_job j LEFT JOIN sync_run r ON r.id = j.run_id LEFT JOIN provider_connection c ON c.id = j.connection_id
+          WHERE j.id = ?`,
+        jobId,
+      );
+      if (row === undefined || row.lease_owner !== lease.owner) {
+        r.lost = true;
+        r.controller.abort();
+        continue;
+      }
+      if (row.state !== 'running' || row.run_finished !== null || (r.connectionId !== null && (row.conn_status === null || row.conn_status === 'disabled'))) {
+        r.controller.abort();
+        continue;
+      }
+      if (nowMs - r.renewedAt >= lease.heartbeatMs) {
+        const renewed = this.store.run(
+          "UPDATE sync_job SET lease_expires_at = ?, heartbeat_at = ? WHERE id = ? AND state = 'running' AND lease_owner = ?",
+          iso(nowMs + lease.ttlMs),
+          iso(nowMs),
+          jobId,
+          lease.owner,
+        );
+        if (renewed === 1) r.renewedAt = nowMs;
+        else {
+          r.lost = true;
+          r.controller.abort();
+        }
+      }
+    }
+  }
+
+  /** Clears this engine's lease on a job it no longer writes (lost, or cancelled by another process). */
+  private releaseLease(jobId: string): void {
+    if (this.lease === null) return;
+    this.store.run('UPDATE sync_job SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND lease_owner = ?', jobId, this.lease.owner);
   }
 
   view(q: { connectionId?: string; limitRuns?: number }): SyncView {
@@ -305,6 +444,22 @@ class Engine implements TestableSyncEngine {
 
   private pump(): void {
     if (!this.started || this.stopped) return;
+    if (this.lease === null) {
+      this.pumpOnce();
+      return;
+    }
+    // Lease mode polls a database another process writes: a poll that finds it locked (SQLITE_BUSY past the busy
+    // timeout, e.g. while the web process runs "Delete everything") is skipped, never left to kill the worker.
+    try {
+      this.pumpOnce();
+    } catch (e) {
+      this.deps.logger.warn({ event: 'sync.poll_failed', err: errName(e) }, 'sync poll failed; retrying on the next poll');
+      this.armPollTimer(this.lease.pollMs);
+    }
+  }
+
+  private pumpOnce(): void {
+    this.watchRunning();
     for (;;) {
       if (this.running.size >= this.maxParallel) break;
       const job = this.claimNext();
@@ -316,6 +471,7 @@ class Engine implements TestableSyncEngine {
   }
 
   private claimNext(): JobRow | undefined {
+    if (this.lease !== null) return this.claimLeased(this.lease);
     const now = this.now();
     const perConn = new Map<string, number>();
     for (const r of this.running.values()) {
@@ -339,17 +495,77 @@ class Engine implements TestableSyncEngine {
     return changed === 1 ? { ...candidate, attempt: candidate.attempt + 1 } : undefined;
   }
 
+  /** Busy connections: at their per-connection limit in this engine. */
+  private busyConnections(): string[] {
+    const perConn = new Map<string, number>();
+    for (const r of this.running.values()) {
+      if (r.connectionId !== null) perConn.set(r.connectionId, (perConn.get(r.connectionId) ?? 0) + 1);
+    }
+    return [...perConn].filter(([, n]) => n >= this.maxPerConnection).map(([c]) => c);
+  }
+
+  /**
+   * Lease-mode claim: one UPDATE takes the next due job and records this engine as its lease owner, so two engines on
+   * one database can never both claim it. A `running` job of another owner whose lease has expired (its process was
+   * killed) is taken over; its attempt is not counted again (the interrupted attempt continues from its cursor). No
+   * job is claimed while "Delete everything" holds the maintenance lock.
+   */
+  private claimLeased(lease: Lease): JobRow | undefined {
+    const nowMs = this.nowMs();
+    const now = iso(nowMs);
+    const busy = this.busyConnections();
+    const exclude =
+      busy.length > 0 ? `AND (connection_id IS NULL OR connection_id NOT IN (${busy.map(() => '?').join(',')}))` : '';
+    // Own expired leases count too unless the job runs here: one this engine could not settle (the database was
+    // locked) would otherwise stay `running` until the process restarts.
+    const local = JSON.stringify([...this.running.keys()]);
+    return this.store.get<JobRow>(
+      `UPDATE sync_job
+          SET attempt = CASE WHEN state = 'running' THEN attempt ELSE attempt + 1 END,
+              state = 'running', lease_owner = ?, lease_expires_at = ?, heartbeat_at = ?, updated_at = ?
+        WHERE id = (
+          SELECT id FROM sync_job
+           WHERE (state IN ${CLAIMABLE}
+                  OR (state = 'running' AND id NOT IN (SELECT value FROM json_each(?))
+                      AND (lease_expires_at IS NULL OR lease_expires_at <= ?)))
+             AND run_after <= ? ${exclude} AND ${NO_WIPE_LOCK}
+           ORDER BY priority, run_after, id LIMIT 1)
+        RETURNING id, run_id, connection_id, type, attempt, payload_json`,
+      lease.owner,
+      iso(nowMs + lease.ttlMs),
+      now,
+      now,
+      local,
+      now,
+      now,
+      ...busy,
+      now,
+    );
+  }
+
   private armTimer(): void {
     this.timer?.abort();
     this.timer = null;
     const next = this.store.get<{ run_after: string }>(
       `SELECT MIN(run_after) AS run_after FROM sync_job WHERE state IN ${CLAIMABLE}`,
     );
-    if (next?.run_after == null || this.running.size >= this.maxParallel) return;
-    const due = Date.parse(next.run_after) - this.nowMs();
-    if (!(due > 0)) return;
-    // pump() re-arms on wake, so a clamped delay just wakes early and sleeps again.
-    const delay = Math.min(due, MAX_TIMER_DELAY_MS);
+    let delay: number;
+    if (this.lease !== null) {
+      // Lease mode polls: other processes enqueue jobs and cancel runs, leases need renewing and expire.
+      const due = next?.run_after == null ? Infinity : Date.parse(next.run_after) - this.nowMs();
+      delay = Math.max(1, Math.min(this.lease.pollMs, due > 0 ? due : this.lease.pollMs));
+    } else {
+      if (next?.run_after == null || this.running.size >= this.maxParallel) return;
+      const due = Date.parse(next.run_after) - this.nowMs();
+      if (!(due > 0)) return;
+      // pump() re-arms on wake, so a clamped delay just wakes early and sleeps again.
+      delay = Math.min(due, MAX_TIMER_DELAY_MS);
+    }
+    this.armPollTimer(delay);
+  }
+
+  private armPollTimer(delay: number): void {
+    this.timer?.abort();
     const ac = new AbortController();
     this.timer = ac;
     this.deps.clock.sleep(delay, ac.signal).then(
@@ -385,6 +601,8 @@ class Engine implements TestableSyncEngine {
       runId: job.run_id,
       done: Promise.resolve(),
       stopping: false,
+      renewedAt: this.nowMs(),
+      lost: false,
     };
     this.running.set(job.id, entry);
     entry.done = this.execute(job, entry)
@@ -397,13 +615,30 @@ class Engine implements TestableSyncEngine {
           },
           'sync job settle failed',
         );
-        this.store.run(
-          "UPDATE sync_job SET state = 'failed', finished_at = ?, updated_at = ? WHERE id = ? AND state = 'running'",
-          this.now(),
-          this.now(),
-          job.id,
-        );
-        if (job.run_id !== null) this.finalizeRun(job.run_id);
+        if (entry.lost) return;
+        try {
+          const changed =
+            this.lease === null
+              ? this.store.run(
+                  "UPDATE sync_job SET state = 'failed', finished_at = ?, updated_at = ? WHERE id = ? AND state = 'running'",
+                  this.now(),
+                  this.now(),
+                  job.id,
+                )
+              : this.store.run(
+                  "UPDATE sync_job SET state = 'failed', finished_at = ?, updated_at = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND state = 'running' AND lease_owner = ?",
+                  this.now(),
+                  this.now(),
+                  job.id,
+                  this.lease.owner,
+                );
+          if (changed === 0) this.releaseLease(job.id);
+          if (job.run_id !== null) this.finalizeRun(job.run_id);
+        } catch (e2) {
+          if (this.lease === null) throw e2;
+          // Lease mode: the job keeps its lease, which expires and is taken over (claimLeased).
+          this.deps.logger.error({ jobId: job.id, type: job.type, err: errName(e2) }, 'sync job could not be marked failed');
+        }
       })
       .finally(() => {
         this.running.delete(job.id);
@@ -414,17 +649,44 @@ class Engine implements TestableSyncEngine {
   private async execute(job: JobRow, entry: Running): Promise<void> {
     let outcome: Outcome;
     try {
-      outcome = await this.runHandler(job, entry.controller.signal);
+      outcome = await this.runHandler(job, entry);
     } catch (e) {
       outcome = this.classify(job, e, entry);
     }
     if (entry.controller.signal.aborted && outcome.state !== 'cancelled' && entry.stopping) {
       outcome = this.classify(job, entry.controller.signal.reason, entry);
     }
+    // A lost lease means another engine owns the job now: nothing of this attempt's outcome is written.
+    if (entry.lost) return;
     this.settle(job, outcome);
   }
 
-  private async runHandler(job: JobRow, signal: AbortSignal): Promise<Outcome> {
+  /**
+   * Lease mode: the first statement of every write transaction of a job's handler. It confirms this engine still owns
+   * the job's lease (ownership only; renewal stays with watchRunning) and takes the write lock, so a worker whose
+   * lease was taken over can never commit a page after the new owner started. On 0 rows the job is stopped (marked
+   * lost when another engine owns it, so nothing of this attempt is settled) and the transaction is rolled back.
+   */
+  private leaseGuard(jobId: string, entry: Running): (() => void) | undefined {
+    const lease = this.lease;
+    if (lease === null) return undefined;
+    return () => {
+      const owned = this.store.run(
+        "UPDATE sync_job SET lease_owner = lease_owner WHERE id = ? AND state = 'running' AND lease_owner = ?",
+        jobId,
+        lease.owner,
+      );
+      if (owned === 1) return;
+      const row = this.store.get<{ lease_owner: string | null }>('SELECT lease_owner FROM sync_job WHERE id = ?', jobId);
+      const err = new LeaseLostError();
+      if (row === undefined || row.lease_owner !== lease.owner) entry.lost = true;
+      if (!entry.controller.signal.aborted) entry.controller.abort(err);
+      throw err;
+    };
+  }
+
+  private async runHandler(job: JobRow, entry: Running): Promise<Outcome> {
+    const signal = entry.controller.signal;
     const conn = job.connection_id === null ? undefined : this.connection(job.connection_id);
     if (conn === undefined || conn.status === 'disabled' || !isJobType(job.type))
       return { state: 'cancelled', code: 'gone' };
@@ -444,8 +706,10 @@ class Engine implements TestableSyncEngine {
       commitStats: adapter.getCommitStats !== undefined,
       commitDetails: adapter.getCommitDetails !== undefined,
     });
+    const guard = this.leaseGuard(job.id, entry);
+    const store = guard === undefined ? this.store : this.store.withWriteGuard(guard);
     const ctx: HandlerContext = {
-      store: this.store,
+      store,
       conn,
       runId: job.run_id,
       adapter,
@@ -458,7 +722,8 @@ class Engine implements TestableSyncEngine {
       filteredThresholdPerYear: this.deps.commitWalk?.filteredThresholdPerYear ?? DEFAULT_FILTERED_THRESHOLD_PER_YEAR,
       enqueue: (spec) => {
         if (signal.aborted) throw signal.reason;
-        this.enqueue(conn.id, job.run_id, spec);
+        if (guard === undefined) this.enqueue(conn.id, job.run_id, spec);
+        else store.tx(() => this.enqueue(conn.id, job.run_id, spec));
       },
     };
     const result = await handler(ctx, payload);
@@ -590,11 +855,16 @@ class Engine implements TestableSyncEngine {
   private settle(job: JobRow, o: Outcome): void {
     const now = this.now();
     this.store.tx(() => {
-      const row = this.store.get<{ state: string }>('SELECT state FROM sync_job WHERE id = ?', job.id);
-      if (row === undefined || row.state !== 'running') return;
+      const row = this.store.get<{ state: string; lease_owner: string | null }>('SELECT state, lease_owner FROM sync_job WHERE id = ?', job.id);
+      if (row === undefined) return;
+      // Lease mode: the job is settled only by its lease owner; a job cancelled by another process is only let go.
+      if (row.state !== 'running' || (this.lease !== null && row.lease_owner !== this.lease.owner)) {
+        this.releaseLease(job.id);
+        return;
+      }
       if (o.state === 'waiting' || o.state === 'retry_scheduled') {
         this.store.run(
-          'UPDATE sync_job SET state = ?, run_after = ?, attempt = attempt - ?, last_error_json = ?, updated_at = ? WHERE id = ?',
+          'UPDATE sync_job SET state = ?, run_after = ?, attempt = attempt - ?, last_error_json = ?, updated_at = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?',
           o.state,
           o.runAfter,
           o.refundAttempt ? 1 : 0,
@@ -623,7 +893,7 @@ class Engine implements TestableSyncEngine {
       }
       const terminal = o.state !== 'blocked_auth';
       this.store.run(
-        'UPDATE sync_job SET state = ?, last_error_json = ?, finished_at = ?, updated_at = ? WHERE id = ?',
+        'UPDATE sync_job SET state = ?, last_error_json = ?, finished_at = ?, updated_at = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?',
         o.state,
         o.code === undefined ? null : JSON.stringify({ code: o.code }),
         terminal ? now : null,
@@ -669,6 +939,12 @@ class Engine implements TestableSyncEngine {
             : 'active';
     this.setStatus(run.connection_id, status);
   }
+}
+
+function errName(e: unknown): string {
+  if (!(e instanceof Error)) return 'unknown';
+  const code: unknown = (e as Error & { code?: unknown }).code;
+  return typeof code === 'string' ? code : e.name;
 }
 
 export function createSyncEngine(deps: SyncEngineDeps): TestableSyncEngine {

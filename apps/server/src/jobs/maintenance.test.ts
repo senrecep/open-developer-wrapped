@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { enqueueJob, openDatabase } from '@odw/db';
+import { enqueueJob, insertAuditEvent, openDatabase } from '@odw/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createLogger, createRedactingLogger } from '../logger.js';
 import { tempDatabase } from '../test-support/seed.js';
@@ -210,5 +210,67 @@ describe('maintenance WAL checkpoint', () => {
     expect(t.m.run().walCheckpoint).toBe('done');
     const wal = `${t.db.sqlite.name}-wal`;
     expect(existsSync(wal) ? statSync(wal).size : 0).toBe(0);
+  });
+});
+
+describe('maintenance audit retention', () => {
+  const audit = (sqlite: Parameters<typeof insertAuditEvent>[0], id: string, ts: string, rawIp: string | null = null) =>
+    insertAuditEvent(sqlite, {
+      id,
+      ts,
+      actorKind: 'system',
+      actorId: null,
+      action: 'credential.needs_reauth',
+      targetKind: null,
+      targetId: null,
+      outcome: 'ok',
+      finishedAt: ts,
+      requestId: null,
+      ipHash: null,
+      userAgentClass: 'unknown',
+      detailJson: null,
+      rawIp,
+    });
+  const ids = (sqlite: Parameters<typeof insertAuditEvent>[0], table: string, col: string) =>
+    (sqlite.prepare(`SELECT ${col} AS id FROM ${table} ORDER BY ${col}`).all() as Array<{ id: string }>).map((r) => r.id);
+
+  it('deletes audit rows older than 12 months and raw addresses older than 30 days, keeps the rest', () => {
+    const t = setup({ backupDir: null }); // now = 2026-07-01T03:30:00.000Z
+    audit(t.db.sqlite, 'a-13mo', '2025-06-01T00:00:00.000Z', '192.0.2.1');
+    audit(t.db.sqlite, 'b-12mo-minus-1s', '2025-07-01T03:29:59.000Z');
+    audit(t.db.sqlite, 'c-11mo', '2025-08-01T00:00:00.000Z', '192.0.2.2');
+    audit(t.db.sqlite, 'd-31d', '2026-05-31T00:00:00.000Z', '192.0.2.3');
+    audit(t.db.sqlite, 'e-29d', '2026-06-02T00:00:00.000Z', '192.0.2.4');
+    const r = t.m.run();
+    expect(r).toMatchObject({ prunedAuditEvents: 2, prunedAuditIps: 3 });
+    expect(ids(t.db.sqlite, 'audit_events', 'id')).toEqual(['c-11mo', 'd-31d', 'e-29d']);
+    expect(ids(t.db.sqlite, 'audit_ip_raw', 'event_id')).toEqual(['e-29d']);
+    expect(t.events().find((e) => e['event'] === 'maintenance.completed')).toMatchObject({ prunedAuditEvents: 2, prunedAuditIps: 3 });
+    expect(JSON.stringify(t.lines)).not.toContain('192.0.2.');
+  });
+
+  it('prunes nothing while another process holds the database maintenance lock (split roles)', () => {
+    const t = setup({ backupDir: null });
+    audit(t.db.sqlite, 'old', '2024-01-01T00:00:00.000Z', '192.0.2.9');
+    const now = () => new Date('2026-07-01T03:30:00.000Z');
+    const otherProcess = new MaintenanceLock({ sqlite: t.db.sqlite, owner: 'web-1', now });
+    const held = otherProcess.tryAcquire('wipe');
+    expect(held).not.toBeNull();
+    const worker = createMaintenance({
+      cron: DEFAULT_MAINTENANCE_CRON,
+      timezone: 'UTC',
+      handle: t.db,
+      backupDir: null,
+      retentionDays: 7,
+      sizeWarnMb: 0,
+      lock: new MaintenanceLock({ sqlite: t.db.sqlite, owner: 'worker-1', now }),
+      logger: createRedactingLogger(createLogger({ level: 'silent', destination: { write: () => undefined } })),
+      now,
+    });
+    cleanups.push(() => worker.stop());
+    expect(worker.run().skipped).toBe(true);
+    expect(ids(t.db.sqlite, 'audit_events', 'id')).toEqual(['old']);
+    held?.();
+    expect(worker.run()).toMatchObject({ skipped: false, prunedAuditEvents: 1, prunedAuditIps: 1 });
   });
 });

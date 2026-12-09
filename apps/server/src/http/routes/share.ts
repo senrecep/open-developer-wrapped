@@ -1,4 +1,5 @@
 import type { OdwDatabase } from '@odw/db';
+import { isRetryableRenderError } from '../../render/render-pool.js';
 import { isCardTheme, parseShareOptions, renderShareCardSvg, SHARE_SIZES, sharePeriodText, type CardTheme, type ShareDate, type ShareProviderKey, type ShareSize, type ShareViewModel } from '@odw/reports';
 import { Hono } from 'hono';
 import { providerDisplayLabel } from '../../providers.js';
@@ -10,7 +11,7 @@ export interface ShareRouteDeps extends ShareReadDeps {
   db: OdwDatabase;
   now: () => Date;
   /** PNG raster of the card SVG; the default is the resvg raster with provenance chunks. A test seam. */
-  renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer;
+  renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer | Promise<Buffer>;
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -38,7 +39,7 @@ function latin1Period(vm: ShareViewModel): string {
 
 /**
  * `/api/share` (P6, §11.5): the allow-list share view of a stored Wrapped. Database only: no engine, no provider call.
- * Admin-only (mounted behind requireSession + requireAdmin): the response also carries the composer's private details.
+ * Owner-only (mounted behind the owner guard): the response also carries the composer's private details.
  * Every answer is `Cache-Control: no-store`. Nothing about the report is logged.
  *
  * GET `/:reportId?reveal=1,3&hidePublic=0&revealOrgs=0&round=0&initials=0&hideProviders=0&activity=auto`:
@@ -83,7 +84,7 @@ export function shareRoutes(deps: ShareRouteDeps): Hono<ApiEnv> {
     }
   });
 
-  r.get('/:reportId/card.png', (c) => {
+  r.get('/:reportId/card.png', async (c) => {
     const all = c.req.queries();
     if (Object.values(all).some((values) => values.length !== 1)) return c.json({ error: 'invalid_options' }, 400);
     // size and theme are card presentation, not share options: take them out before the strict option parser.
@@ -114,7 +115,14 @@ export function shareRoutes(deps: ShareRouteDeps): Hono<ApiEnv> {
       providerLabel: (k: ShareProviderKey) => providerDisplayLabel(k),
       generatedAt,
     });
-    const png = renderPng(svg, { width: SHARE_SIZES[cardSize].width, provenance: { generatedAt, period: latin1Period(vm) } });
+    let png: Buffer;
+    try {
+      png = await renderPng(svg, { width: SHARE_SIZES[cardSize].width, provenance: { generatedAt, period: latin1Period(vm) } });
+    } catch (err) {
+      // Only the worker pool (ODW_RENDER_WORKERS > 0) refuses this way; the inline renderer never does.
+      if (isRetryableRenderError(err)) return c.json({ error: 'busy' }, 503, { 'Cache-Control': 'no-store', 'Retry-After': '1' });
+      throw err;
+    }
     return c.body(new Uint8Array(png), 200, {
       'Content-Type': 'image/png',
       'Content-Disposition': `attachment; filename="${cardPngFilename(vm, cardSize)}"`,

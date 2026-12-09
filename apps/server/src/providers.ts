@@ -1,6 +1,7 @@
 // The one place that names concrete providers (rule R12): a static map of loaders, so a provider package is imported
 // only when ODW_PROVIDERS enables it.
-import { ProviderFailure, createProviderRegistry, validateProviderFactory, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
+import type { BetterAuthOptions } from 'better-auth';
+import { ProviderFailure, createProviderRegistry, validateProviderFactory, type HttpClient, type ProviderFactory, type ProviderRegistry } from '@odw/provider-sdk';
 import {
   findInstance,
   instanceLabelOf,
@@ -321,4 +322,185 @@ export function providerClientsFromEnv(ids: readonly string[], env: NodeJS.Proce
 export async function loadProviders(env: NodeJS.ProcessEnv, deps: LoadProviderRegistryDeps = {}): Promise<InstanceRegistry> {
   const ids = parseProviderIds(env['ODW_PROVIDERS'], deps.loaders);
   return loadProviderRegistry({ ids, clients: providerClientsFromEnv(ids, env) }, deps);
+}
+
+// ---------- Sign-in providers (P1.5-e) ----------
+//
+// Public sign-in through a code host ("hosted fast lane"). Separate OAuth apps from the deep-lane connections above:
+// their client values live in ODW_<ID>_LOGIN_CLIENT_ID / ODW_<ID>_LOGIN_CLIENT_SECRET, and a provider is registered
+// with Better Auth only when both are set. No env, no provider: a self-host instance never offers OAuth sign-in.
+
+export const LOGIN_PROVIDER_IDS = ['github', 'gitlab'] as const;
+export type LoginProviderId = (typeof LOGIN_PROVIDER_IDS)[number];
+
+export interface LoginProviderClient {
+  id: LoginProviderId;
+  clientId: string;
+  clientSecret: string;
+}
+
+export function loginProviderEnvName(id: LoginProviderId, suffix: 'LOGIN_CLIENT_ID' | 'LOGIN_CLIENT_SECRET'): string {
+  return `ODW_${id.toUpperCase()}_${suffix}`;
+}
+
+/** Sign-in providers whose client id and secret are both set, plus a warning per half-configured one. */
+export function loginProvidersFromEnv(env: NodeJS.ProcessEnv): { clients: LoginProviderClient[]; warnings: string[] } {
+  const clients: LoginProviderClient[] = [];
+  const warnings: string[] = [];
+  for (const id of LOGIN_PROVIDER_IDS) {
+    const clientId = blank(env[loginProviderEnvName(id, 'LOGIN_CLIENT_ID')]);
+    const clientSecret = blank(env[loginProviderEnvName(id, 'LOGIN_CLIENT_SECRET')]);
+    if (clientId !== undefined && clientSecret !== undefined) clients.push({ id, clientId, clientSecret });
+    else if (clientId !== undefined || clientSecret !== undefined) {
+      warnings.push(
+        `${loginProviderEnvName(id, 'LOGIN_CLIENT_ID')} and ${loginProviderEnvName(id, 'LOGIN_CLIENT_SECRET')} must both be set: OAuth sign-in with ${providerDisplayLabel(id)} stays off`,
+      );
+    }
+  }
+  return { clients, warnings };
+}
+
+/** Reserved TLD (RFC 2606): an address no mailbox and no other account can ever have. */
+export const SYNTHETIC_EMAIL_DOMAIN = 'oauth.odw.invalid';
+
+/**
+ * The email stored for an OAuth sign-in: derived from the provider's stable numeric account id, never the provider
+ * email. Better Auth looks users up by email, so a provider email equal to the owner's (or any user's) would otherwise
+ * reach that account; a synthetic address keeps every OAuth identity its own user, needs no email scope and works
+ * when the profile hides its email. Marked unverified, so nothing treats it as a reachable address.
+ */
+export function syntheticLoginEmail(id: LoginProviderId, accountId: string | number): string {
+  return `${id}-${String(accountId)}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+export type SocialProvidersConfig = NonNullable<BetterAuthOptions['socialProviders']>;
+
+/**
+ * Better Auth `socialProviders` for the configured sign-in providers. Scopes are the minimum to read the profile:
+ * `read:user` on GitHub (default scopes off, so no email scope), `read_user openid profile` on gitlab.com.
+ * `signUp: false` (ODW_PUBLIC_SIGNUP=off) refuses new users even when the client asks for sign-up; existing users
+ * still sign in. The avatar URL and the provider email are not stored.
+ */
+export function socialProvidersConfig(clients: readonly LoginProviderClient[], o: { signUp: boolean }): SocialProvidersConfig {
+  const out: SocialProvidersConfig = {};
+  for (const c of clients) {
+    const common = { clientId: c.clientId, clientSecret: c.clientSecret, disableDefaultScope: true, disableSignUp: !o.signUp };
+    if (c.id === 'github') {
+      out.github = {
+        ...common,
+        scope: ['read:user'],
+        mapProfileToUser: (p) => ({ email: syntheticLoginEmail('github', p.id), emailVerified: false, name: p.name || p.login, image: undefined }),
+      };
+    } else {
+      out.gitlab = {
+        ...common,
+        issuer: 'https://gitlab.com',
+        scope: ['read_user', 'openid', 'profile'],
+        mapProfileToUser: (p) => ({ email: syntheticLoginEmail('gitlab', p.id), emailVerified: false, name: p.name || p.username, image: undefined }),
+      };
+    }
+  }
+  return out;
+}
+
+// ---------- Bitbucket Cloud sign-in (P4, ODW_PUBLIC_LOOKUP=on with ODW_BITBUCKET_LOOKUP=on only) ----------
+//
+// Bitbucket has no OpenID Connect and no Better Auth built-in, so it goes through Better Auth's generic OAuth plugin,
+// which registers it as one more social provider: the same `/sign-in/social` start (body allow-list, setup gate,
+// state row and cookie), the same `/callback/:id` endpoint, the same account hooks (sealed tokens, no owner, no
+// implicit linking). Its consumer values are ODW_BITBUCKET_LOGIN_CLIENT_ID/_SECRET, read by loadLookupConfig.
+
+export type GenericOAuthProviderConfig = import('better-auth/plugins/generic-oauth').GenericOAuthConfig;
+
+/** Synthetic address of a Bitbucket sign-in: the account UUID without braces (see {@link syntheticLoginEmail}). */
+export function syntheticBitbucketEmail(uuid: string): string {
+  return `bitbucket-${uuid.replace(/[{}]/g, '')}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+/**
+ * The generic OAuth configuration of Bitbucket Cloud sign-in. No `scope` parameter is sent: a Bitbucket consumer's
+ * permissions are fixed on the consumer itself (Account, Repositories and Pull requests, read). The profile is read
+ * from `/2.0/user` only after the token's reported scopes are checked against exactly those three, so a consumer
+ * configured wider is refused at sign-in (no account row, no stored token). PKCE and HTTP Basic client
+ * authentication at the token endpoint. The account id is the canonical account UUID, which never changes on rename.
+ */
+export async function bitbucketSignInConfig(o: { clientId: string; clientSecret: string; signUp: boolean; http: HttpClient }): Promise<GenericOAuthProviderConfig> {
+  const bb = await import('@odw/provider-bitbucket');
+  return {
+    providerId: bb.LOOKUP_PROVIDER.provider,
+    name: providerDisplayLabel(bb.LOOKUP_PROVIDER.provider),
+    clientId: o.clientId,
+    clientSecret: o.clientSecret,
+    authorizationUrl: bb.SIGN_IN_ENDPOINTS.authorizationUrl,
+    tokenUrl: bb.SIGN_IN_ENDPOINTS.tokenUrl,
+    scopes: [],
+    pkce: true,
+    authentication: 'basic',
+    disableSignUp: !o.signUp,
+    async getUserInfo(tokens) {
+      const token = tokens.accessToken;
+      if (token === undefined || token === '') return null;
+      let r: Awaited<ReturnType<typeof bb.fetchSignInProfile>>;
+      try {
+        r = await bb.fetchSignInProfile({ http: o.http, token, allowedScopes: bb.OWN_TOKEN_SCOPES, now: new Date(), signal: AbortSignal.timeout(15_000) });
+      } catch {
+        return null;
+      }
+      if (r.kind !== 'ok') return null;
+      return { id: r.uuid, name: r.login, email: syntheticBitbucketEmail(r.uuid), emailVerified: false, image: undefined };
+    },
+  };
+}
+
+// ---------- Refresh of expiring sign-in tokens (F2) ----------
+//
+// GitLab and Bitbucket sign-in access tokens expire after about two hours; GitHub's OAuth app tokens do not expire
+// and are only read. connections/login-tokens.ts `createLoginTokenSource` refreshes with these clients before an
+// own-token read; the client values are the sign-in's own (ODW_GITLAB_LOGIN_CLIENT_*, ODW_BITBUCKET_LOGIN_CLIENT_*).
+
+/** One provider's refresh client (connections/login-tokens.ts `LoginTokenRefreshClient`, declared here without an import). */
+export interface LoginTokenRefreshClientConfig {
+  tokenUrl: string;
+  clientId: string;
+  clientSecret: string;
+  authentication: 'basic' | 'post';
+  extraValidityMs?: number;
+  allowedScopes?: readonly string[];
+}
+
+/**
+ * The token-endpoint clients of the sign-in providers whose access tokens expire, by provider id. GitLab sends its
+ * client in the form body (as its sign-in does), Bitbucket with HTTP Basic. A Bitbucket report job runs for up to
+ * `bitbucketJobMs` after the token is read, so its token must stay valid that long; a refreshed token reporting any
+ * scope beyond the sign-in's own is refused (never stored).
+ */
+export async function loginTokenRefreshClients(o: {
+  loginProviders: readonly LoginProviderClient[];
+  bitbucket?: { clientId: string; clientSecret: string } | undefined;
+  bitbucketJobMs: number;
+}): Promise<Record<string, LoginTokenRefreshClientConfig>> {
+  const out: Record<string, LoginTokenRefreshClientConfig> = {};
+  const gitlab = o.loginProviders.find((c) => c.id === 'gitlab');
+  if (gitlab !== undefined) {
+    const gl = await import('@odw/provider-gitlab');
+    out[gl.LOOKUP_PROVIDER.provider] = {
+      tokenUrl: 'https://gitlab.com/oauth/token',
+      clientId: gitlab.clientId,
+      clientSecret: gitlab.clientSecret,
+      authentication: 'post',
+      allowedScopes: gl.OWN_TOKEN_SCOPES,
+    };
+  }
+  if (o.bitbucket !== undefined) {
+    const bb = await import('@odw/provider-bitbucket');
+    out[bb.LOOKUP_PROVIDER.provider] = {
+      tokenUrl: bb.SIGN_IN_ENDPOINTS.tokenUrl,
+      clientId: o.bitbucket.clientId,
+      clientSecret: o.bitbucket.clientSecret,
+      authentication: 'basic',
+      extraValidityMs: o.bitbucketJobMs,
+      allowedScopes: bb.OWN_TOKEN_SCOPES,
+    };
+  }
+  return out;
 }

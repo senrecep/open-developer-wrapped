@@ -1,6 +1,8 @@
 import { lazy } from "react";
 import { Navigate, Route, Routes } from "react-router";
-import { AuthLayout, OperateLayout, PublicLayout, StageLayout } from "../components/shell";
+import { AuthLayout, LookupLayout, MeLayout, OperateLayout, PublicLayout, StageLayout } from "../components/shell";
+import { readLookupMarker } from "../lookup/model";
+import { readSignInMarker } from "../me/model";
 import { LoginScreen } from "../screens/LoginScreen";
 import { SetupScreen } from "../screens/SetupScreen";
 
@@ -18,6 +20,11 @@ const ShareScreen = lazy(() => import("../share/ShareScreen").then((m) => ({ def
 const MonthlyReportScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.MonthlyReportScreen })));
 const WrappedListScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.WrappedListScreen })));
 const WrappedReportScreen = lazy(() => import("../wrapped/WrappedRoutes").then((m) => ({ default: m.WrappedReportScreen })));
+
+/** ODW_PUBLIC_LOOKUP: the server marks the page; without the marker the /lookup routes do not exist. */
+const LOOKUP_ENABLED = readLookupMarker().enabled;
+/** OAuth sign-in: the server marks the page; without the marker the /me and /u routes do not exist. */
+const SIGN_IN = readSignInMarker();
 
 /**
  * Four layouts: Operate (rail + main column), Stage (full-bleed Wrapped story and monthly report), Auth (setup and
@@ -47,6 +54,13 @@ export function App() {
         <Route path="/login" element={<LoginScreen />} />
       </Route>
       <Route path="/p/:slug" element={<PublicLayout />} />
+      {LOOKUP_ENABLED && <Route path="/lookup" element={<LookupLayout page="form" />} />}
+      {LOOKUP_ENABLED && <Route path="/lookup/:provider/:login" element={<LookupLayout page="report" />} />}
+      {LOOKUP_ENABLED && <Route path="/privacy/erasure" element={<LookupLayout page="erasure" />} />}
+      {SIGN_IN.enabled && <Route path="/me" element={<MeLayout page="home" />} />}
+      {SIGN_IN.enabled && <Route path="/me/settings" element={<MeLayout page="settings" />} />}
+      {SIGN_IN.claims && <Route path="/me/report/:year" element={<MeLayout page="report" />} />}
+      {SIGN_IN.claims && <Route path="/u/:slug" element={<MeLayout page="user" />} />}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

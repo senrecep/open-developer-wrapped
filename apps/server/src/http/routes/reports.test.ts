@@ -31,7 +31,7 @@ describe('GET /api/reports/monthly/:yyyy-mm', () => {
   it('answers 401 without a session and 403 for a non-admin', async () => {
     const { h, cookie } = await setup();
     expect((await h.get('/api/reports/monthly/2026-03')).status).toBe(401);
-    h.handle.db.update(user).set({ role: 'member' }).run();
+    h.handle.db.update(user).set({ role: 'user' }).run();
     expect((await h.get('/api/reports/monthly/2026-03', cookie)).status).toBe(403);
   });
 
