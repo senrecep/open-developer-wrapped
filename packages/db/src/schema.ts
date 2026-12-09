@@ -1554,8 +1554,8 @@ export const lookupBlock = sqliteTable(
 );
 
 /**
- * Fixed-window counters of the public lookup (per keyed client hash, global, per-login cooldown). They live in the
- * database so a restart does not reset them. `key` never holds a raw address. Expired rows are pruned.
+ * Fixed-window daily counters of the public lookup (per keyed client hash, and `global` for the instance). They live
+ * in the database so a restart does not reset them (the one-minute per-login cooldown is kept in memory instead). `key` never holds a raw address. Expired rows are pruned.
  */
 export const lookupQuota = sqliteTable(
   'lookup_quota',

@@ -39,10 +39,11 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 - Public username lookup, off by default (`ODW_PUBLIC_LOOKUP=on`): `/lookup` and `GET /api/lookup/github/<login>`
   build a fast report of a GitHub account's year from the totals GitHub publishes (contribution calendar, GitHub's own
   counts, top public repositories, partial lists marked as such, no rankings), without signing in. It needs an
-  instance token without scopes (`ODW_GITHUB_LOOKUP_TOKEN`) and Cloudflare Turnstile keys (`ODW_TURNSTILE`,
+  instance token without scopes (`ODW_GITHUB_LOOKUP_TOKEN`; the answers for a token GitHub reports scopes for are
+  discarded and lookups pause) and Cloudflare Turnstile keys (`ODW_TURNSTILE`,
   `ODW_TURNSTILE_SITE_KEY`, `ODW_TURNSTILE_SECRET_KEY`), and is bounded by per-address and daily limits
   (`ODW_LOOKUP_DAILY_LIMIT`), a cache and a circuit breaker. `odw lookup block <login>` takes an account out of the
-  lookup and deletes its stored reports; `odw lookup unblock` lifts it. Migration 0015 adds the lookup tables, which
+  lookup and deletes its stored reports; `odw lookup unblock` lifts it. The block list survives "Delete everything". Migration 0015 adds the lookup tables, which
   stay empty while the flag is off. See [docs/env-reference.md](docs/env-reference.md#public-username-lookup) and
   [docs/privacy.md](docs/privacy.md#public-username-lookup).
 - Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,

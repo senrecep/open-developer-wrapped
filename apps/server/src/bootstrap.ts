@@ -440,7 +440,7 @@ export async function startServer(
     let lookup: LookupService | undefined;
     if (config.capabilities.publicLookup && options.lookup !== undefined) {
       const lc = options.lookup;
-      const [{ createLookupService }, { createTurnstileVerifier, TURNSTILE_TIMEOUT_MS }] = await Promise.all([
+      const [{ createLookupService }, { createTurnstileVerifier, turnstileHostnames, TURNSTILE_TIMEOUT_MS }] = await Promise.all([
         import('./lookup/service.js'),
         import('./lookup/turnstile.js'),
       ]);
@@ -454,7 +454,14 @@ export async function startServer(
         turnstile:
           lc.turnstile === null
             ? null
-            : { siteKey: lc.turnstile.siteKey, verifier: createTurnstileVerifier({ http: lookupHttp(TURNSTILE_TIMEOUT_MS), secretKey: lc.turnstile.secretKey }) },
+            : {
+                siteKey: lc.turnstile.siteKey,
+                verifier: createTurnstileVerifier({
+                  http: lookupHttp(TURNSTILE_TIMEOUT_MS),
+                  secretKey: lc.turnstile.secretKey,
+                  hostnames: turnstileHostnames(config.allowedHosts),
+                }),
+              },
         dailyLimit: lc.dailyLimit,
         clientHash: (k) => createHmac('sha256', clientKey).update(k, 'utf8').digest('hex').slice(0, 32),
         audit,

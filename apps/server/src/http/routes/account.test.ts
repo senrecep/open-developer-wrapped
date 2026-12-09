@@ -1,6 +1,7 @@
 import { statSync, writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { EXPORT_EXCLUDED_TABLES, EXPORT_TABLES, bundledMigrationCount, enqueueJob, insertReportSnapshot, openDatabase, type OdwExport } from '@odw/db';
+import { EXPORT_EXCLUDED_TABLES, EXPORT_TABLES, bundledMigrationCount, createLookupStore, enqueueJob, insertReportSnapshot, openDatabase, type OdwExport } from '@odw/db';
+import { LOOKUP_PROVIDER } from '@odw/provider-github';
 import { afterEach, describe, expect, it } from 'vitest';
 import { authCookieNames } from '../../auth.js';
 import { ADMIN, createLifecycleHarness, type LifecycleHarness } from '../../test-support/lifecycle.js';
@@ -274,6 +275,32 @@ describe('POST /api/account/delete-everything', () => {
       other.sqlite.exec('COMMIT');
       other.close();
     }
+  });
+
+  it('keeps the public lookup opt-out list (default scope, as the settings page sends it) and deletes the cached reports', async () => {
+    const h = setup();
+    const cookie = await h.signIn();
+    const key = { provider: LOOKUP_PROVIDER.provider, instance: LOOKUP_PROVIDER.instance };
+    const store = createLookupStore(h.handle.sqlite);
+    store.block(key, '583231', 'subject_request', NOW.toISOString());
+    store.putSnapshot({
+      ...key,
+      externalId: '1',
+      year: 2026,
+      scope: 'aggregate',
+      login: 'octocat',
+      schemaVersion: 1,
+      payloadJson: '{"v":1}',
+      etag: '"e"',
+      fetchedAt: NOW.toISOString(),
+      freshUntil: '2026-07-05T05:30:00.000Z',
+      staleUntil: '2026-07-05T23:30:00.000Z',
+    });
+    const res = await del(h, cookie, { password: ADMIN.password, confirm: DELETE_CONFIRMATION });
+    expect(res.status).toBe(200);
+    expect(store.isBlocked(key, '583231')).toBe(true);
+    expect((h.handle.sqlite.prepare('SELECT count(*) AS n FROM lookup_snapshot').get() as { n: number }).n).toBe(0);
+    expect((h.handle.sqlite.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n).toBe(0);
   });
 
   it('wipes the data, issues a setup token, expires the cookies and signs the old jar out', async () => {

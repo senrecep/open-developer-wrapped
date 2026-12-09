@@ -1,5 +1,5 @@
-// "Delete everything" (report §11.6): empties every table except migration bookkeeping, the maintenance lock and the
-// audit log (whose account ids it replaces with tombstones), then rewrites the file so the deleted rows leave no
+// "Delete everything" (report §11.6): empties every table except migration bookkeeping, the maintenance lock, the
+// public lookup's opt-out list and the audit log (whose account ids it replaces with tombstones), then rewrites the file so the deleted rows leave no
 // recoverable bytes in the database, WAL or free pages (secure_delete is also on).
 import { createHmac, randomBytes } from 'node:crypto';
 import { anonymiseAuditAccounts } from './audit.js';
@@ -36,12 +36,14 @@ function quoteIdent(name: string): string {
 
 /**
  * Tables a wipe keeps: migration bookkeeping, the cross-process maintenance lock, which the wipe itself holds while it
- * runs (emptying it would let another process start a backup or VACUUM in the middle of the wipe), and the append-only
- * audit log, whose account ids the wipe replaces with tombstones instead (its triggers reject a DELETE). None of them
- * holds user data afterwards. With the audit log off (`ODW_AUDIT=off`, the self-host default) and never on before,
- * `audit_events` has no rows, so the wipe leaves every table empty, as before the audit log existed.
+ * runs (emptying it would let another process start a backup or VACUUM in the middle of the wipe), the append-only
+ * audit log, whose account ids the wipe replaces with tombstones instead (its triggers reject a DELETE), and the public
+ * lookup's opt-out list (`lookup_block`: only provider account ids of people who asked to be left out; wiping the data
+ * must not undo an opt-out). None of them holds user data of the instance afterwards. With the audit log off
+ * (`ODW_AUDIT=off`, the self-host default) and never on before, and the lookup never on (`ODW_PUBLIC_LOOKUP=off`, the
+ * default), `audit_events` and `lookup_block` have no rows, so the wipe leaves every table empty, as in v1.2.5.
  */
-const KEPT_TABLES = ['__drizzle_migrations', 'maintenance_lock', 'audit_events'];
+const KEPT_TABLES = ['__drizzle_migrations', 'maintenance_lock', 'audit_events', 'lookup_block'];
 
 export interface DeleteEverythingOptions {
   /**
@@ -59,11 +61,8 @@ export interface DeleteEverythingOptions {
 export const WIPE_SCOPES = ['instance', 'data'] as const;
 export type WipeScope = (typeof WIPE_SCOPES)[number];
 
-/**
- * Tables a `data` wipe keeps in addition to {@link KEPT_TABLES}: accounts, their credentials, instance settings, and the
- * public lookup's opt-out list (a data wipe must not lift anybody's opt-out).
- */
-const ACCOUNT_TABLES = ['user', 'session', 'account', 'verification', 'passkey', 'step_up_token', 'app_settings', 'rate_limit', 'lookup_block'];
+/** Tables a `data` wipe keeps in addition to {@link KEPT_TABLES}: accounts, their credentials and instance settings. */
+const ACCOUNT_TABLES = ['user', 'session', 'account', 'verification', 'passkey', 'step_up_token', 'app_settings', 'rate_limit'];
 
 function ephemeralTombstone(): (accountId: string) => string {
   const key = randomBytes(32);
@@ -86,8 +85,8 @@ export function wipeableTables(handle: Pick<DatabaseHandle, 'sqlite'>): string[]
 /**
  * Deletes all rows from every application table in one IMMEDIATE transaction (foreign keys are checked at commit),
  * resets AUTOINCREMENT counters, then checkpoints the WAL, VACUUMs and checkpoints again so the file and the WAL hold
- * no deleted content. The schema, the applied-migration list, the maintenance lock rows and the audit log stay; the
- * audit log's account ids are replaced with tombstones in the same transaction.
+ * no deleted content. The schema, the applied-migration list, the maintenance lock rows, the lookup opt-out list and
+ * the audit log stay; the audit log's account ids are replaced with tombstones in the same transaction.
  *
  * Only the final checkpoint decides: when it reports busy (another connection holds a read snapshot) the deleted
  * pages may still be in the main file, and `WipeIncompleteError` is thrown after the delete. The first checkpoint only

@@ -146,8 +146,12 @@ export type PublicLookupResult =
   | { kind: 'organization'; externalId: null; budget: LookupBudget | null }
   /** Primary or secondary rate limit; `retryAfterSeconds` from the provider's headers (at least 1). */
   | { kind: 'rate_limited'; retryAfterSeconds: number; budget: LookupBudget | null }
-  /** The instance token was refused (operator problem; never retried). */
-  | { kind: 'unauthorized' }
+  /**
+   * The instance token cannot be used (operator problem; never retried): `refused` = GitHub answered 401; `scoped` =
+   * GitHub reported OAuth scopes for it (a classic token with scopes can count private contributions it can see, so its
+   * answer is discarded unread).
+   */
+  | { kind: 'unauthorized'; reason: 'refused' | 'scoped' }
   /** Network error, timeout, 5xx, an unexpected status or a response that does not parse. */
   | { kind: 'unavailable' };
 
@@ -167,6 +171,19 @@ function header(res: HttpResponse, name: string): number | undefined {
   const raw = res.headers[name];
   if (raw === undefined || !/^\d+$/.test(raw.trim())) return undefined;
   return Number(raw.trim());
+}
+
+/**
+ * The OAuth scopes GitHub reports for the token in `x-oauth-scopes` (classic tokens and OAuth tokens; comma-separated,
+ * empty for a token without scopes). Fine-grained and app tokens send no such header: an empty list either way.
+ */
+export function grantedScopes(res: HttpResponse): string[] {
+  const raw = res.headers['x-oauth-scopes'];
+  if (raw === undefined) return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s !== '');
 }
 
 function retryAfterSeconds(res: HttpResponse, now: Date): number {
@@ -225,8 +242,11 @@ export async function fetchPublicContributions(req: PublicLookupRequest): Promis
     return { kind: 'unavailable' };
   }
 
+  // A token with any scope is refused before anything of the response is read: the lookup must see only what GitHub
+  // shows an anonymous visitor, and a scoped token can add private contributions to the counts.
+  if (grantedScopes(res).length > 0) return { kind: 'unauthorized', reason: 'scoped' };
   const budget = headerBudget(res);
-  if (res.status === 401) return { kind: 'unauthorized' };
+  if (res.status === 401) return { kind: 'unauthorized', reason: 'refused' };
   if (res.status === 429 || (res.status === 403 && (header(res, 'x-ratelimit-remaining') === 0 || res.headers['retry-after'] !== undefined))) {
     return { kind: 'rate_limited', retryAfterSeconds: retryAfterSeconds(res, req.now), budget };
   }

@@ -62,8 +62,9 @@ Commands:
       files or APP_ENCRYPTION_KEY) exists for every stored credential. Missing key ids are listed. Exit 0 or 1.
   lookup block <login> | --id <id> [--reason subject_request|operator]
       Public lookup opt-out: delete every stored snapshot of the account and refuse future lookups of it (they
-      answer "not found"). <login> works while the server knows its account id (it was looked up within the last
-      hour); otherwise give the numeric account id with --id. The default reason is subject_request.
+      answer "not found"). <login> works while the server still maps it to an account id (as long as a stored
+      report of that login is kept: up to 24 hours after a lookup of the current year, up to 30 days for a past
+      year); otherwise give the numeric account id with --id. The default reason is subject_request.
   lookup unblock <login> | --id <id>
       Lift a block set with lookup block.
   restore <file> [--yes]

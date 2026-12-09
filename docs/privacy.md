@@ -393,7 +393,9 @@ Off by default. With `ODW_PUBLIC_LOOKUP=off` none of the following exists: no ro
 and the lookup tables stay empty.
 
 With `ODW_PUBLIC_LOOKUP=on` anyone can ask for a fast report of a GitHub account's year at `/lookup`. The server
-makes one read-only GraphQL request with the instance token (`ODW_GITHUB_LOOKUP_TOKEN`, no scopes) and reads only
+makes one read-only GraphQL request with the instance token (`ODW_GITHUB_LOOKUP_TOKEN`, no scopes; an answer for a
+token GitHub reports scopes for is discarded unread, so private contributions it could see never reach a report) and
+reads only
 data GitHub already shows publicly on the profile: the contribution calendar, GitHub's own counts of commits, pull
 requests, reviews and issues, the number of private contributions (a count only, no names or details) and the public
 repositories with the most commits. Organizations are refused.
@@ -415,7 +417,8 @@ repositories with the most commits. Organizations are refused.
 - **Opt-out.** An account holder can ask the operator to take the account out of the lookup:
   `odw lookup block <login>` deletes every stored report of the account, and from then on a lookup answers the same
   "not found" as for an account that does not exist. The block list holds only GitHub's numeric account id and
-  survives "Delete everything" (wiping the data must not undo an opt-out). See
+  survives "Delete everything" (wiping the data must not undo an opt-out). A CDN in front of the instance may keep
+  serving a copy of a report for up to 10 minutes after the block (`s-maxage=600`) unless the operator purges it. See
   [env-reference.md](env-reference.md#public-username-lookup).
 - **No rankings.** A report shows the account's own totals, named as GitHub's counts, and marks lists that GitHub cut
   short as partial. It never ranks, compares or scores anyone.

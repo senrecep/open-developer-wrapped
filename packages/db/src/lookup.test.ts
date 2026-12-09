@@ -86,7 +86,7 @@ describe('lookup store', () => {
     expect(store.isBlocked(KEY, '583231')).toBe(false);
   });
 
-  it('a data wipe keeps the block list, an instance wipe empties it', () => {
+  it('every wipe keeps the block list (wiping the data must not undo an opt-out) and deletes the snapshots', () => {
     const { handle } = fresh();
     const store = createLookupStore(handle.sqlite);
     store.block(KEY, '583231', 'subject_request', T0);
@@ -94,8 +94,12 @@ describe('lookup store', () => {
     deleteEverything(handle, { scope: 'data' });
     expect(store.isBlocked(KEY, '583231')).toBe(true);
     expect(store.getSnapshot(KEY, '1', 2026, T0)).toBeNull();
+    store.putSnapshot(snapshot({ externalId: '1' }));
     deleteEverything(handle, { scope: 'instance' });
-    expect(store.isBlocked(KEY, '583231')).toBe(false);
+    expect(store.isBlocked(KEY, '583231')).toBe(true);
+    expect(store.getSnapshot(KEY, '1', 2026, T0)).toBeNull();
+    deleteEverything(handle);
+    expect(store.isBlocked(KEY, '583231')).toBe(true);
   });
 
   it('counts hits in a fixed window that survives reopening the database file', () => {
@@ -130,8 +134,11 @@ describe('lookup store', () => {
     handle.sqlite.transaction(() => {
       for (let i = 0; i < LOOKUP_CAPS.quota + 10; i++) insert.run(`k${i}`, T0, at(3600_000 + i));
     })();
+    // The instance-wide counter expires soonest but is exempt from the cap (dropping it would reset the daily limit).
+    store.hit('global', at(4000), 3000);
     store.prune(at(5000));
-    expect(count('lookup_quota')).toBe(LOOKUP_CAPS.quota);
+    expect(count('lookup_quota')).toBe(LOOKUP_CAPS.quota + 1);
+    expect(store.peek('global', at(5000))).toBe(1);
     // The rows closest to expiry went first.
     expect(store.peek('k0', at(5000))).toBe(0);
     expect(store.peek(`k${LOOKUP_CAPS.quota + 9}`, at(5000))).toBe(1);

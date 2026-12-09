@@ -221,6 +221,39 @@ describe('lookup service: abuse controls', () => {
     expect(e.http.logins).toEqual(['c1', 'c3']);
   });
 
+  it('a token with OAuth scopes: the answer is discarded unread, the breaker opens for five minutes, nothing is stored', async () => {
+    const e = setup({ limits: { cooldownMs: 0 } });
+    e.http.answer(() => ({ headers: { 'x-oauth-scopes': 'repo, read:org' }, bodyText: lookupUserBody() }));
+    expect(await e.service.lookup(req())).toEqual({ kind: 'unavailable', retryAfterSeconds: 300 });
+    expect(await e.service.lookup(req({ login: 'c4' }))).toEqual({ kind: 'unavailable', retryAfterSeconds: 300 });
+    expect(e.http.logins).toEqual(['octocat']);
+    for (const t of ['lookup_snapshot', 'lookup_login']) {
+      expect((e.handle.sqlite.prepare(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n, t).toBe(0);
+    }
+    const logs = e.logs.join('\n');
+    expect(logs).toContain('lookup.token_scoped');
+    expect(logs).not.toContain('lookup.token_refused');
+    expect(logs).not.toContain(SYNTHETIC_LOOKUP_TOKEN);
+    // A token without scopes (empty header) is used.
+    e.clock.advance(LOOKUP_LIMITS.unauthorizedOpenMs);
+    e.http.answer(() => ({ headers: { 'x-oauth-scopes': '' }, bodyText: lookupUserBody() }));
+    expect((await e.service.lookup(req())).kind).toBe('ok');
+  });
+
+  it('refused requests use up neither the daily limit nor a siteverify call', async () => {
+    const e = setup({ dailyLimit: 2, limits: { perClientPerDay: 1 } });
+    e.http.answer(() => ({ status: 502 }));
+    expect((await e.service.lookup(req())).kind).toBe('unavailable');
+    // Cooldown refusals from other clients do not count against the instance's daily limit.
+    for (const ip of ['192.0.2.20', '192.0.2.21', '192.0.2.22']) expect((await e.service.lookup(req({ clientKey: ip }))).kind).toBe('rate_limited');
+    expect(e.http.sent).toHaveLength(1);
+    expect(e.handle.sqlite.prepare("SELECT count FROM lookup_quota WHERE key = 'global'").get()).toEqual({ count: 1 });
+    // The first client has used its quota: it is refused before Turnstile is asked.
+    const asked = e.verifier.tokens.length;
+    expect((await e.service.lookup(req({ login: 'other' }))).kind).toBe('rate_limited');
+    expect(e.verifier.tokens).toHaveLength(asked);
+  });
+
   it('upstream budget: below 20 % of the limit no cold lookup starts until the reset', async () => {
     const e = setup({ limits: { cooldownMs: 0 } });
     e.http.answer((login) => ({ bodyText: lookupUserBody(login, Number(OCTOCAT_ID), { limit: 5000, remaining: 900, resetAt: '2026-06-01T00:10:00Z' }) }));

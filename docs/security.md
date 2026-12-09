@@ -240,11 +240,14 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
 (`apps/server/src/http/access-lookup.test.ts`, `apps/server/src/lookup/bootstrap-lookup.test.ts`).
 
 - **Read-only, server-side token.** One GraphQL query, no mutation, with `ODW_GITHUB_LOOKUP_TOKEN` in the
-  `Authorization` header. The token is never logged, stored or sent to the browser; use one without scopes.
+  `Authorization` header. The token is never logged, stored or sent to the browser; use one without scopes. When
+  GitHub reports any scope for it (`x-oauth-scopes`), the answer is discarded unread and lookups pause
+  (`packages/provider-github/src/lookup.test.ts`, `apps/server/src/lookup/service.test.ts`).
 - **Bot check fails closed.** A lookup that has to ask GitHub needs a Turnstile token in the `x-turnstile-token`
   header (never in the URL). A missing or rejected token is refused (`403`); when Cloudflare cannot be reached the
   lookup is refused too (`503`). `ODW_TURNSTILE=off` is refused at startup on an `https` instance. The CSP allows
-  `https://challenges.cloudflare.com` only when a site key is configured.
+  `https://challenges.cloudflare.com` only when a site key is configured. A success for another action or for a page
+  on a host this instance does not serve is refused as well (`apps/server/src/lookup/turnstile.test.ts`).
 - **Abuse limits.** 10 requests per minute per client address (memory), 50 uncached lookups per day per keyed address
   hash and `ODW_LOOKUP_DAILY_LIMIT` per day for the instance (database, survive restarts), one uncached lookup per
   login and year per minute, one shared request for concurrent identical lookups, at most 8 GitHub requests at once
@@ -278,7 +281,8 @@ Off unless `ODW_PUBLIC_LOOKUP=on`; with it off no route is registered and no loo
 - Treat every backup and replica as private data: it holds plaintext activity metadata.
 - Prefer a read-only fine-grained GitHub token or a GitHub App user token ([auth-setup.md](auth-setup.md)).
 - After "Delete everything", delete your backups as well.
-- Public lookup (`ODW_PUBLIC_LOOKUP=on`): use a GitHub token without any scope for `ODW_GITHUB_LOOKUP_TOKEN`, keep
+- Public lookup (`ODW_PUBLIC_LOOKUP=on`): use a GitHub token without any scope (a fine-grained one limited to public
+  repositories) for `ODW_GITHUB_LOOKUP_TOKEN`, keep
   Turnstile on, set `ODW_TRUSTED_PROXIES` so the limits see real client addresses, and handle opt-out requests with
   `odw lookup block <login> --reason subject_request`.
 - Public pages: `ODW_PUBLIC_URL` must be the origin visitors use (for example `https://wrapped.example.invalid`).

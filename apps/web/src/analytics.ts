@@ -4,11 +4,9 @@
 // to this server's `/_e`, which forwards it to the configured sink without the visitor's address or browser string.
 // Browsers that send Do Not Track or Global Privacy Control send nothing.
 //
-// Wired today: login_start / login_done (LoginScreen), report_view (a Wrapped report) and share_click (image
-// downloads on the share screen). Not yet built, so not yet sent: landing_view (the hosted landing page),
-// lookup_submit (the public lookup form, ODW_PUBLIC_LOOKUP) and outbound_click (links to a provider, the docs or the
-// repository). Those screens call `track("landing_view")`, `track("lookup_submit")` and
-// `track("outbound_click", "docs" | "provider" | "repo")` when they land; the server already accepts them.
+// Wired today: login_start / login_done (LoginScreen), report_view (a Wrapped report), share_click (image downloads
+// on the share screen), and with ODW_PUBLIC_LOOKUP=on landing_view, lookup_submit and outbound_click (the public
+// lookup pages, lookup/LookupScreens.tsx).
 
 export type AnalyticsEventName = "landing_view" | "lookup_submit" | "report_view" | "share_click" | "login_start" | "login_done" | "outbound_click";
 export type OutboundTarget = "provider" | "docs" | "repo";

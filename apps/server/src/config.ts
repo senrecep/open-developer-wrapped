@@ -485,7 +485,7 @@ function blank(v: string | undefined): string | undefined {
  */
 export function loadLookupConfig(env: NodeJS.ProcessEnv, config: Pick<ServerConfig, 'secure'>): LookupConfig {
   const token = blank(env['ODW_GITHUB_LOOKUP_TOKEN']);
-  if (token === undefined) throw new ConfigError('ODW_PUBLIC_LOOKUP=on needs ODW_GITHUB_LOOKUP_TOKEN (a read-only token without scopes)');
+  if (token === undefined) throw new ConfigError('ODW_PUBLIC_LOOKUP=on needs ODW_GITHUB_LOOKUP_TOKEN (a classic token without scopes, or a fine-grained token limited to public repositories)');
   if (!TOKEN_RE.test(token)) throw new ConfigError('ODW_GITHUB_LOOKUP_TOKEN must be printable ASCII without spaces');
 
   const mode = (blank(env['ODW_TURNSTILE']) ?? 'on').toLowerCase();

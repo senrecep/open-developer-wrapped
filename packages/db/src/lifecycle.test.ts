@@ -123,12 +123,12 @@ describe('export', () => {
 });
 
 describe('deleteEverything', () => {
-  it('empties every table except the migration list and the audit log and leaves no marker in the files', () => {
+  it('empties every table except the migration list, the audit log and the lookup opt-out list and leaves no marker in the files', () => {
     seed();
     const dbPath = join(dir, 'data', 'odw.db');
     const migrations = handle.sqlite.prepare('SELECT count(*) AS n FROM "__drizzle_migrations"').get() as { n: number };
     const r = deleteEverything(handle);
-    expect(r.tablesCleared).toBe(sqliteTables().length - 3);
+    expect(r.tablesCleared).toBe(sqliteTables().length - 4);
     for (const t of sqliteTables()) {
       const n = (handle.sqlite.prepare(`SELECT count(*) AS n FROM "${t}"`).get() as { n: number }).n;
       expect(n, t).toBe(t === '__drizzle_migrations' ? migrations.n : 0);
@@ -219,7 +219,7 @@ describe('deleteEverything', () => {
     reader.sqlite.prepare('SELECT count(*) AS n FROM developer').get();
     reader.sqlite.exec('COMMIT');
     reader.close();
-    expect(deleteEverything(handle).tablesCleared).toBe(sqliteTables().length - 3);
+    expect(deleteEverything(handle).tablesCleared).toBe(sqliteTables().length - 4);
     for (const f of readdirSync(join(dir, 'data'))) {
       expect(readFileSync(join(dir, 'data', f)).includes(Buffer.from(MARKER, 'utf8')), f).toBe(false);
     }

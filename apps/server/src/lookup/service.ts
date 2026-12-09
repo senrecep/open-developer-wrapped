@@ -2,9 +2,11 @@
 // calendar for one year, built through @odw/analytics and @odw/reports and cached in SQLite.
 //
 // Order of the checks (cheap and local first, the provider last):
-//   validate (route) -> login resolution, block, cache -> challenge token shape -> Turnstile siteverify (fail-closed)
-//   -> join a lookup already in flight -> DB quotas (per client address hash, global) -> per-login cooldown
-//   -> circuit breaker and upstream budget -> bounded gate -> audit row (fail-closed) -> one provider request.
+//   validate (route) -> login resolution, block, cache -> challenge token shape -> per-client quota already used up
+//   (read only, so an over-quota client causes no siteverify call) -> Turnstile siteverify (fail-closed) -> join a
+//   lookup already in flight -> per-client DB quota (counted) -> per-login cooldown -> circuit breaker and upstream
+//   budget -> global DB quota (counted only for a lookup that can start) -> bounded gate -> audit row (fail-closed)
+//   -> one provider request.
 // Whenever a cold lookup cannot run and a stale snapshot exists, the stale snapshot is served instead.
 import { createHash } from 'node:crypto';
 import type { LookupSnapshotRow, LookupStore, LookupSubjectKey } from '@odw/db';
@@ -299,7 +301,14 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
               return { kind: 'unavailable', retryAfterSeconds: r.retryAfterSeconds };
             case 'unauthorized':
               openBreaker(limits.unauthorizedOpenMs);
-              logger.error({ event: 'lookup.token_refused' }, 'the provider refused the lookup token; check ODW_GITHUB_LOOKUP_TOKEN');
+              if (r.reason === 'scoped') {
+                logger.error(
+                  { event: 'lookup.token_scoped' },
+                  'the lookup token has OAuth scopes, so its answers were discarded; ODW_GITHUB_LOOKUP_TOKEN must be a token without scopes',
+                );
+              } else {
+                logger.error({ event: 'lookup.token_refused' }, 'the provider refused the lookup token; check ODW_GITHUB_LOOKUP_TOKEN');
+              }
               entry.finish('error');
               return { kind: 'unavailable', retryAfterSeconds: Math.ceil(limits.unauthorizedOpenMs / 1000) };
             case 'unavailable':
@@ -350,9 +359,17 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       }
       const orStale = (out: LookupOutcome): LookupOutcome => (stale !== null ? served(stale, true) : out);
 
+      const clientKey = `client:${deps.clientHash(req.clientKey)}`;
+      const overClientQuota = (): LookupOutcome => {
+        // Counting one more hit past the limit changes nothing and yields the end of the window.
+        const client = store.hit(clientKey, iso, DAY);
+        return orStale({ kind: 'rate_limited', retryAfterSeconds: secondsUntil(at, client.resetAt, 3600) });
+      };
+
       // Challenge (fail-closed): no plausible token, no cold lookup.
       if (deps.turnstile !== null) {
         if (!plausibleTurnstileToken(req.challenge)) return orStale({ kind: 'challenge_required' });
+        if (store.peek(clientKey, iso) >= limits.perClientPerDay) return overClientQuota();
         const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(TURNSTILE_TIMEOUT_MS)]);
         const verdict = await deps.turnstile.verifier.verify(req.challenge, signal);
         if (verdict === 'invalid') return { kind: 'challenge_failed' };
@@ -367,11 +384,9 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       const inFlight = flights.get(flightKey);
       if (inFlight !== undefined) return settle(await inFlight);
 
-      // Quotas in the database: per client address (keyed hash) and for the whole instance, per day.
-      const client = store.hit(`client:${deps.clientHash(req.clientKey)}`, iso, DAY);
+      // Quota in the database per client address (keyed hash), per day.
+      const client = store.hit(clientKey, iso, DAY);
       if (client.count > limits.perClientPerDay) return orStale({ kind: 'rate_limited', retryAfterSeconds: secondsUntil(at, client.resetAt, 3600) });
-      const global = store.hit('global', iso, DAY);
-      if (global.count > deps.dailyLimit) return orStale({ kind: 'unavailable', retryAfterSeconds: secondsUntil(at, global.resetAt, 3600) });
 
       const last = cooldown.get(flightKey);
       if (last !== undefined && at.getTime() - last < limits.cooldownMs) {
@@ -379,6 +394,10 @@ export function createLookupService(deps: LookupServiceDeps): LookupService {
       }
       const blocked = upstreamBlocked(at);
       if (blocked !== null) return orStale(blocked);
+
+      // The instance's daily quota counts only lookups that would start now (not those refused above).
+      const global = store.hit('global', iso, DAY);
+      if (global.count > deps.dailyLimit) return orStale({ kind: 'unavailable', retryAfterSeconds: secondsUntil(at, global.resetAt, 3600) });
 
       cooldown.set(flightKey, at.getTime());
       const flight = cold(login, year).finally(() => flights.delete(flightKey));

@@ -1,9 +1,12 @@
 // Public lookup fetcher: one bounded GraphQL request, the login passed only as a variable, private repositories dropped,
 // every failure mapped to a result kind (never a thrown provider error), and the token only in the request header.
 import { randomBytes } from 'node:crypto';
-import type { HttpClient, HttpRequest, HttpResponse } from '@odw/provider-sdk';
-import { describe, expect, it } from 'vitest';
-import { canonicalLogin, fetchPublicContributions, lookupRange, publicProfileUrl } from './lookup.js';
+import { createFetchHttpClient, type HttpClient, type HttpRequest, type HttpResponse } from '@odw/provider-sdk';
+import { createFakeClock } from '@odw/provider-sdk/testkit';
+import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { canonicalLogin, fetchPublicContributions, grantedScopes, lookupRange, publicProfileUrl } from './lookup.js';
 
 const TOKEN = ['synthetic', randomBytes(12).toString('hex')].join('-');
 const NOW = new Date('2026-06-15T10:00:00.000Z');
@@ -120,7 +123,7 @@ describe('fetchPublicContributions', () => {
   it('maps no account, an organization, a refused token, rate limits and failures', async () => {
     expect((await run(fake({ bodyText: JSON.stringify({ data: { repositoryOwner: null }, errors: [{ type: 'NOT_FOUND' }] }) }))).kind).toBe('not_found');
     expect((await run(fake({ bodyText: JSON.stringify({ data: { repositoryOwner: { __typename: 'Organization' } } }) }))).kind).toBe('organization');
-    expect((await run(fake({ status: 401, bodyText: '{}' }))).kind).toBe('unauthorized');
+    expect(await run(fake({ status: 401, bodyText: '{}' }))).toEqual({ kind: 'unauthorized', reason: 'refused' });
     expect(await run(fake({ status: 403, headers: { 'retry-after': '120' } }))).toMatchObject({ kind: 'rate_limited', retryAfterSeconds: 120 });
     expect(await run(fake({ status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(NOW.getTime() / 1000 + 30) } }))).toMatchObject({
       kind: 'rate_limited',
@@ -155,5 +158,42 @@ describe('fetchPublicContributions', () => {
       },
     };
     await expect(fetchPublicContributions({ http, token: TOKEN, login: 'octocat', year: 2026, now: NOW, signal: ctl.signal })).rejects.toThrow();
+  });
+});
+
+describe('token scopes', () => {
+  it('reads the x-oauth-scopes header: absent or empty means none', () => {
+    const res = (headers: Record<string, string>): HttpResponse => ({ status: 200, headers, bodyText: '' });
+    expect(grantedScopes(res({}))).toEqual([]);
+    expect(grantedScopes(res({ 'x-oauth-scopes': '' }))).toEqual([]);
+    expect(grantedScopes(res({ 'x-oauth-scopes': ' , ' }))).toEqual([]);
+    expect(grantedScopes(res({ 'x-oauth-scopes': 'repo, read:org' }))).toEqual(['repo', 'read:org']);
+  });
+
+  it('discards the answer of a token with scopes, whatever the status', async () => {
+    expect(await run(fake({ headers: { 'x-oauth-scopes': 'read:user' }, bodyText: userBody() }))).toEqual({ kind: 'unauthorized', reason: 'scoped' });
+    expect(await run(fake({ status: 429, headers: { 'x-oauth-scopes': 'repo' } }))).toEqual({ kind: 'unauthorized', reason: 'scoped' });
+  });
+
+  describe('through the real transport (MSW)', () => {
+    let scopes: string | null = null;
+    const server = setupServer(
+      mswHttp.post('https://api.github.com/graphql', () =>
+        MswResponse.text(userBody(), { headers: { 'content-type': 'application/json', ...(scopes === null ? {} : { 'X-OAuth-Scopes': scopes }) } }),
+      ),
+      mswHttp.all('*', () => MswResponse.error()),
+    );
+    beforeAll(() => server.listen());
+    afterAll(() => server.close());
+    const transport = createFetchHttpClient({ clock: createFakeClock(), userAgent: 'odw-test', maxRetries: 0 });
+
+    it('refuses a scoped token and accepts an absent or empty header', async () => {
+      scopes = 'repo, read:org';
+      expect(await run(transport)).toEqual({ kind: 'unauthorized', reason: 'scoped' });
+      scopes = '';
+      expect((await run(transport)).kind).toBe('ok');
+      scopes = null;
+      expect((await run(transport)).kind).toBe('ok');
+    });
   });
 });

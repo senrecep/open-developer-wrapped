@@ -1,6 +1,7 @@
 // Cloudflare Turnstile server-side validation (siteverify). Fail-closed: anything but a well-formed
-// `{ "success": true }` answer refuses the lookup. The client address is not sent (the optional `remoteip` field):
-// the challenge token alone is validated, so no address leaves the server.
+// `{ "success": true }` answer refuses the lookup, and so does a success for another action or for a page on a host this
+// instance does not serve (a token minted on another site with the same site key). The client address is not sent
+// (the optional `remoteip` field): the challenge token alone is validated, so no address leaves the server.
 import type { HttpClient } from '@odw/provider-sdk';
 import { z } from 'zod';
 
@@ -21,14 +22,35 @@ export function plausibleTurnstileToken(token: string | undefined): token is str
   return token !== undefined && token.length > 0 && token.length <= TURNSTILE_TOKEN_MAX && TOKEN_CHARS.test(token);
 }
 
-const SiteverifyResponse = z.object({ success: z.boolean() });
+/** The `action` the lookup page renders the widget with (apps/web/src/lookup/Turnstile.tsx). */
+export const TURNSTILE_ACTION = 'lookup';
+
+/**
+ * Cloudflare's documented testing secret keys. Their siteverify answer always names `example.com` as the host and
+ * carries no action, so the host check is skipped for them; a production secret refuses their dummy tokens anyway.
+ */
+const TESTING_SECRET = /^[123]x0{31}AA$/;
+
+const SiteverifyResponse = z.object({ success: z.boolean(), hostname: z.string().nullish(), action: z.string().nullish() });
 
 export interface TurnstileVerifier {
   verify(token: string, signal: AbortSignal): Promise<TurnstileVerdict>;
 }
 
-export function createTurnstileVerifier(o: { http: HttpClient; secretKey: string }): TurnstileVerifier {
+/** Host names (without port, lower-cased) of `host[:port]` entries such as ODW_ALLOWED_HOSTS. */
+export function turnstileHostnames(hosts: readonly string[]): string[] {
+  return hosts.map((h) => new URL(`http://${h}`).hostname.toLowerCase());
+}
+
+export function createTurnstileVerifier(o: {
+  http: HttpClient;
+  secretKey: string;
+  /** Host names the widget may be rendered on (this instance's); a success for any other host is refused. */
+  hostnames: readonly string[];
+}): TurnstileVerifier {
   const url = new URL(TURNSTILE_SITEVERIFY_URL);
+  const hostnames = new Set(o.hostnames.map((h) => h.toLowerCase()));
+  const checkHost = !TESTING_SECRET.test(o.secretKey);
   return {
     async verify(token, signal) {
       const body = new URLSearchParams({ secret: o.secretKey, response: token }).toString();
@@ -47,7 +69,13 @@ export function createTurnstileVerifier(o: { http: HttpClient; secretKey: string
       }
       const r = SiteverifyResponse.safeParse(parsed);
       if (!r.success) return 'unavailable';
-      return r.data.success ? 'ok' : 'invalid';
+      if (!r.data.success) return 'invalid';
+      // A token rendered for another action (or none) was not minted by the lookup page.
+      const action = r.data.action ?? undefined;
+      const hostname = r.data.hostname ?? undefined;
+      if (action !== undefined && action !== TURNSTILE_ACTION) return 'invalid';
+      if (checkHost && (hostname === undefined || !hostnames.has(hostname.toLowerCase()))) return 'invalid';
+      return 'ok';
     },
   };
 }

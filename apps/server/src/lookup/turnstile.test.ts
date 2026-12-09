@@ -2,7 +2,7 @@
 // answer that is not a well-formed success.
 import type { HttpClient, HttpRequest, HttpResponse } from '@odw/provider-sdk';
 import { describe, expect, it } from 'vitest';
-import { createTurnstileVerifier, plausibleTurnstileToken, TURNSTILE_ORIGIN, TURNSTILE_SITEVERIFY_URL } from './turnstile.js';
+import { createTurnstileVerifier, plausibleTurnstileToken, turnstileHostnames, TURNSTILE_ORIGIN, TURNSTILE_SITEVERIFY_URL } from './turnstile.js';
 import { TURNSTILE_CONTENT_SECURITY_POLICY } from '../http/security.js';
 
 const SECRET = 'synthetic-turnstile-secret';
@@ -19,14 +19,16 @@ function fake(res: Partial<HttpResponse> | Error): HttpClient & { sent: HttpRequ
   };
 }
 
-const verify = (res: Partial<HttpResponse> | Error) => {
+const HOSTS = ['odw.example.com'];
+const verify = (res: Partial<HttpResponse> | Error, secretKey = SECRET) => {
   const http = fake(res);
-  return { http, verdict: createTurnstileVerifier({ http, secretKey: SECRET }).verify('token-abc', new AbortController().signal) };
+  return { http, verdict: createTurnstileVerifier({ http, secretKey, hostnames: HOSTS }).verify('token-abc', new AbortController().signal) };
 };
+const ok = (over: Record<string, unknown> = {}) => ({ bodyText: JSON.stringify({ success: true, hostname: 'odw.example.com', action: 'lookup', ...over }) });
 
 describe('Turnstile verifier', () => {
   it('posts the secret and the token form-encoded to siteverify, without the client address', async () => {
-    const { http, verdict } = verify({ bodyText: JSON.stringify({ success: true, hostname: 'example.com' }) });
+    const { http, verdict } = verify(ok());
     expect(await verdict).toBe('ok');
     expect(http.sent).toHaveLength(1);
     const sent = http.sent[0] as HttpRequest;
@@ -45,6 +47,25 @@ describe('Turnstile verifier', () => {
     expect(await verify({ bodyText: 'not json' }).verdict).toBe('unavailable');
     expect(await verify({ bodyText: JSON.stringify({ success: 'yes' }) }).verdict).toBe('unavailable');
     expect(await verify(new Error('network down')).verdict).toBe('unavailable');
+  });
+
+  it('refuses a success for another action or another host (a token minted elsewhere with the same site key)', async () => {
+    expect(await verify(ok({ hostname: 'ODW.example.com' })).verdict).toBe('ok');
+    expect(await verify(ok({ action: 'login' })).verdict).toBe('invalid');
+    expect(await verify(ok({ action: '' })).verdict).toBe('invalid');
+    expect(await verify(ok({ hostname: 'elsewhere.example.net' })).verdict).toBe('invalid');
+    expect(await verify(ok({ hostname: undefined })).verdict).toBe('invalid');
+    expect(await verify(ok({ hostname: null })).verdict).toBe('invalid');
+  });
+
+  it("accepts the answer of Cloudflare's testing secret (host example.com, no action); a production secret would not", async () => {
+    const testing = { bodyText: JSON.stringify({ success: true, hostname: 'example.com' }) };
+    expect(await verify(testing, '1x0000000000000000000000000000000AA').verdict).toBe('ok');
+    expect(await verify(testing).verdict).toBe('invalid');
+  });
+
+  it('derives host names from host[:port] entries', () => {
+    expect(turnstileHostnames(['odw.example.com', 'localhost:3000', 'ODW.example.com:8443'])).toEqual(['odw.example.com', 'localhost', 'odw.example.com']);
   });
 
   it('checks the token shape before any request', () => {

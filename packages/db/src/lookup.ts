@@ -4,7 +4,7 @@
 import type Database from 'better-sqlite3';
 import type { LookupBlockReason, LookupLoginKind } from './schema.js';
 
-/** Row caps (oldest rows go first once a cap is reached). */
+/** Row caps (oldest rows go first once a cap is reached; the `global` quota row is exempt). */
 export const LOOKUP_CAPS = { snapshots: 5_000, logins: 20_000, quota: 50_000 } as const;
 
 export interface LookupSubjectKey {
@@ -114,8 +114,9 @@ export function createLookupStore(sqlite: Database.Database): LookupStore {
   const pruneQuota = sqlite.prepare('DELETE FROM lookup_quota WHERE expires_at <= ?');
   const pruneLogins = sqlite.prepare('DELETE FROM lookup_login WHERE expires_at <= ?');
   const pruneSnapshots = sqlite.prepare('DELETE FROM lookup_snapshot WHERE stale_until <= ?');
+  // The instance-wide counter (`global`) is never dropped by the cap: dropping it would reset the daily limit.
   const capQuota = sqlite.prepare(
-    `DELETE FROM lookup_quota WHERE key IN (SELECT key FROM lookup_quota ORDER BY expires_at DESC LIMIT -1 OFFSET ?)`,
+    `DELETE FROM lookup_quota WHERE key IN (SELECT key FROM lookup_quota WHERE key <> 'global' ORDER BY expires_at DESC LIMIT -1 OFFSET ?)`,
   );
   const capLogins = sqlite.prepare(
     `DELETE FROM lookup_login WHERE rowid IN (SELECT rowid FROM lookup_login ORDER BY resolved_at DESC LIMIT -1 OFFSET ?)`,
