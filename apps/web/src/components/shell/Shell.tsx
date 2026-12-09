@@ -13,6 +13,7 @@ const PublicPage = lazy(() => import("../../public/PublicPage").then((m) => ({ d
 // The public lookup pages (ODW_PUBLIC_LOOKUP) load only on /lookup routes, which exist only when the server marks the page.
 const LookupFormPage = lazy(() => import("../../lookup/LookupScreens").then((m) => ({ default: m.LookupFormPage })));
 const LookupReportPage = lazy(() => import("../../lookup/LookupScreens").then((m) => ({ default: m.LookupReportPage })));
+const ErasurePage = lazy(() => import("../../lookup/ErasurePage").then((m) => ({ default: m.ErasurePage })));
 const MeHomePage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeHomePage })));
 const MeReportPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeReportPage })));
 const MeSettingsPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeSettingsPage })));
@@ -269,11 +270,14 @@ export function PublicLayout() {
   );
 }
 
-/** Public lookup (/lookup and /lookup/:provider/:login): no session, no app chrome, like the public page. */
-export function LookupLayout({ page }: { page: "form" | "report" }) {
+/**
+ * Public lookup (/lookup, /lookup/:provider/:login and the erasure page /privacy/erasure): no session, no app chrome,
+ * like the public page.
+ */
+export function LookupLayout({ page }: { page: "form" | "report" | "erasure" }) {
   return (
     <main id="main" tabIndex={-1} className="public-main">
-      <RouteSuspense>{page === "form" ? <LookupFormPage /> : <LookupReportPage />}</RouteSuspense>
+      <RouteSuspense>{page === "form" ? <LookupFormPage /> : page === "report" ? <LookupReportPage /> : <ErasurePage />}</RouteSuspense>
     </main>
   );
 }

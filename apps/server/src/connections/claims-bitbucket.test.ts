@@ -9,6 +9,8 @@
 // user looping generate is rate limited before any job or audit row, and an unclaim or operator block during a job wins.
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createLookupStore, setupState } from '@odw/db';
 import { ALL_PULL_REQUEST_STATES as ALL_STATES, LOOKUP_PROVIDER as BB, LOOKUP_REPO_CAP, LOOKUP_REQUEST_CEILING, SIGN_IN_ENDPOINTS } from '@odw/provider-bitbucket';
@@ -18,6 +20,7 @@ import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
+import { runCli, type CliIo } from '../cli/run.js';
 import { gitlabLookupAdapter } from '../lookup/adapters.js';
 import { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } from '../lookup/bitbucket-adapter.js';
 import { createLookupService, OWN_BUSY_RETRY_SECONDS } from '../lookup/service.js';
@@ -457,6 +460,29 @@ describe('own report generation', () => {
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'operator_block' });
     expect(w.bb.sent.length).toBe(n);
+  });
+
+  it('odw lookup block bitbucket:{uuid} (any spelling of the UUID) stops generate with 403 and no provider request; unblock lets it run again', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    const cli = async (argv: string[]) => {
+      const out = new PassThrough();
+      const chunks: string[] = [];
+      out.on('data', (c: Buffer) => chunks.push(c.toString('utf8')));
+      const env = { ODW_DATA_DIR: w.h.dataDir, APP_ENCRYPTION_KEY_FILE: join(w.h.dir, 'cli-unused.key') };
+      const code = await runCli(argv, { stdin: Readable.from([]) as CliIo['stdin'], stdout: out, stderr: new PassThrough(), env, cwd: w.h.dir });
+      return { code, stdout: chunks.join('') };
+    };
+    // Unbraced and upper-case, as an operator may copy it: stored in the lane's canonical form, so the block matches.
+    expect(await cli(['lookup', 'block', `${BB.provider}:${BB_EXAMPLE_UUID.slice(1, -1).toUpperCase()}`, '--reason', 'operator'])).toMatchObject({ code: 0 });
+    const n = w.bb.sent.length;
+    const res = await generate(w, alice.jar);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'operator_block' });
+    expect(w.bb.sent.length).toBe(n);
+    expect((await cli(['lookup', 'list'])).stdout).toContain(`${BB.provider}\t${BB_EXAMPLE_UUID}\toperator\t`);
+    expect(await cli(['lookup', 'unblock', `${BB.provider}:${BB_EXAMPLE_UUID}`])).toMatchObject({ code: 0 });
+    expect(await generated(w, alice.jar)).toMatchObject({ status: 'done', report: { account: { login: 'example-user' } } });
   });
 
   it(`one user looping generate gets 429 after ${GENERATE_LIMIT_PER_MIN} a minute, with no job or audit row, and never locks out another user`, async () => {

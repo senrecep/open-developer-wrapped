@@ -7,7 +7,7 @@ import { AuditUnavailableError, auditUnavailableResponse, type AuditLog } from '
 import type { OdwAuth } from './auth.js';
 import { parseCidrList } from './client-ip.js';
 import { isSqliteBusy } from './db-busy.js';
-import type { ServerConfig } from './config.js';
+import type { LookupContact, ServerConfig } from './config.js';
 import { createApi, healthHandler, type KeyInfo, type LifecycleDeps, type P2Deps } from './http/api.js';
 import type { ReportJobs } from './http/report-jobs.js';
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
@@ -58,6 +58,11 @@ export interface AppDeps {
    * entry; the signed-in user's own report is generated in the background (access.ts OWN_REPORT_JOB_ROUTES).
    */
   ownLookup?: readonly LookupService[];
+  /**
+   * ODW_OPERATOR_CONTACT / ODW_PRIVACY_URL, used only beside `lookup`: carried in the lookup marker for the erasure page
+   * (/privacy/erasure). Absent (the default): the marker is exactly as before.
+   */
+  lookupPrivacy?: { operatorContact?: LookupContact; privacyUrl?: string };
   /** Job store of the own-lane generation (tests); a new one by default. */
   reportJobs?: ReportJobs;
   /**
@@ -142,6 +147,8 @@ export function createApp(deps: AppDeps): Hono {
             turnstileSiteKey: firstLane.turnstileSiteKey,
             providers: lanes.map((l) => l.provider),
             isReportPath: (provider: string, login: string) => lanes.some((l) => l.provider === provider && l.canonicalLogin(login) !== null),
+            ...(deps.lookupPrivacy?.operatorContact !== undefined ? { operatorContact: deps.lookupPrivacy.operatorContact } : {}),
+            ...(deps.lookupPrivacy?.privacyUrl !== undefined ? { privacyUrl: deps.lookupPrivacy.privacyUrl } : {}),
           },
         }
       : {}),

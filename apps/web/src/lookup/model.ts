@@ -34,6 +34,57 @@ export function readLookupProviders(doc: Pick<Document, "querySelector"> | undef
   }
 }
 
+/** The operator's data-removal contact (ODW_OPERATOR_CONTACT): an email address or an http(s) page. */
+export type OperatorContact = { kind: "email"; value: string; href: string } | { kind: "url"; value: string; href: string };
+
+export interface LookupPrivacy {
+  /** Null when the operator set none (the erasure page then shows a neutral text). */
+  operatorContact: OperatorContact | null;
+  /** The operator's published privacy policy (ODW_PRIVACY_URL), or null. */
+  privacyUrl: string | null;
+}
+
+const CONTACT_EMAIL = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+/** An absolute http(s) URL without credentials, normalized; null otherwise (never a javascript: or data: link). */
+function safePageUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > 2048) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (url.username !== "" || url.password !== "") return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The erasure page's contact and privacy-policy link from the lookup marker (`data-operator-contact`, a JSON
+ * `{kind, value}`, and `data-privacy-url`). The server validated both; they are checked again here so a link is only
+ * ever `mailto:` or http(s). Anything absent or malformed reads as null.
+ */
+export function readLookupPrivacy(doc: Pick<Document, "querySelector"> | undefined = typeof document === "undefined" ? undefined : document): LookupPrivacy {
+  const meta = doc?.querySelector('meta[name="odw-lookup"]') ?? null;
+  if (meta === null || meta.getAttribute("content") !== "on") return { operatorContact: null, privacyUrl: null };
+  let operatorContact: OperatorContact | null = null;
+  const raw = meta.getAttribute("data-operator-contact");
+  if (raw !== null) {
+    try {
+      const c = JSON.parse(raw) as { kind?: unknown; value?: unknown } | null;
+      if (c !== null && c.kind === "email" && typeof c.value === "string" && c.value.length <= 254 && CONTACT_EMAIL.test(c.value)) {
+        operatorContact = { kind: "email", value: c.value, href: `mailto:${c.value}` };
+      } else if (c !== null && c.kind === "url") {
+        const href = safePageUrl(c.value);
+        if (href !== null) operatorContact = { kind: "url", value: href, href };
+      }
+    } catch {
+      operatorContact = null;
+    }
+  }
+  return { operatorContact, privacyUrl: safePageUrl(meta.getAttribute("data-privacy-url")) };
+}
+
 /** The provider's login shape (letters, digits, single inner hyphens, at most 39); the server checks it again. */
 const LOGIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 

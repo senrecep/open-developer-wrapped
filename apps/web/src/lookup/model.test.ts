@@ -8,6 +8,7 @@ import {
   lookupYears,
   monthText,
   readLookupMarker,
+  readLookupPrivacy,
   readLookupProviders,
   repoCoverageBadge,
   unavailableMetricLabel,
@@ -22,6 +23,46 @@ function doc(attrs: Record<string, string> | null): Pick<Document, "querySelecto
 }
 
 const NOW = new Date("2026-06-01T12:00:00Z");
+
+describe("lookup privacy (erasure page)", () => {
+  const none = { operatorContact: null, privacyUrl: null };
+
+  it("nothing without the marker, or with the marker but no contact or policy (the neutral page)", () => {
+    expect(readLookupPrivacy(doc(null))).toEqual(none);
+    expect(readLookupPrivacy(undefined)).toEqual(none);
+    expect(readLookupPrivacy(doc({ content: "off", "data-privacy-url": "https://example.org/privacy" }))).toEqual(none);
+    expect(readLookupPrivacy(doc({ content: "on" }))).toEqual(none);
+  });
+
+  it("an email contact becomes a mailto link, a URL contact and the policy a page link", () => {
+    expect(readLookupPrivacy(doc({ content: "on", "data-operator-contact": JSON.stringify({ kind: "email", value: "privacy@example.org" }) }))).toEqual({
+      operatorContact: { kind: "email", value: "privacy@example.org", href: "mailto:privacy@example.org" },
+      privacyUrl: null,
+    });
+    expect(
+      readLookupPrivacy(
+        doc({ content: "on", "data-operator-contact": JSON.stringify({ kind: "url", value: "https://example.org/contact" }), "data-privacy-url": "https://example.org/privacy" }),
+      ),
+    ).toEqual({ operatorContact: { kind: "url", value: "https://example.org/contact", href: "https://example.org/contact" }, privacyUrl: "https://example.org/privacy" });
+  });
+
+  it.each([
+    ["not json", "{"],
+    ["javascript url", JSON.stringify({ kind: "url", value: "javascript:alert(1)" })],
+    ["data url", JSON.stringify({ kind: "url", value: "data:text/html,hi" })],
+    ["credentials", JSON.stringify({ kind: "url", value: "https://u:p@example.org/" })],
+    ["email with a query", JSON.stringify({ kind: "email", value: "a@example.org?cc=b@example.org" })],
+    ["unknown kind", JSON.stringify({ kind: "phone", value: "123" })],
+    ["null", "null"],
+  ])("ignores a malformed contact (%s)", (_, raw) => {
+    expect(readLookupPrivacy(doc({ content: "on", "data-operator-contact": raw })).operatorContact).toBeNull();
+  });
+
+  it("ignores a privacy URL that is not http(s)", () => {
+    expect(readLookupPrivacy(doc({ content: "on", "data-privacy-url": "javascript:alert(1)" })).privacyUrl).toBeNull();
+    expect(readLookupPrivacy(doc({ content: "on", "data-privacy-url": "/privacy" })).privacyUrl).toBeNull();
+  });
+});
 
 describe("lookup marker", () => {
   it("off without the marker or with any other content (the self-host default)", () => {

@@ -501,6 +501,54 @@ export interface LookupConfig {
    * (unset: LOOKUP_QUOTA_ALARM_DEFAULT).
    */
   quotaAlarm?: LookupQuotaAlarm | null;
+  /**
+   * ODW_OPERATOR_CONTACT: where people ask the operator to remove their data (an email address or an https URL), shown
+   * on /privacy/erasure. Public by design. Present only when set.
+   */
+  operatorContact?: LookupContact;
+  /** ODW_PRIVACY_URL: the operator's published privacy policy, linked from /privacy/erasure. Present only when set. */
+  privacyUrl?: string;
+}
+
+/** ODW_OPERATOR_CONTACT, parsed: an email address or an https (http on an http instance) URL. */
+export type LookupContact = { kind: 'email'; value: string } | { kind: 'url'; value: string };
+
+const CONTACT_EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+/** An absolute https URL (http too when `allowHttp`) without credentials, at most 2048 characters; null otherwise. */
+function publicPageUrl(raw: string, allowHttp: boolean): string | null {
+  if (raw.length > 2048 || /[\s<>"'`]/.test(raw)) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && !(allowHttp && url.protocol === 'http:')) return null;
+  if (url.username !== '' || url.password !== '' || url.hostname === '') return null;
+  return url.href;
+}
+
+/** ODW_OPERATOR_CONTACT and ODW_PRIVACY_URL (read only with ODW_PUBLIC_LOOKUP=on); undefined when unset. */
+function parseLookupPrivacy(env: NodeJS.ProcessEnv, secure: boolean): Pick<LookupConfig, 'operatorContact' | 'privacyUrl'> {
+  const contact = blank(env['ODW_OPERATOR_CONTACT']);
+  let operatorContact: LookupContact | undefined;
+  if (contact !== undefined) {
+    if (contact.length <= 254 && CONTACT_EMAIL_RE.test(contact)) operatorContact = { kind: 'email', value: contact };
+    else {
+      const url = publicPageUrl(contact, !secure);
+      if (url === null) throw new ConfigError('ODW_OPERATOR_CONTACT must be an email address or an https URL without credentials');
+      operatorContact = { kind: 'url', value: url };
+    }
+  }
+  const rawPrivacy = blank(env['ODW_PRIVACY_URL']);
+  let privacyUrl: string | undefined;
+  if (rawPrivacy !== undefined) {
+    const url = publicPageUrl(rawPrivacy, !secure);
+    if (url === null) throw new ConfigError('ODW_PRIVACY_URL must be an https URL without credentials');
+    privacyUrl = url;
+  }
+  return { ...(operatorContact !== undefined ? { operatorContact } : {}), ...(privacyUrl !== undefined ? { privacyUrl } : {}) };
 }
 
 /** ODW_LOOKUP_QUOTA_ALARM: `off`, `N%` (1-99) or a remaining-request count; undefined when unset. */
@@ -577,6 +625,7 @@ export function loadLookupConfig(env: NodeJS.ProcessEnv, config: Pick<ServerConf
     bitbucket = { clientId, clientSecret };
   }
   const quotaAlarm = parseQuotaAlarm(blank(env['ODW_LOOKUP_QUOTA_ALARM']));
+  const privacy = parseLookupPrivacy(env, config.secure);
   return {
     token,
     turnstile,
@@ -584,5 +633,6 @@ export function loadLookupConfig(env: NodeJS.ProcessEnv, config: Pick<ServerConf
     ...(gitlabMode === 'on' ? { gitlab: true as const } : {}),
     ...(bitbucket !== undefined ? { bitbucket } : {}),
     ...(quotaAlarm !== undefined ? { quotaAlarm } : {}),
+    ...privacy,
   };
 }

@@ -102,6 +102,20 @@ describe('public lookup wiring', () => {
     expect(lines.join('\n')).not.toContain(SYNTHETIC_LOOKUP_TOKEN);
   });
 
+  it('ODW_OPERATOR_CONTACT and ODW_PRIVACY_URL ride on the lookup marker (escaped) for /privacy/erasure; ignored with the lookup off', async () => {
+    const privacy = { ODW_OPERATOR_CONTACT: 'privacy@example.org', ODW_PRIVACY_URL: 'https://example.org/privacy?a=1&b=2' };
+    const off = await boot(privacy);
+    expect((await get(off.port, '/privacy/erasure')).text).toBe(INDEX);
+    await servers.pop()!.close();
+
+    const s = await boot({ ODW_PUBLIC_LOOKUP: 'on', ODW_TURNSTILE: 'off', ODW_GITHUB_LOOKUP_TOKEN: SYNTHETIC_LOOKUP_TOKEN, ...privacy }, true);
+    const page = await get(s.port, '/privacy/erasure');
+    expect(page.status).toBe(200);
+    expect(page.text).toContain(
+      '<meta name="odw-lookup" content="on" data-operator-contact="{&quot;kind&quot;:&quot;email&quot;,&quot;value&quot;:&quot;privacy@example.org&quot;}" data-privacy-url="https://example.org/privacy?a=1&amp;b=2" />',
+    );
+  });
+
   it('ODW_BITBUCKET_LOOKUP=on: Bitbucket sign-in and the own-token lane are wired (no username lane), and generate needs a session', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const base = { ODW_PUBLIC_LOOKUP: 'on', ODW_TURNSTILE: 'off', ODW_GITHUB_LOOKUP_TOKEN: SYNTHETIC_LOOKUP_TOKEN };

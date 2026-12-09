@@ -40,6 +40,12 @@ export interface LookupQuotaHit {
   resetAt: string;
 }
 
+export interface LookupBlockRow extends LookupSubjectKey {
+  externalId: string;
+  reason: LookupBlockReason;
+  createdAt: string;
+}
+
 export interface LookupStore {
   /** The unexpired resolution of `login` (lower-cased by the caller), or null. */
   getLogin(key: LookupSubjectKey, login: string, now: string): LookupLoginRow | null;
@@ -56,6 +62,8 @@ export interface LookupStore {
   block(key: LookupSubjectKey, externalId: string, reason: LookupBlockReason, now: string): boolean;
   /** Lifts a block; returns false when there was none. */
   unblock(key: LookupSubjectKey, externalId: string): boolean;
+  /** The block list (of one lane when `key` is given), ordered by provider, instance and account id. */
+  blocks(key?: LookupSubjectKey): LookupBlockRow[];
   /** Counts one hit in a fixed window of `windowMs` (one atomic upsert); a window that ended starts over. */
   hit(key: string, now: string, windowMs: number): LookupQuotaHit;
   /** Count in the current window without counting a hit (0 when none). */
@@ -95,6 +103,9 @@ export function createLookupStore(sqlite: Database.Database): LookupStore {
        fetched_at = excluded.fetched_at, fresh_until = excluded.fresh_until, stale_until = excluded.stale_until`,
   );
   const isBlocked = sqlite.prepare('SELECT 1 FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ?');
+  const blockColumns = 'provider, instance, external_id AS externalId, reason, created_at AS createdAt';
+  const allBlocks = sqlite.prepare(`SELECT ${blockColumns} FROM lookup_block ORDER BY provider, instance, external_id`);
+  const laneBlocks = sqlite.prepare(`SELECT ${blockColumns} FROM lookup_block WHERE provider = ? AND instance = ? ORDER BY external_id`);
   const insertBlock = sqlite.prepare(
     `INSERT INTO lookup_block (provider, instance, external_id, reason, created_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (provider, instance, external_id) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at
@@ -157,6 +168,7 @@ export function createLookupStore(sqlite: Database.Database): LookupStore {
     isBlocked: (key, externalId) => isBlocked.get(key.provider, key.instance, externalId) !== undefined,
     block: (key, externalId, reason, now) => blockTx(key, externalId, reason, now),
     unblock: (key, externalId) => deleteBlock.run(key.provider, key.instance, externalId).changes > 0,
+    blocks: (key) => (key === undefined ? allBlocks.all() : laneBlocks.all(key.provider, key.instance)) as LookupBlockRow[],
     hit: (key, now, windowMs) => hit.get({ key, now, expires: plusMs(now, windowMs) }) as LookupQuotaHit,
     peek: (key, now) => (peek.get(key, now) as { count: number } | undefined)?.count ?? 0,
     prune: (now) => pruneTx(now),

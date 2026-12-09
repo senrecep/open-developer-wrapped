@@ -425,6 +425,44 @@ describe('loadConfig', () => {
   });
 });
 
+describe('loadLookupConfig: ODW_OPERATOR_CONTACT and ODW_PRIVACY_URL (erasure page)', () => {
+  const required = { ODW_GITHUB_LOOKUP_TOKEN: 'synthetic-lookup-token', ODW_TURNSTILE: 'off' };
+  const http = { secure: false };
+
+  it('both unset: neither field is present (the lookup marker stays as before)', () => {
+    const c = loadLookupConfig(required, http);
+    expect('operatorContact' in c).toBe(false);
+    expect('privacyUrl' in c).toBe(false);
+  });
+
+  it('an email address or an https URL is a contact; the privacy URL is an https URL', () => {
+    expect(loadLookupConfig({ ...required, ODW_OPERATOR_CONTACT: ' privacy@example.org ' }, http).operatorContact).toEqual({ kind: 'email', value: 'privacy@example.org' });
+    expect(loadLookupConfig({ ...required, ODW_OPERATOR_CONTACT: 'https://example.org/contact' }, http).operatorContact).toEqual({ kind: 'url', value: 'https://example.org/contact' });
+    expect(loadLookupConfig({ ...required, ODW_PRIVACY_URL: 'https://example.org/privacy' }, http).privacyUrl).toBe('https://example.org/privacy');
+  });
+
+  it('http URLs only on an http instance', () => {
+    expect(loadLookupConfig({ ...required, ODW_PRIVACY_URL: 'http://localhost:3000/privacy' }, http).privacyUrl).toBe('http://localhost:3000/privacy');
+    const secure = { ODW_GITHUB_LOOKUP_TOKEN: 'synthetic-lookup-token', ODW_TURNSTILE_SITE_KEY: 'site-key', ODW_TURNSTILE_SECRET_KEY: 'real-looking-secret-key' };
+    expect(() => loadLookupConfig({ ...secure, ODW_PRIVACY_URL: 'http://example.org/privacy' }, { secure: true })).toThrow(/ODW_PRIVACY_URL/);
+    expect(() => loadLookupConfig({ ...secure, ODW_OPERATOR_CONTACT: 'http://example.org/contact' }, { secure: true })).toThrow(/ODW_OPERATOR_CONTACT/);
+  });
+
+  it.each([
+    ['ODW_OPERATOR_CONTACT', 'javascript:alert(1)'],
+    ['ODW_OPERATOR_CONTACT', 'Call the operator'],
+    ['ODW_OPERATOR_CONTACT', 'https://user:pass@example.org/'],
+    ['ODW_OPERATOR_CONTACT', 'mailto:privacy@example.org'],
+    ['ODW_OPERATOR_CONTACT', 'a"b@example.org'],
+    ['ODW_PRIVACY_URL', 'example.org/privacy'],
+    ['ODW_PRIVACY_URL', 'data:text/html,hi'],
+    ['ODW_PRIVACY_URL', 'https://example.org/<script>'],
+    ['ODW_PRIVACY_URL', `https://example.org/${'a'.repeat(2048)}`],
+  ])('refuses %s=%s', (name, value) => {
+    expect(() => loadLookupConfig({ ...required, [name]: value }, http)).toThrow(ConfigError);
+  });
+});
+
 describe('docker compose passes unset variables as empty strings (F1)', () => {
   // Every `NAME: ${NAME:-}` entry of docker/compose.yaml: compose sets each of them, empty when the shell has no value.
   const compose = readFileSync(new URL('../../../docker/compose.yaml', import.meta.url), 'utf8');

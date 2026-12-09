@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import type { Context, Hono } from 'hono';
+import type { LookupContact } from '../config.js';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 
@@ -53,6 +54,10 @@ export interface SpaOptions {
     providers?: readonly string[];
     /** True when `login` (raw path segment) is a login the `provider` lane accepts; absent: no dotted lookup path. */
     isReportPath?: (provider: string, login: string) => boolean;
+    /** ODW_OPERATOR_CONTACT, for the erasure page; absent: the page shows a neutral text. */
+    operatorContact?: LookupContact;
+    /** ODW_PRIVACY_URL, linked from the erasure page; absent: no link. */
+    privacyUrl?: string;
   };
   /**
    * OAuth sign-in configured (P2): every served `index.html` carries {@link signInMeta}, the only source of the
@@ -81,10 +86,17 @@ export function withAnalyticsMeta(html: string): string {
  * Marker telling the web client that the public lookup is on, with the Turnstile site key (public by design) and,
  * only when more than the default lane is on, the provider lanes in display order (absent: the default lane only).
  */
-export function lookupMeta(turnstileSiteKey: string | null, providers?: readonly string[]): string {
+export function lookupMeta(
+  turnstileSiteKey: string | null,
+  providers?: readonly string[],
+  privacy: { operatorContact?: LookupContact; privacyUrl?: string } = {},
+): string {
   const key = turnstileSiteKey === null ? '' : ` data-turnstile-sitekey="${escapeHtml(turnstileSiteKey)}"`;
   const lanes = providers !== undefined && providers.length > 1 ? ` data-providers="${escapeHtml(JSON.stringify(providers))}"` : '';
-  return `<meta name="odw-lookup" content="on"${key}${lanes} />`;
+  // The erasure page's contact and privacy-policy link (both public by design), only when the operator set them.
+  const contact = privacy.operatorContact === undefined ? '' : ` data-operator-contact="${escapeHtml(JSON.stringify(privacy.operatorContact))}"`;
+  const policy = privacy.privacyUrl === undefined ? '' : ` data-privacy-url="${escapeHtml(privacy.privacyUrl)}"`;
+  return `<meta name="odw-lookup" content="on"${key}${lanes}${contact}${policy} />`;
 }
 
 /** Marker naming the configured OAuth sign-in providers (id and display name) and whether claims are on. */
@@ -175,7 +187,7 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
   const signIn = options.signIn;
   const page = (html: string): string => {
     let marked = options.analytics === true ? withAnalyticsMeta(html) : html;
-    if (lookup !== undefined) marked = withHeadTag(marked, lookupMeta(lookup.turnstileSiteKey, lookup.providers));
+    if (lookup !== undefined) marked = withHeadTag(marked, lookupMeta(lookup.turnstileSiteKey, lookup.providers, lookup));
     return signIn !== undefined ? withHeadTag(marked, signInMeta(signIn)) : marked;
   };
   const marks = options.analytics === true || lookup !== undefined || signIn !== undefined;

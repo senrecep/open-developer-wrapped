@@ -49,15 +49,32 @@ const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
  * Serves the app's HTML for /lookup paths with the marker the server adds when ODW_PUBLIC_LOOKUP is on (and, with a
  * site key, the Content-Security-Policy that allows the Turnstile origin), plus the analytics marker when asked.
  */
-export async function injectLookupMarker(page: Page, opts: { siteKey?: string; analytics?: boolean } = {}): Promise<void> {
+export async function injectLookupMarker(
+  page: Page,
+  opts: {
+    siteKey?: string;
+    analytics?: boolean;
+    /** ODW_OPERATOR_CONTACT as the server puts it on the marker (erasure page). */
+    operatorContact?: { kind: "email" | "url"; value: string };
+    /** ODW_PRIVACY_URL. */
+    privacyUrl?: string;
+    /** Adds the sign-in marker (GitHub sign-in, claims on) too. */
+    signIn?: boolean;
+  } = {},
+): Promise<void> {
   await page.route(
-    (url) => url.pathname === "/lookup" || url.pathname.startsWith("/lookup/"),
+    (url) => url.pathname === "/lookup" || url.pathname.startsWith("/lookup/") || url.pathname === "/privacy/erasure",
     async (route: Route) => {
       if (route.request().resourceType() !== "document") return route.fallback();
       const res = await route.fetch();
       const key = opts.siteKey === undefined ? "" : ` data-turnstile-sitekey="${opts.siteKey}"`;
       const analytics = opts.analytics === true ? '<meta name="odw-analytics" content="on" />' : "";
-      const body = (await res.text()).replace("</head>", `<meta name="odw-lookup" content="on"${key} />${analytics}</head>`);
+      const attr = (v: string) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      const contact = opts.operatorContact === undefined ? "" : ` data-operator-contact="${attr(JSON.stringify(opts.operatorContact))}"`;
+      const policy = opts.privacyUrl === undefined ? "" : ` data-privacy-url="${attr(opts.privacyUrl)}"`;
+      const signIn =
+        opts.signIn === true ? `<meta name="odw-sign-in" content="on" data-providers="${attr(JSON.stringify([{ id: "github", name: "GitHub" }]))}" data-claims="on" />` : "";
+      const body = (await res.text()).replace("</head>", `<meta name="odw-lookup" content="on"${key}${contact}${policy} />${analytics}${signIn}</head>`);
       const headers: Record<string, string> = { ...res.headers(), "x-robots-tag": "noindex" };
       const csp = headers["content-security-policy"];
       if (opts.siteKey !== undefined && csp !== undefined) {

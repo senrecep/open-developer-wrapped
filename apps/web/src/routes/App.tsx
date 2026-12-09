@@ -56,6 +56,7 @@ export function App() {
       <Route path="/p/:slug" element={<PublicLayout />} />
       {LOOKUP_ENABLED && <Route path="/lookup" element={<LookupLayout page="form" />} />}
       {LOOKUP_ENABLED && <Route path="/lookup/:provider/:login" element={<LookupLayout page="report" />} />}
+      {LOOKUP_ENABLED && <Route path="/privacy/erasure" element={<LookupLayout page="erasure" />} />}
       {SIGN_IN.enabled && <Route path="/me" element={<MeLayout page="home" />} />}
       {SIGN_IN.enabled && <Route path="/me/settings" element={<MeLayout page="settings" />} />}
       {SIGN_IN.claims && <Route path="/me/report/:year" element={<MeLayout page="report" />} />}

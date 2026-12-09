@@ -537,6 +537,14 @@ export async function startServer(
     const app = createApp({
       ...(lookup !== undefined ? { lookup } : {}),
       ...(ownLookup.length > 0 ? { ownLookup } : {}),
+      ...(lookup !== undefined && (options.lookup?.operatorContact !== undefined || options.lookup?.privacyUrl !== undefined)
+        ? {
+            lookupPrivacy: {
+              ...(options.lookup.operatorContact !== undefined ? { operatorContact: options.lookup.operatorContact } : {}),
+              ...(options.lookup.privacyUrl !== undefined ? { privacyUrl: options.lookup.privacyUrl } : {}),
+            },
+          }
+        : {}),
       ...(loginTokens !== undefined ? { readOwnToken: (userId: string, providerId: string) => loginTokens.get(userId, providerId) } : {}),
       ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),
       config,

@@ -86,6 +86,24 @@ describe('lookup store', () => {
     expect(store.isBlocked(KEY, '583231')).toBe(false);
   });
 
+  it('blocks lists the block list, of every lane or of one lane', () => {
+    const store = createLookupStore(fresh().handle.sqlite);
+    const other = { provider: `${KEY.provider}-other`, instance: KEY.instance };
+    expect(store.blocks()).toEqual([]);
+    store.block(KEY, '583231', 'subject_request', T0);
+    store.block(KEY, '1', 'operator', at(1000));
+    store.block(other, '{0f0e0d0c-0b0a-4908-8706-050403020100}', 'operator', T0);
+    expect(store.blocks(KEY)).toEqual([
+      { ...KEY, externalId: '1', reason: 'operator', createdAt: at(1000) },
+      { ...KEY, externalId: '583231', reason: 'subject_request', createdAt: T0 },
+    ]);
+    expect(store.blocks().map((b) => [b.provider, b.externalId])).toEqual([
+      [KEY.provider, '1'],
+      [KEY.provider, '583231'],
+      [other.provider, '{0f0e0d0c-0b0a-4908-8706-050403020100}'],
+    ]);
+  });
+
   it('every wipe keeps the block list (wiping the data must not undo an opt-out) and deletes the snapshots', () => {
     const { handle } = fresh();
     const store = createLookupStore(handle.sqlite);

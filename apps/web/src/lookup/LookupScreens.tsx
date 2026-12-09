@@ -51,7 +51,7 @@ function takeHandoff(path: string): string | null {
   return h !== null && h.path === path ? h.token : null;
 }
 
-function LookupHeader() {
+export function LookupHeader() {
   return (
     <header className="public-header">
       <Link to="/lookup" className="wordmark-static lookup-wordmark">
@@ -211,7 +211,9 @@ export function LookupFormPage() {
         </div>
       </form>
       <footer className="public-footer">
-        <p>Only public data is read. Lookups are cached for a few hours and kept no longer than a month.</p>
+        <p>
+          Only public data is read. Lookups are cached for a few hours and kept no longer than a month. <Link to="/privacy/erasure">Remove my data</Link>
+        </p>
       </footer>
     </div>
   );
@@ -519,7 +521,7 @@ export function LookupReport({ report, stale, ownToken = false }: { report: Look
 
       <footer className="public-footer">
         <p>
-          Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · public data only · <Link to="/lookup">New lookup</Link>
+          Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · public data only · <Link to="/lookup">New lookup</Link> · <Link to="/privacy/erasure">Remove my data</Link>
         </p>
       </footer>
     </article>
@@ -671,7 +673,7 @@ function EventsReport({ report, basis, stale, ownToken }: { report: LookupViewMo
 
       <footer className="public-footer">
         <p>
-          Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · public events only · <Link to="/lookup">New lookup</Link>
+          Read from {name} on <time dateTime={report.fetchedAt}>{fetched}</time> · public events only · <Link to="/lookup">New lookup</Link> · <Link to="/privacy/erasure">Remove my data</Link>
         </p>
       </footer>
     </article>

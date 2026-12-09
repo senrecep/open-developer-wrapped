@@ -229,6 +229,7 @@ export {
 export {
   LOOKUP_CAPS,
   createLookupStore,
+  type LookupBlockRow,
   type LookupLoginRow,
   type LookupQuotaHit,
   type LookupSnapshotRow,
