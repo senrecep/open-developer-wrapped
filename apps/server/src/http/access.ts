@@ -45,6 +45,13 @@ export const USER_PAGE_API_ROUTES: readonly string[] = ['GET /api/u/:slug', 'ALL
 export const USER_PAGE_HTML_ROUTES: readonly string[] = ['GET /u/:slug', 'HEAD /u/:slug'];
 
 /**
+ * The share card of a published claimed report, registered with the same two flags, under `/embed/` (image-only CSP,
+ * cross-origin resource policy): the one live read of `/api/u/:slug`, an allow-listed card, `public, no-cache` with an
+ * ETag. Without the flags these paths fall to the `/embed/*` catch-all `404`.
+ */
+export const USER_CARD_ROUTES: readonly string[] = ['GET /embed/u/:slug/card.svg', 'HEAD /embed/u/:slug/card.svg', 'GET /embed/u/:slug/card.png', 'HEAD /embed/u/:slug/card.png'];
+
+/**
  * Signed-in routes of a public user's claimed report (P2), registered only with both OAuth sign-in and the public
  * lookup configured. Any signed-in account may call them; each handler reads and writes only the session user's
  * own rows, and the claimed subject is the session user's own sign-in account (no identifier in the request).

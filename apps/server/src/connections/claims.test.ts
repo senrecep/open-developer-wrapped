@@ -10,7 +10,7 @@ import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
 import { FRESH_SESSION_MS } from '../http/reauth.js';
-import { CLAIM_API_ROUTES, USER_PAGE_API_ROUTES, USER_PAGE_HTML_ROUTES } from '../http/access.js';
+import { CLAIM_API_ROUTES, USER_CARD_ROUTES, USER_PAGE_API_ROUTES, USER_PAGE_HTML_ROUTES } from '../http/access.js';
 import { USER_PAGE_CACHE_CONTROL } from '../http/routes/claims.js';
 import { SELF_DELETE_CONFIRMATION } from '../http/routes/me.js';
 import { createLookupService } from '../lookup/service.js';
@@ -126,7 +126,7 @@ describe('P2 routes exist only with OAuth sign-in and the public lookup both on'
     world = undefined;
     const both = keys(setup().h);
     const added = [...both].filter((k) => !signInOnly.has(k) && !k.includes('/api/lookup'));
-    expect(added.sort()).toEqual([...CLAIM_API_ROUTES, ...USER_PAGE_API_ROUTES, ...USER_PAGE_HTML_ROUTES].sort());
+    expect(added.sort()).toEqual([...CLAIM_API_ROUTES, ...USER_PAGE_API_ROUTES, ...USER_PAGE_HTML_ROUTES, ...USER_CARD_ROUTES].sort());
     expect([...signInOnly].filter((k) => k.includes('/u/') || k.includes('/me/claim'))).toEqual([]);
   });
 });
@@ -548,7 +548,7 @@ describe('page marker', () => {
     expect((await off.h.get('/u/AAAAAAAAAAAAAAAAAAAAAA')).headers.get('x-robots-tag')).toBeNull();
   });
 
-  it('a published page carries text-only link-preview meta; an unpublished, own-token or taken-down one gets the generic 404', async () => {
+  it('a published page carries link-preview meta with its card image; an unpublished, own-token or taken-down one gets the generic 404', async () => {
     const w = setup();
     const { alice } = await cast(w);
     await lookupAlice(w);
@@ -562,8 +562,9 @@ describe('page marker', () => {
     expect(html).toContain(`<meta property="og:title" content="octocat · ${YEAR} · Open Developer Wrapped" />`);
     expect(html).toMatch(/<meta property="og:description" content="[\d,]+ GitHub contributions in 2026[^"]*from what GitHub shows publicly\./);
     expect(html).toMatch(new RegExp(`<meta property="og:url" content="https?://[^"]+/u/${slug}" />`));
-    expect(html).toContain('<meta name="twitter:card" content="summary" />');
-    expect(html).not.toContain('og:image');
+    // The card image, only while the page is live (the generic 404 below carries none).
+    expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />');
+    expect(html).toMatch(new RegExp(`<meta property="og:image" content="https?://[^"]+/embed/u/${slug}/card.png" />`));
     // The web app shows /u only with the sign-in marker, so the page keeps it.
     expect(html).toContain('data-claims="on"');
     const generic = async () => {
@@ -572,6 +573,7 @@ describe('page marker', () => {
       expect(res.headers.get('cache-control')).toBe('no-store');
       const text = await res.text();
       expect(text).not.toContain('og:title');
+      expect(text).not.toContain('og:image');
       expect(text).not.toContain('octocat');
       expect(text).toContain('data-claims="on"');
     };
@@ -588,6 +590,79 @@ describe('page marker', () => {
     w.h.handle.sqlite.prepare('UPDATE lookup_claim_report SET source = ?, slug = ?, published_at = ? WHERE user_id = ?').run('own_token', slug, new Date().toISOString(), alice.userId);
     await generic();
     expect((await w.h.get('/u/not-a-slug')).status).toBe(404);
+  });
+
+  it('serves the published card as PNG and SVG: allow-listed, public no-cache with an ETag, 404 once not live', async () => {
+    const w = setup();
+    const { alice, bob } = await cast(w);
+    w.http.answer((login) => ({ bodyText: login === 'example-user' ? lookupUserBody('example-user', BOB_ID) : ownBody() }));
+    await lookupAlice(w);
+    expect((await w.h.get(`/api/lookup/${P}/example-user?year=${YEAR}`)).status).toBe(200);
+    await w.h.post('/api/me/claim', {}, alice.jar);
+    await w.h.post('/api/me/claim', {}, bob.jar);
+    const publish = async (jar: typeof alice.jar) => ((await (await w.h.post(`/api/me/report/${YEAR}/publish`, {}, jar)).json()) as { slug: string }).slug;
+    const a = await publish(alice.jar);
+    const b = await publish(bob.jar);
+    const embed = await w.h.get('/embed/not-a-real-slug/card.png');
+
+    const png = await w.h.get(`/embed/u/${a}/card.png`);
+    expect(png.status).toBe(200);
+    expect(png.headers.get('content-type')).toBe('image/png');
+    expect(png.headers.get('cache-control')).toBe('public, no-cache');
+    expect(png.headers.get('x-content-type-options')).toBe('nosniff');
+    // CSP and CORP unchanged: the `/embed/` image policy, exactly as the share card's embed answers.
+    expect(png.headers.get('content-security-policy')).toBe(embed.headers.get('content-security-policy'));
+    expect(png.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    const bytes = Buffer.from(await png.arrayBuffer());
+    expect(bytes.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const etag = png.headers.get('etag')!;
+    expect((await w.h.get(`/embed/u/${a}/card.png`, undefined, { 'if-none-match': etag })).status).toBe(304);
+    expect((await w.h.get(`/embed/u/${a}/card.png?size=story&theme=night`)).status).toBe(200);
+    expect((await w.h.get(`/embed/u/${a}/card.png?x=1`)).status).toBe(400);
+
+    // IDOR: each slug draws only its own claim's stored copy (the PNG cache is shared and keyed per slug).
+    const svgA = await (await w.h.get(`/embed/u/${a}/card.svg`)).text();
+    const svgB = await (await w.h.get(`/embed/u/${b}/card.svg`)).text();
+    expect(svgA).toContain('@octocat');
+    expect(svgA).not.toContain('example-user');
+    expect(svgB).toContain('@example-user');
+    expect(svgB).not.toContain('@octocat');
+    const pngB = Buffer.from(await (await w.h.get(`/embed/u/${b}/card.png`)).arrayBuffer());
+    expect(pngB.equals(bytes)).toBe(false);
+    // Allow-list: the stored copy's private count never reaches the card.
+    const stored = JSON.parse((w.h.handle.sqlite.prepare('SELECT payload_json AS p FROM lookup_claim_report WHERE user_id = ?').get(alice.userId) as { p: string }).p) as { privateContributions: number };
+    expect(stored.privateContributions).toBeGreaterThan(0);
+    expect(svgA).not.toMatch(new RegExp(`>${stored.privateContributions}<`));
+    expect(svgA).not.toMatch(/percentile|rank/i);
+
+    // Every slug that is not live answers the same bytes as an unknown one.
+    const unknown = await w.h.get('/embed/u/AAAAAAAAAAAAAAAAAAAAAA/card.png');
+    expect(unknown.status).toBe(404);
+    const notFound = await unknown.text();
+    const gone = async (slug: string) => {
+      for (const ext of ['png', 'svg']) {
+        const res = await w.h.get(`/embed/u/${slug}/card.${ext}`, undefined, { 'if-none-match': etag });
+        expect(res.status, ext).toBe(404);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(await res.text()).toBe(notFound);
+      }
+    };
+    createLookupStore(w.h.handle.sqlite).block({ provider: P, instance: LOOKUP_PROVIDER.instance }, OCTOCAT_ID, 'operator', new Date().toISOString());
+    await gone(a);
+    w.h.handle.sqlite.prepare('DELETE FROM lookup_block').run();
+    expect((await w.h.get(`/embed/u/${a}/card.png`)).status).toBe(200);
+    await w.h.post(`/api/me/report/${YEAR}/unpublish`, {}, alice.jar);
+    await gone(a);
+    w.h.handle.sqlite.prepare('UPDATE lookup_claim_report SET source = ?, slug = ?, published_at = ? WHERE user_id = ?').run('own_token', a, new Date().toISOString(), alice.userId);
+    await gone(a);
+    expect((await w.h.get(`/embed/u/${b}/card.png`)).status).toBe(200);
+  });
+
+  it('the card routes are absent with the flags off: /embed/u/* falls to the embed 404', async () => {
+    const off = setup({ lookup: false });
+    const res = await off.h.get('/embed/u/AAAAAAAAAAAAAAAAAAAAAA/card.png');
+    expect(res.status).toBe(404);
+    expect(off.h.app.routes.some((r) => r.path.startsWith('/embed/u'))).toBe(false);
   });
 
   it('is absent without OAuth sign-in (the self-host default)', async () => {

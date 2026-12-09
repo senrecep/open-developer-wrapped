@@ -31,7 +31,8 @@ export function ifNoneMatchHits(header: string | undefined, etag: string): boole
   });
 }
 
-function parseQuery(c: Context): { size: ShareSize; theme: CardTheme } | undefined {
+/** Strict `size` and `theme` query of a card image (anything else is `400 invalid_query`). */
+export function parseEmbedQuery(c: Context): { size: ShareSize; theme: CardTheme } | undefined {
   const all = c.req.queries();
   for (const [key, values] of Object.entries(all)) {
     if ((key !== 'size' && key !== 'theme') || values.length !== 1) return undefined;
@@ -63,7 +64,7 @@ export function embedRoutes(deps: EmbedRouteDeps): Hono {
     renderShareCardSvg(p.share, { size, theme, providerLabel: (k) => providerDisplayLabel(k), generatedAt: p.snapshotCreatedAt });
 
   const handle = (ext: 'svg' | 'png') => async (c: Context) => {
-    const q = parseQuery(c);
+    const q = parseEmbedQuery(c);
     if (q === undefined) return c.json({ error: 'invalid_query' }, 400, NO_STORE);
     const limited = rateLimited(c, deps.guards.embed, deps.trustedProxies);
     if (limited !== undefined) return limited;

@@ -37,3 +37,4 @@ export { SHARE_BUCKET_FLOORS, SHARE_MAX_LANGUAGES, SHARE_MAX_TOP_REPOS, buildSha
 export type * from './lookup-types.js';
 export { LOOKUP_UNAVAILABLE_METRICS, LOOKUP_VIEW_VERSION } from './lookup-types.js';
 export { buildLookupViewModel, type LookupSource } from './lookup.js';
+export { layoutLookupCard, lookupCardData, renderLookupCardSvg, type LookupCardData } from './lookup-card.js';

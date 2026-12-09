@@ -13,6 +13,7 @@ import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
 import { createPublicGuards, rateLimited } from './http/public-rate-limit.js';
 import { beaconHandler } from './http/routes/beacon.js';
 import { userPageMeta } from './http/routes/claims.js';
+import { liveUserCard, USER_CARD_PREFIX, userCardRoutes } from './http/routes/user-card.js';
 import { embedRoutes } from './http/routes/embed.js';
 import { mountSpa, USER_PAGE_PREFIX } from './http/spa.js';
 import { publicPageMeta, publicUrls, readPublicShare } from './read-model/public.js';
@@ -108,12 +109,19 @@ export function createApp(deps: AppDeps): Hono {
       analyticsEnabled: deps.analytics !== undefined,
     }),
   );
+  // Claimed reports (P2) only with OAuth sign-in and the public lookup, so the flags-off route table is unchanged.
+  const claims = deps.auth.socialProviderIds.length > 0 && deps.lookup !== undefined ? createClaimStore(deps.handle.sqlite) : undefined;
+  // A published claimed report's card, before `/embed` (whose catch-all answers 404 for anything it does not serve).
+  if (claims !== undefined) {
+    app.route(
+      USER_CARD_PREFIX,
+      userCardRoutes({ claims, guards: publicGuards, trustedProxies, ...(deps.renderPng !== undefined ? { renderPng: deps.renderPng } : {}) }),
+    );
+  }
   app.route('/embed', embedRoutes({ db: deps.handle.db, now, guards: publicGuards, trustedProxies, ...shareDeps }));
   // The page HTML reads the share for its link-preview meta: it counts against the public API budget.
   app.on(['GET', 'HEAD'], '/p/:slug', async (c, next) => rateLimited(c, publicGuards.api, trustedProxies) ?? next());
-  // A published claimed report's HTML reads the stored copy for its meta: the same budget as `/api/u/*`. Only with
-  // claims on (OAuth sign-in and the public lookup), so the flags-off route table is unchanged.
-  const claims = deps.auth.socialProviderIds.length > 0 && deps.lookup !== undefined ? createClaimStore(deps.handle.sqlite) : undefined;
+  // A published claimed report's HTML reads the stored copy for its meta: the same budget as `/api/u/*`.
   if (claims !== undefined) app.on(['GET', 'HEAD'], `${USER_PAGE_PREFIX}:slug`, async (c, next) => rateLimited(c, publicGuards.api, trustedProxies) ?? next());
   app.post('/_e', beaconHandler({ forwarder: deps.analytics, trustedProxies, ...(deps.clock !== undefined ? { clock: deps.clock } : {}) }));
   mountSpa(app, config.webDist, {
@@ -134,7 +142,10 @@ export function createApp(deps: AppDeps): Hono {
             // The same read as `/api/u/:slug`: unpublished, own-token copies and taken-down accounts are not live.
             const pub = /^[A-Za-z0-9_-]{22}$/.test(slug) ? claims.published(slug) : null;
             if (pub === null) return undefined;
-            return { ...userPageMeta(pub.payloadJson), url: new URL(`${USER_PAGE_PREFIX}${slug}`, config.publicOrigin).toString() };
+            const meta = { ...userPageMeta(pub.payloadJson), url: new URL(`${USER_PAGE_PREFIX}${slug}`, config.publicOrigin).toString() };
+            // The card image only when the card route would serve it (the same live read and allow-list).
+            if (liveUserCard(claims, slug) === null) return meta;
+            return { ...meta, image: new URL(`${USER_CARD_PREFIX}/${slug}/card.png`, config.publicOrigin).toString() };
           },
         }
       : {}),

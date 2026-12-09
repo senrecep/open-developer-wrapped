@@ -371,10 +371,15 @@ either, none of the routes or pages below exist.
 - **Publish.** Only a copy of the public lookup can be published. Publishing serves the stored copy at `/u/<22-character random slug>`, the same allow-listed fields as
   the lookup page, `noindex`, and `Cache-Control: public, no-cache` with an ETag: every view asks the server again, so
   unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one. A published page
-  is the JSON view model and its page. The page's HTML carries text-only link-preview meta (`og:title`,
-  `og:description`, `og:url`; no image): the login, the year and the provider's public contribution total from the
-  stored copy, `no-store`, and the generic meta with `404` once the page is not live. It has no share card image
-  and no embed yet.
+  is the JSON view model and its page. The page's HTML carries link-preview meta (`og:title`, `og:description`,
+  `og:url`, `og:image`): the login, the year and the provider's public contribution total from the stored copy,
+  `no-store`, and the generic meta (no image) with `404` once the page is not live. The image is the page's share
+  card, `/embed/u/<slug>/card.png` (or `.svg`, `?size=` and `?theme=` as for other cards): drawn from the same
+  allow-listed fields only (the login, the period, the provider's total with its label and caveat, active days, the
+  longest streak, the provider's commit, pull request, review and issue counts, up to three public repositories and
+  the monthly totals), never a private or restricted count, a rank or a percentile. It answers the same `404` as an
+  unknown slug once the page is unpublished, taken down or no longer a public lookup copy, and is
+  `Cache-Control: public, no-cache` with an ETag like the page.
   Claiming again copies a newer cached public lookup report over the stored copy, so a published page then shows
   the newer public report under the same slug without a new publish (still only the allow-listed fields).
 - **Operator takedown.** An operator or subject-request block (`odw lookup block <login>`, or `--id` for a login

@@ -257,10 +257,16 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
 - **Published pages.** `/api/u/<slug>`: a 128-bit random slug, the stored allow-listed view model only, rate limited
   per client like other public routes, one `404` for every slug that is not live, `X-Robots-Tag: noindex`,
   `Cache-Control: public, no-cache` with an ETag (no shared cache may serve it without asking), so unpublish and
-  account deletion take effect on the next request. The `/u/:slug` HTML carries text-only link-preview meta (login,
-  year and public contribution total of the stored copy, HTML-escaped, no image), is `no-store` and rate limited like
-  `/api/u/*`, and gets the generic meta with `404` for every slug that is not live. No card image or embed is served
-  for them yet.
+  account deletion take effect on the next request. The `/u/:slug` HTML carries link-preview meta (login, year and
+  public contribution total of the stored copy, HTML-escaped, and `og:image` pointing at the share card while the page
+  is live), is `no-store` and rate limited like `/api/u/*`, and gets the generic meta (no image) with `404` for every
+  slug that is not live. The share card (`/embed/u/<slug>/card.png|svg`) reads the slug through the same published
+  read, so an unpublished, taken-down or own-token slug answers the same `404` body as an unknown one; it is drawn from
+  allow-listed view-model fields only (no private or restricted count, rank or percentile), shares the embed rate
+  limit, render gate and PNG cache (keyed by slug and content ETag, so one slug never serves another's bytes), and
+  keeps the `/embed/` image CSP and cross-origin CORP unchanged. Both `/api/u/*` and the card use
+  `Cache-Control: public, no-cache` with an ETag rather than the plan's `max-age=300`: deliberately stricter, so
+  unpublish and takedown are not left in shared caches for minutes (304 keeps revalidation cheap).
 - **Operator takedown.** While the claimed account has an `operator` or `subject_request` block, its pages answer
   `404` and publish and refresh answer `403 operator_block`. Such a block replaces a `self` block (never the other
   way round), so the holder cannot opt out first and then lift the operator's block.
