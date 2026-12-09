@@ -363,6 +363,26 @@ describe('own report generation', () => {
     expect(await res.json()).toEqual({ error: 'operator_block' });
     expect(w.bb.sent.length).toBe(n);
   });
+
+  it('generate is audited first (lookup.refresh, target the user id) and refused with 503 when the audit log cannot be written', async () => {
+    const w = await setup();
+    const alice = await bbSignIn(w);
+    expect(await generated(w, alice.jar)).toMatchObject({ status: 'done' });
+    const rows = w.h.handle.sqlite.prepare("SELECT outcome, target_kind AS kind, target_id AS id, detail_json AS detail FROM audit_events WHERE action = 'lookup.refresh'").all() as { outcome: string; kind: string; id: string; detail: string | null }[];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) expect(r).toMatchObject({ kind: 'user', id: alice.userId });
+    expect(rows.map((r) => JSON.parse(r.detail ?? '{}'))).toContainEqual({ year: String(YEAR) });
+    expect(JSON.stringify(rows)).not.toContain(BB_EXAMPLE_UUID);
+    expect(JSON.stringify(rows)).not.toContain(alice.token);
+
+    w.clock.t += 3600_000;
+    const before = w.h.handle.sqlite.prepare('SELECT year, fetched_at FROM lookup_claim_report ORDER BY year').all();
+    w.h.handle.sqlite.exec("CREATE TRIGGER audit_test_block BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit blocked'); END");
+    const n = w.bb.sent.length;
+    expect((await generate(w, alice.jar)).status).toBe(503);
+    expect(w.bb.sent.length).toBe(n);
+    expect(w.h.handle.sqlite.prepare('SELECT year, fetched_at FROM lookup_claim_report ORDER BY year').all()).toEqual(before);
+  });
 });
 
 describe('public surfaces: none for an own-token report', () => {
