@@ -70,7 +70,9 @@ const UNUSED_WHERE = `u.role = 'user' AND a.provider_id <> ? AND (a.access_token
 
 /**
  * Stored OAuth tokens of public `user` accounts neither used nor written (a sign-in rewrites them) since `cutoff`
- * (plan decision #14: 90 days). The owner's rows and password rows never match.
+ * (plan decision #14: 90 days). The owner's rows and password rows never match. `token_last_used_at` stays null until
+ * the server has a caller of `createLoginTokenReader` (apps/server login-tokens.ts); until then only `updated_at`, the
+ * last write, counts.
  */
 export function listUnusedOAuthTokens(sqlite: Database.Database, cutoff: Date, limit = 100): UnusedOAuthToken[] {
   return sqlite

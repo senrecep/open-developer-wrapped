@@ -188,6 +188,8 @@ export function createMaintenance(o: MaintenanceOptions): Maintenance {
           o.logger.error({ event: 'maintenance.oauth_token_rotation_failed', err }, 're-encrypting OAuth sign-in tokens failed');
         }
         try {
+          // Unused = neither read (`token_last_used_at`, unset until createLoginTokenReader has a caller) nor written
+          // (`updated_at`) for UNUSED_TOKEN_DAYS.
           result.revokedOAuthTokens = o.oauthTokens.revokeUnused(new Date(now.getTime() - UNUSED_TOKEN_DAYS * DAY_MS));
           if (result.revokedOAuthTokens > 0) {
             o.logger.info({ event: 'maintenance.oauth_tokens_revoked', count: result.revokedOAuthTokens }, 'unused OAuth sign-in tokens deleted');
