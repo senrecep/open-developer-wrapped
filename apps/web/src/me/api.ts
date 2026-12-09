@@ -3,6 +3,7 @@
 import type { LookupViewModel } from "@odw/reports";
 import { ApiError, apiRequest } from "../api-client";
 import { attachmentFilename } from "../api-client/download";
+import { waitText } from "../lookup/model";
 
 export interface Publication {
   slug: string;
@@ -107,7 +108,8 @@ export async function generateOwnReport(
     if (job.status === "failed") throw new ApiError(job.error === "rate_limited" ? 429 : 409, job.error, job.retryAfterSeconds ?? null);
     opts.onPoll?.();
   }
-  throw new ApiError(504, "unavailable");
+  // The job may still finish on the server and store the copy: this is no failure, the page says to come back.
+  throw new ApiError(504, "report_still_running");
 }
 
 export type UserPageAnswer = { kind: "ok"; report: LookupViewModel } | { kind: "not_found" } | { kind: "error" };
@@ -136,6 +138,7 @@ const ERRORS: Readonly<Record<string, string>> = Object.freeze({
   account_changed: "The provider no longer knows your account under the name stored with your claim. If you renamed it, lift your opt-out from the public lookup if you set one, look yourself up under the new name once, then claim again.",
   rate_limited: "Too many refreshes. Wait a little and try again.",
   unavailable: "The provider cannot be reached right now. Try again later.",
+  report_still_running: "Your report is still being read. Reload this page in a minute to see it.",
   operator_block: "Your account was removed from the public lookup by the administrator. Only they can lift it.",
   own_token_report: "This copy was read with your own sign-in and can count activity your public profile does not show, so it cannot be published.",
   fresh_sign_in_required: "For your safety, sign in again before this step.",
@@ -144,6 +147,10 @@ const ERRORS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 export function meErrorText(e: unknown): string {
+  // A refusal that says how long to wait (Retry-After, or the failed job's `retryAfterSeconds`) names the wait.
+  if (e instanceof ApiError && e.code === "rate_limited" && e.retryAfterSeconds !== null && e.retryAfterSeconds > 0) {
+    return `Too many refreshes. Wait ${waitText(e.retryAfterSeconds)} and try again.`;
+  }
   if (e instanceof ApiError) return ERRORS[e.code] ?? (e.status === 429 ? (ERRORS["rate_limited"] as string) : "Something went wrong. Nothing changed. Try again.");
   return "Could not reach the server. Check your connection and try again.";
 }

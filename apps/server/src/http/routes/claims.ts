@@ -114,6 +114,12 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
   };
 
   /**
+   * True while `subject` is under a block the user cannot lift (an operator takedown or a subject request): nothing is
+   * fetched for it and its pages stay down. The one check of refresh, generate and unblock; it reads the subject, so it
+   * also holds for a generation that runs before any claim exists.
+   */
+  const operatorBlocked = (subject: ClaimSubject): boolean => claims.blockState(subject) === 'other';
+  /**
    * The opt-out state over every own subject: `other` when any is under a block the user cannot lift (unblocking then
    * refuses), else `self` when any is self-blocked, else null.
    */
@@ -187,7 +193,7 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     const subject = lane === undefined ? null : laneSubject(handle, lane, id);
     if (claim === null || lane === undefined || subject === null || !sameSubject(claim, subject)) return c.json({ error: 'not_claimed' }, 404);
     // An operator or subject-request block takes the account's pages down; nothing new is fetched for it either.
-    if (claims.claimBlocked(id)) return c.json({ error: 'operator_block' }, 403);
+    if (operatorBlocked(subject)) return c.json({ error: 'operator_block' }, 403);
     const token = deps.readOwnToken?.(id, lane.provider) ?? null;
     if (token === null) return c.json({ error: 'sign_in_again' }, 409);
     const out = await lane.fetchOwn({ token, login: claim.login, year, externalId: claim.externalId });
@@ -224,7 +230,7 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
       const claim = claims.get(id);
       if (claim !== null && !sameSubject(claim, subject)) return c.json({ error: 'claim_conflict' }, 409);
       // An operator or subject-request block of the account: nothing is fetched for it.
-      if (claims.blockState(subject) === 'other') return c.json({ error: 'operator_block' }, 403);
+      if (operatorBlocked(subject)) return c.json({ error: 'operator_block' }, 403);
       const token = deps.readOwnToken?.(id, lane.provider) ?? null;
       if (token === null) return c.json({ error: 'sign_in_again' }, 409);
       const subjectKey = `${subject.provider}\u0000${subject.instance}\u0000${subject.externalId}`;
@@ -305,7 +311,7 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     const subjects = ownSubjects(handle, lookups, userId(c));
     if (subjects.length === 0) return c.json({ error: 'no_linked_account' }, 409);
     // An operator block of any own subject is not the user's to lift: nothing is lifted then.
-    if (subjects.some((s) => claims.blockState(s) === 'other')) return c.json({ error: 'operator_block' }, 403);
+    if (subjects.some(operatorBlocked)) return c.json({ error: 'operator_block' }, 403);
     for (const subject of subjects) claims.selfUnblock(subject);
     return c.json({ lookupBlock: null });
   });

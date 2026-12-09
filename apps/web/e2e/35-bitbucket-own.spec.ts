@@ -20,7 +20,13 @@ import { expect, test } from "./mock-api";
 test.use({ storageState: { cookies: [], origins: [] } });
 
 type Json = { status?: number; body: unknown };
-const json = (route: Route, a: Json) => route.fulfill({ status: a.status ?? 200, contentType: "application/json", headers: { "cache-control": "no-store" }, body: JSON.stringify(a.body) });
+/** Like the server, a 429 carries its wait in `Retry-After` as well as in the body. */
+const retryAfter = (body: unknown): Record<string, string> => {
+  const s = (body as { retryAfterSeconds?: unknown } | null)?.retryAfterSeconds;
+  return typeof s === "number" ? { "retry-after": String(s) } : {};
+};
+const json = (route: Route, a: Json) =>
+  route.fulfill({ status: a.status ?? 200, contentType: "application/json", headers: { "cache-control": "no-store", ...retryAfter(a.body) }, body: JSON.stringify(a.body) });
 
 /** Answers one API path (exact) with `answers` in order (the last one repeats) and records each request. */
 async function routeApi(page: Page, method: string, path: string, ...answers: Json[]): Promise<Request[]> {
@@ -147,8 +153,12 @@ test("/me: generate runs in the background (202, then polling) and the private r
     await expect(reading(page, label)).toHaveAttribute("data-state", "partial");
   }
   await expect(reading(page, "Commits")).toContainText("at least");
-  await expect(page.getByRole("table", { name: "Commits by month (partial: 20/25 repos)" })).toBeVisible();
-  await expect(page.getByRole("table", { name: "Repositories read (partial: 20/25 repos)" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Commits by month (partial: 20/25 repos)" }).locator("tbody tr")).toHaveCount(12);
+  await expect(page.getByRole("table", { name: "Repositories read (partial: 20/25 repos)" }).locator("tbody tr")).toHaveCount(20);
+  // Active days and the longest run come from the counted commits: never 0 beside a non-zero commit count.
+  expect(report.contributions.activeDays).toBeGreaterThan(0);
+  await expect(reading(page, "Active days")).toContainText(String(report.contributions.activeDays));
+  await expect(reading(page, "Longest run of active days")).toContainText(String(report.contributions.longestStreak));
   // No contribution calendar, no reviews or issues (listed as not counted, never 0), no private count, no rank.
   await expect(page.getByRole("heading", { name: "Contribution calendar" })).toHaveCount(0);
   for (const label of ["Contribution calendar", "Reviews", "Issues"]) {
@@ -180,7 +190,7 @@ test("/me: a complete read shows N/N repos; a failed job says what to do and not
   await expect(page.locator(`[data-year="${BB_YEAR}"]`)).toHaveCount(0);
 
   await page.getByRole("button", { name: "Generate report" }).click();
-  await expect(page.getByRole("alert")).toContainText("Wait a little");
+  await expect(page.getByRole("alert")).toContainText("Wait 5 seconds");
   expect(generate).toHaveLength(2);
   expect(polls).toHaveLength(1);
 

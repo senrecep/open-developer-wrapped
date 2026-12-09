@@ -33,6 +33,8 @@ export const AUDIT_ACTIONS = [
   'lookup.unclaim',
   /** P2: a claimed report fetched with the user's own read-only sign-in token (`started` before the provider call). */
   'lookup.refresh',
+  /** P4: an own-token report generated in the background (`/me/report/:year/generate`, target: the user id). */
+  'lookup.generate',
   /** P2: a claimed report published at `/u/<slug>`, or unpublished. */
   'lookup.publish',
   'lookup.unpublish',
@@ -92,6 +94,7 @@ export const AUDIT_DETAIL_ALLOW_LIST: Readonly<Record<AuditAction, Readonly<Reco
   'lookup.claim': {},
   'lookup.unclaim': {},
   'lookup.refresh': { year },
+  'lookup.generate': { year },
   'lookup.publish': { year },
   'lookup.unpublish': { year },
   'lookup.self_block': {},

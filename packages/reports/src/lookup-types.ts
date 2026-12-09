@@ -17,11 +17,12 @@ export const LOOKUP_UNAVAILABLE_METRICS = ['commit_streaks', 'lines_changed', 'c
  */
 export const LOOKUP_EVENTS_UNAVAILABLE_METRICS = [...LOOKUP_UNAVAILABLE_METRICS, 'private_contributions', 'top_repositories'] as const;
 /**
- * Also not available when the report is counted repository by repository with the user's own token
- * (`repoCoverage`): there is no contribution calendar, and reviews and issues are not counted (never shown as zero).
+ * Not available when the report is counted repository by repository with the user's own token (`repoCoverage`):
+ * there is no private-contribution count and no contribution calendar, and reviews and issues are not counted (never
+ * shown as zero). The repositories read are named, with the commits counted in each (lower bounds).
  */
-export const LOOKUP_REPOS_UNAVAILABLE_METRICS = [...LOOKUP_EVENTS_UNAVAILABLE_METRICS, 'contribution_calendar', 'reviews', 'issues'] as const;
-export type LookupUnavailableMetric = (typeof LOOKUP_REPOS_UNAVAILABLE_METRICS)[number];
+export const LOOKUP_REPOS_UNAVAILABLE_METRICS = [...LOOKUP_UNAVAILABLE_METRICS, 'private_contributions', 'contribution_calendar', 'reviews', 'issues'] as const;
+export type LookupUnavailableMetric = (typeof LOOKUP_EVENTS_UNAVAILABLE_METRICS)[number] | (typeof LOOKUP_REPOS_UNAVAILABLE_METRICS)[number];
 
 /** Singular and plural label of one provider count, e.g. ["merge request", "merge requests"]. */
 export type LookupCountLabel = readonly [one: string, many: string];

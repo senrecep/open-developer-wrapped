@@ -7,8 +7,10 @@
 // keeping nothing. Subjects are (provider, instance, account UUID): rename-safe, and a GitHub or GitLab id never
 // resolves to a Bitbucket subject or the reverse. An own-token copy is never published (409), so no page or card.
 import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createLookupStore, setupState } from '@odw/db';
-import { LOOKUP_PROVIDER as BB, LOOKUP_REPO_CAP, SIGN_IN_ENDPOINTS } from '@odw/provider-bitbucket';
+import { ALL_PULL_REQUEST_STATES as ALL_STATES, LOOKUP_PROVIDER as BB, LOOKUP_REPO_CAP, SIGN_IN_ENDPOINTS } from '@odw/provider-bitbucket';
 import { LOOKUP_PROVIDER as GITHUB } from '@odw/provider-github';
 import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -242,6 +244,21 @@ describe('own report generation', () => {
       providerCounts: { commits: { value: 4 }, pullRequests: { value: 8 } },
     });
     expect(report['unavailable']).toEqual(expect.arrayContaining(['contribution_calendar', 'reviews', 'issues']));
+    expect(report['unavailable']).not.toContain('top_repositories');
+    // Active days, the longest run and commits by month come from the counted commits (2026-03-02 and 03-03 in each
+    // repository), never zeros beside a non-zero commit count; the repositories read are named with their commits.
+    expect(report['contributions']).toMatchObject({ total: 4, activeDays: 2, longestStreak: 2, busiestDay: { date: '2026-03-02', count: 2 } });
+    const byMonth = report['contributions']['byMonth'] as { month: string; count: number }[];
+    expect(byMonth.reduce((sum, m) => sum + m.count, 0)).toBe(4);
+    expect(byMonth.find((m) => m.month === '2026-03')).toEqual({ month: '2026-03', count: 4 });
+    expect(report['topRepositories']).toEqual({
+      items: [
+        { name: 'example-workspace/alpha', commits: 2, language: null },
+        { name: 'example-workspace/beta', commits: 2, language: null },
+      ],
+      lowerBound: true,
+      repositoriesWithCommits: 2,
+    });
     expect(JSON.stringify(done)).not.toMatch(/percentile|rank|"token"|accessToken|refreshToken|secret/i);
     const pulls = w.bb.sent.filter((r) => r.url.pathname.endsWith('/pullrequests'));
     expect(pulls).toHaveLength(2);
@@ -364,11 +381,11 @@ describe('own report generation', () => {
     expect(w.bb.sent.length).toBe(n);
   });
 
-  it('generate is audited first (lookup.refresh, target the user id) and refused with 503 when the audit log cannot be written', async () => {
+  it('generate is audited first (lookup.generate, target the user id) and refused with 503 when the audit log cannot be written', async () => {
     const w = await setup();
     const alice = await bbSignIn(w);
     expect(await generated(w, alice.jar)).toMatchObject({ status: 'done' });
-    const rows = w.h.handle.sqlite.prepare("SELECT outcome, target_kind AS kind, target_id AS id, detail_json AS detail FROM audit_events WHERE action = 'lookup.refresh'").all() as { outcome: string; kind: string; id: string; detail: string | null }[];
+    const rows = w.h.handle.sqlite.prepare("SELECT outcome, target_kind AS kind, target_id AS id, detail_json AS detail FROM audit_events WHERE action = 'lookup.generate'").all() as { outcome: string; kind: string; id: string; detail: string | null }[];
     expect(rows.length).toBeGreaterThan(0);
     for (const r of rows) expect(r).toMatchObject({ kind: 'user', id: alice.userId });
     expect(rows.map((r) => JSON.parse(r.detail ?? '{}'))).toContainEqual({ year: String(YEAR) });
@@ -457,6 +474,72 @@ describe('cross-provider IDOR: subjects are (provider, instance, account id)', (
     expect((await w.h.get(`/api/me/report/${YEAR}`, gh.jar)).status).toBe(404);
     expect(await (await w.h.post('/api/me/claim', {}, gh.jar)).json()).toEqual({ error: 'no_report' });
   });
+});
+
+/**
+ * The reports spec 35 (apps/web/e2e/35-bitbucket-own.spec.ts) shows are the job answers of this harness, stored as
+ * JSON beside the spec: this checks the stored copies are still what the server answers. After a change of the lane or
+ * the view model, write them again with ODW_WRITE_E2E_FIXTURES=1 and review the diff.
+ */
+describe('the e2e fixtures are real job answers', () => {
+  const E2E_YEAR = 2025;
+  const fixture = (name: string) => fileURLToPath(new URL(`../../../web/e2e/fixtures/${name}.json`, import.meta.url));
+  const json = (v: unknown) => ({ status: 200, headers: {}, bodyText: JSON.stringify(v) });
+  /** Activity of E2E_YEAR in each repository (`n`: its position in the list), the rest answered by the fake. */
+  function activity(w: World): void {
+    w.bb.override((req) => {
+      const m = /^\/2\.0\/repositories\/example-workspace\/[a-z]+-(\d+)\/(pullrequests|commits)$/.exec(req.url.pathname);
+      if (m === null) return null;
+      const n = Number(m[1]);
+      const day = (month: number, d: number) => `${E2E_YEAR}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}T10:00:00Z`;
+      if (m[2] === 'pullrequests') {
+        const asked = req.url.searchParams.getAll('state');
+        return json({ values: ALL_STATES.filter((s) => asked.includes(s)).map((state, i) => ({ id: i + 1, state, created_on: day(1 + ((n + i) % 12), 4), author: { uuid: BB_EXAMPLE_UUID } })) });
+      }
+      // Newest first: a run of days in one month, a commit in a few other months, one of another author, and one of
+      // the year before (outside the margin, so the walk ends).
+      const dates: [string, string | null][] = [];
+      for (let month = 12; month >= 1; month--) {
+        if ((month + n) % 4 === 0) for (let d = 3 + (n % 3); d >= 1; d--) dates.push([day(month, 10 + d), BB_EXAMPLE_UUID]);
+        else if ((month + n) % 3 === 0) dates.push([day(month, 1 + ((n * 7) % 27)), BB_EXAMPLE_UUID]);
+        if (month === 6) dates.push([day(month, 20), BB_OTHER_UUID]);
+      }
+      dates.push([`${E2E_YEAR - 1}-10-01T10:00:00Z`, BB_EXAMPLE_UUID]);
+      return json({ values: dates.map(([date, uuid], i) => ({ hash: `c${n}-${i}`, date, author: { raw: 'x', user: { uuid } } })) });
+    });
+  }
+
+  for (const [name, repos] of [
+    ['bitbucket-report-complete', 2],
+    ['bitbucket-report-partial', LOOKUP_REPO_CAP + 5],
+  ] as const) {
+    it(`${name}.json: ${repos} repositories`, async () => {
+      const w = await setup();
+      w.bb.repos(Array.from({ length: repos }, (_, i) => `project-${String(i + 1).padStart(2, '0')}`));
+      const alice = await bbSignIn(w);
+      w.clock.t = Date.parse('2026-06-01T10:00:00.000Z');
+      activity(w);
+      const done = await generated(w, alice.jar, E2E_YEAR);
+      expect(done).toMatchObject({ status: 'done', year: E2E_YEAR, source: 'own_token' });
+      const report = done['report'] as Record<string, any>;
+      // The figures spec 35 asserts: the coverage, and figures of commits that are all counted and not zero.
+      expect(report['repoCoverage']).toMatchObject(repos === 2 ? { partial: false, repositoriesRead: 2, repositoriesTotal: 2 } : { partial: true, repositoriesRead: 20, repositoriesTotal: 25 });
+      const commits = report['providerCounts']['commits']['value'] as number;
+      expect(commits).toBeGreaterThan(0);
+      expect(report['providerCounts']['pullRequests']['value']).toBeGreaterThan(0);
+      expect(report['contributions']['total']).toBe(commits);
+      expect((report['contributions']['byMonth'] as { count: number }[]).reduce((sum, m) => sum + m.count, 0)).toBe(commits);
+      expect(report['contributions']['activeDays']).toBeGreaterThan(0);
+      expect(report['contributions']['longestStreak']).toBeGreaterThan(1);
+      expect((report['topRepositories']['items'] as { commits: number }[]).reduce((sum, r) => sum + r.commits, 0)).toBe(commits);
+      expect(report['period']).toMatchObject({ complete: true });
+
+      const path = fixture(name);
+      if (process.env['ODW_WRITE_E2E_FIXTURES'] === '1') writeFileSync(path, `${JSON.stringify(report, null, 2)}\n`);
+      expect(existsSync(path), `${path} is missing: write it with ODW_WRITE_E2E_FIXTURES=1`).toBe(true);
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(report);
+    });
+  }
 });
 
 describe('ODW_BITBUCKET_LOOKUP off', () => {

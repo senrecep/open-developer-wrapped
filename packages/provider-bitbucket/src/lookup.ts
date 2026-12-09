@@ -116,6 +116,16 @@ export interface OwnActivityAggregate {
   from: string;
   to: string;
   totals: { commits: number; pullRequests: number; repositoriesWithCommits: number };
+  /**
+   * The counted commits by UTC day of their `date` (days without one left out, oldest first): a lower bound like the
+   * total, never the provider's contribution calendar (Bitbucket has none). The counts add up to `totals.commits`.
+   */
+  calendar: Array<{ date: string; count: number }>;
+  /**
+   * The repositories with counted commits (`workspace/slug`, most commits first, then by name) and their commit
+   * counts, lower bounds too. Their commits add up to `totals.commits`; there are `totals.repositoriesWithCommits`.
+   */
+  repositories: Array<{ fullName: string; commits: number }>;
   coverage: RepoCoverage;
 }
 
@@ -298,6 +308,9 @@ export async function fetchOwnActivity(req: OwnActivityRequest): Promise<OwnActi
   const iso = (t: number) => new Date(t).toISOString();
   const coverage: RepoCoverage = { partial: false, repositoriesRead: 0, repositoriesTotal: 0, requests: 0 };
   const totals = { commits: 0, pullRequests: 0, repositoriesWithCommits: 0 };
+  /** Counted commits by UTC day (YYYY-MM-DD) and by repository. */
+  const days = new Map<string, number>();
+  const repositories: Array<{ fullName: string; commits: number }> = [];
   /** A provider answer that ends the whole report (nothing partial is kept), or null to go on. */
   const fatal = (res: HttpResponse): OwnActivityResult | null => {
     if (res.status === 429) return { kind: 'rate_limited', retryAfterSeconds: retryAfterSeconds(res, req.now) };
@@ -424,7 +437,11 @@ export async function fetchOwnActivity(req: OwnActivityRequest): Promise<OwnActi
             for (const c of values) {
               const t = Date.parse(c.date);
               if (!Number.isFinite(t) || t >= commitsBackTo) older = false;
-              if (Number.isFinite(t) && t >= fromMs && t < toMs && canonicalAccountUuid(c.author?.user?.uuid) === me) mine += 1;
+              if (Number.isFinite(t) && t >= fromMs && t < toMs && canonicalAccountUuid(c.author?.user?.uuid) === me) {
+                mine += 1;
+                const day = iso(t).slice(0, 10);
+                days.set(day, (days.get(day) ?? 0) + 1);
+              }
             }
             // A page wholly older than the margin ends the walk.
             return !older;
@@ -432,7 +449,10 @@ export async function fetchOwnActivity(req: OwnActivityRequest): Promise<OwnActi
     if (typeof cm === 'object') return cm;
     if (requests > before) touched += 1;
     totals.commits += mine;
-    if (mine > 0) totals.repositoriesWithCommits += 1;
+    if (mine > 0) {
+      totals.repositoriesWithCommits += 1;
+      repositories.push({ fullName, commits: mine });
+    }
     if (pr === 'done' && cm === 'done') coverage.repositoriesRead += 1;
     else coverage.partial = true;
     if (requests >= ceiling || clock() - started >= timeBudgetMs) {
@@ -443,12 +463,14 @@ export async function fetchOwnActivity(req: OwnActivityRequest): Promise<OwnActi
   // Repositories to read but nothing read from any: an all-zero report would read as "at least 0".
   if (coverage.repositoriesTotal > 0 && touched === 0) return { kind: 'unavailable' };
   coverage.requests = requests;
+  const calendar = [...days.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([date, count]) => ({ date, count }));
+  repositories.sort((a, b) => b.commits - a.commits || (a.fullName < b.fullName ? -1 : a.fullName > b.fullName ? 1 : 0));
   return {
     kind: 'ok',
     externalId: me,
     login: account.login,
     profileUrl: account.profileUrl,
-    aggregate: { year: req.year, from: iso(fromMs), to: iso(toMs), totals, coverage },
+    aggregate: { year: req.year, from: iso(fromMs), to: iso(toMs), totals, calendar, repositories, coverage },
   };
 }
 

@@ -400,7 +400,7 @@ GitHub one: an account of one provider never reaches a report of another, even w
   operator block cannot. A published page of the claimed report stays published until unpublished. An account that
   opts out before it ever claimed cannot claim afterwards (a claim needs a cached public lookup report, and the
   lookup refuses a blocked account): lift the opt-out, look the account up once, claim, then opt out again.
-- **Audit.** `lookup.claim`, `lookup.unclaim`, `lookup.refresh`, `lookup.publish`, `lookup.unpublish`,
+- **Audit.** `lookup.claim`, `lookup.unclaim`, `lookup.refresh`, `lookup.generate`, `lookup.publish`, `lookup.unpublish`,
   `lookup.self_block`, `lookup.self_unblock`, `account.export` and `account.delete` are audited (fail-closed); the
   target is the user id, never the provider account id, a login or a token, so deleting the account tombstones
   every one of these rows. The `self` block row itself keeps the provider's numeric account id after the delete:
@@ -430,9 +430,13 @@ to Bitbucket for sign-in or reports.
   and no `/u/<slug>`, `/api/u/<slug>` or card serves it.
 - **Opt-out.** There is no public lookup of Bitbucket accounts, so there is nothing to opt out of; "Remove me from the
   public lookup" does not apply to a Bitbucket-only account. An operator block of the account UUID still stops
-  generation (`403 operator_block`).
+  generation (`403 operator_block`), but `odw lookup block` cannot set one yet: it takes GitHub and GitLab accounts
+  only (numeric ids), not Bitbucket UUIDs. To stop Bitbucket generations, turn `ODW_BITBUCKET_LOOKUP` off.
 - **Delete and export.** Unclaim, "Delete my account" and the export cover the Bitbucket claim and its copies like any
-  other claim. The audit row of a generation is `lookup.refresh` (target: the user id).
+  other claim. The audit row of a generation is `lookup.generate` (target: the user id, detail: the year).
+- **Sign-in lifetime.** The report is read with the access token of the Bitbucket sign-in, which Bitbucket lets expire
+  after an hour or two (its `expires_in`); the server does not renew it. A generation after that ends with "sign out
+  and sign in again" (`409 sign_in_again`), and nothing is read until the user signs in again.
 
 ## Audit log
 

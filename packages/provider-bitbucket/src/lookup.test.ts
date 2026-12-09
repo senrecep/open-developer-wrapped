@@ -114,12 +114,48 @@ describe('fetchOwnActivity', () => {
       from: '2026-01-01T00:00:00.000Z',
       to: NOW.toISOString(),
       totals: { commits: 2, pullRequests: 2, repositoriesWithCommits: 1 },
+      calendar: [
+        { date: '2026-01-02', count: 1 },
+        { date: '2026-06-01', count: 1 },
+      ],
+      repositories: [{ fullName: 'example-workspace/alpha', commits: 2 }],
       coverage: { partial: false, repositoriesRead: 1, repositoriesTotal: 1, requests: 4 },
     });
     expect(http.sent.every((s) => s.headers['authorization'] === `Bearer ${TOKEN}` && s.method === 'GET')).toBe(true);
     expect(http.sent.every((s) => !s.url.href.includes(TOKEN))).toBe(true);
     expect(http.sent[0]!.url.href).toBe('https://api.bitbucket.org/2.0/user');
     expect(JSON.stringify(r)).not.toContain(TOKEN);
+  });
+
+  it('counts each commit on the UTC day of its date and in its repository: both add up to the commit total', async () => {
+    const http = fake({
+      repos: () => ({ bodyText: JSON.stringify({ values: [repo('alpha'), repo('beta'), repo('gamma')] }) }),
+      commits: (r) => ({
+        bodyText: JSON.stringify({
+          values:
+            r === 'alpha'
+              ? [commit('2026-03-02T01:30:00+03:00'), commit('2026-03-01T12:00:00Z'), commit('2026-02-28T23:59:00Z', OTHER)]
+              : r === 'beta'
+                ? [commit('2026-04-10T08:00:00Z'), commit('2026-03-01T09:00:00Z'), commit('2026-01-05T09:00:00Z'), commit('2025-12-31T23:00:00Z')]
+                : [commit('2026-02-01T00:00:00Z', null)],
+        }),
+      }),
+    });
+    const a = ok(await run(http)).aggregate;
+    // 01:30 at +03:00 is 22:30 UTC the day before; another author, no linked account and last year are not counted.
+    expect(a.calendar).toEqual([
+      { date: '2026-01-05', count: 1 },
+      { date: '2026-03-01', count: 3 },
+      { date: '2026-04-10', count: 1 },
+    ]);
+    expect(a.repositories).toEqual([
+      { fullName: 'example-workspace/beta', commits: 3 },
+      { fullName: 'example-workspace/alpha', commits: 2 },
+    ]);
+    expect(a.totals).toMatchObject({ commits: 5, repositoriesWithCommits: 2 });
+    expect(a.calendar.reduce((sum, d) => sum + d.count, 0)).toBe(a.totals.commits);
+    expect(a.repositories.reduce((sum, r) => sum + r.commits, 0)).toBe(a.totals.commits);
+    expect(a.repositories).toHaveLength(a.totals.repositoriesWithCommits);
   });
 
   it('asks for pull requests in all four states (OPEN, MERGED, DECLINED, SUPERSEDED), filtered by author and year', async () => {
@@ -219,6 +255,7 @@ describe('fetchOwnActivity', () => {
     const http = fake({ repos: () => ({ bodyText: JSON.stringify({ values: [repo('old', '2025-01-01T00:00:00Z')] }) }) });
     const r = ok(await run(http));
     expect(r.aggregate.coverage).toEqual({ partial: false, repositoriesRead: 0, repositoriesTotal: 0, requests: 2 });
+    expect([r.aggregate.calendar, r.aggregate.repositories]).toEqual([[], []]);
   });
 
   it('a repository it may not read (403/404) is skipped and the report is partial', async () => {

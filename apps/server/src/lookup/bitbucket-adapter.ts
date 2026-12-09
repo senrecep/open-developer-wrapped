@@ -29,15 +29,19 @@ function fromBitbucket(r: bb.OwnActivityResult): AdapterResult {
       year: a.year,
       from: a.from,
       to: a.to,
-      // No calendar: `contribution_calendar` is listed as not available by the view model, never drawn as zeros.
-      calendar: [],
+      // The counted commits by day (a lower bound, like the commit total): active days, the longest run and commits by
+      // month come from it. It is not a contribution calendar (Bitbucket has none): `contribution_calendar` stays
+      // listed as not available and the page draws no calendar.
+      calendar: a.calendar,
       calendarLabel: bb.LOOKUP_LABELS.calendarLabel,
       calendarCaveat: bb.LOOKUP_LABELS.calendarCaveat,
       // Reviews and issues are not counted and there is no private-contribution count: all three are listed as not
       // available by the view model's repository basis (the zeros below are never shown).
       totals: { commits: a.totals.commits, pullRequests: a.totals.pullRequests, reviews: 0, issues: 0, restricted: null, repositoriesWithCommits: a.totals.repositoriesWithCommits },
-      topRepositories: [],
-      repositoriesTruncated: false,
+      // The repositories read with commits counted in them: lower bounds like the commit total, even when every
+      // repository was read (`commitsLowerBound`), so always marked as such.
+      topRepositories: a.repositories.map((r) => ({ nameWithOwner: r.fullName, commits: r.commits, language: null })),
+      repositoriesTruncated: true,
       repoCoverage: {
         kind: 'repos',
         partial: a.coverage.partial,

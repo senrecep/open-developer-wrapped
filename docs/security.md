@@ -303,7 +303,7 @@ Only with OAuth sign-in and `ODW_PUBLIC_LOOKUP=on`.
   repositories, 200 requests and 60 seconds (a cut-short read is stored as partial). A `429` with or without
   `Retry-After` ends the job `rate_limited` (60 seconds when the header is missing). The result is an own-token copy:
   the store refuses to publish it, so `/api/u/*`, `/u/*` and the cards never serve it. The `generate` route writes
-  its audit row (`lookup.refresh`) first and refuses with `503` when it cannot.
+  its audit row (`lookup.generate`) first and refuses with `503` when it cannot.
 
 ## Public username lookup
 

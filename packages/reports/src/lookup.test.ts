@@ -121,11 +121,21 @@ describe('buildLookupViewModel: repository coverage (an own-token report counted
     commitsLowerBound: true as const,
     countLabels: { commits: ['commit', 'commits'], pullRequests: ['pull request opened', 'pull requests opened'] },
   } as const;
+  // The counted commits by day and by repository (each adds up to the commit total), as the Bitbucket lane gives them.
   const repos = (over: Partial<LookupSource> = {}) =>
     source({
-      calendar: [],
-      totals: { commits: 12, pullRequests: 3, reviews: 0, issues: 0, restricted: null, repositoriesWithCommits: 4 },
-      topRepositories: [],
+      calendar: [
+        { date: '2026-01-02', count: 3 },
+        { date: '2026-01-03', count: 2 },
+        { date: '2026-02-20', count: 4 },
+        { date: '2026-03-09', count: 3 },
+      ],
+      totals: { commits: 12, pullRequests: 3, reviews: 0, issues: 0, restricted: null, repositoriesWithCommits: 2 },
+      topRepositories: [
+        { nameWithOwner: 'example-org/alpha', commits: 9, language: null },
+        { nameWithOwner: 'example-org/beta', commits: 3, language: null },
+      ],
+      repositoriesTruncated: true,
       repoCoverage,
       ...over,
     });
@@ -134,14 +144,37 @@ describe('buildLookupViewModel: repository coverage (an own-token report counted
     expect(Object.keys(buildLookupViewModel(source()))).not.toContain('repoCoverage');
   });
 
-  it('carries the coverage last, with no calendar, and lists the calendar, reviews and issues as unavailable (never zero)', () => {
+  it('carries the coverage last and lists the calendar, reviews, issues and private count as unavailable (never zero)', () => {
     const vm = buildLookupViewModel(repos());
     expect(vm.repoCoverage).toEqual({ ...repoCoverage, countLabels: { ...repoCoverage.countLabels } });
     expect(Object.keys(vm).at(-1)).toBe('repoCoverage');
-    expect(vm.contributions.total).toBe(0);
     expect(vm.providerCounts).toMatchObject({ commits: { value: 12 }, pullRequests: { value: 3 } });
-    expect(vm.unavailable).toEqual(expect.arrayContaining(['contribution_calendar', 'reviews', 'issues', 'top_repositories', 'private_contributions']));
+    expect(vm.unavailable).toEqual(expect.arrayContaining(['contribution_calendar', 'reviews', 'issues', 'private_contributions']));
+    // The repositories read are named with their commits, so they are not listed as unavailable.
+    expect(vm.unavailable).not.toContain('top_repositories');
     expect(JSON.stringify(vm)).not.toMatch(/rank|percentile|archetype/i);
+  });
+
+  it('derives active days, the longest run and commits by month from the counted commits, matching the commit total', () => {
+    const vm = buildLookupViewModel(repos());
+    const c = vm.contributions;
+    expect(c.total).toBe(vm.providerCounts.commits.value);
+    expect(c.byMonth).toEqual([
+      { month: '2026-01', count: 5 },
+      { month: '2026-02', count: 4 },
+      { month: '2026-03', count: 3 },
+    ]);
+    expect(c.byMonth.reduce((sum, m) => sum + m.count, 0)).toBe(vm.providerCounts.commits.value);
+    expect([c.activeDays, c.longestStreak]).toEqual([4, 2]);
+    expect(c.busiestDay).toEqual({ date: '2026-02-20', count: 4 });
+    expect(vm.topRepositories).toEqual({
+      items: [
+        { name: 'example-org/alpha', commits: 9, language: null },
+        { name: 'example-org/beta', commits: 3, language: null },
+      ],
+      lowerBound: true,
+      repositoriesWithCommits: 2,
+    });
   });
 
   it('refuses read more than total, or a negative or fractional count', () => {

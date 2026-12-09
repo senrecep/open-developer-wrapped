@@ -78,7 +78,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   (`POST /api/me/report/<year>/generate` answers `202` with a job id; the page polls
   `GET /api/me/report-jobs/<id>`). There is no lookup by username. It reads at most 20 repositories and 200 requests
   in 60 seconds; a report cut short says "partial: N/M repos" on every figure. Commits are a lower bound, pull
-  requests are counted in all four states, nothing is ranked, and the report can never be published. No migration.
+  requests are counted in all four states, nothing is ranked, and the report can never be published. A generation is
+  audited as `lookup.generate`. No migration.
 - Optional OAuth sign-in with GitHub or GitLab (`ODW_GITHUB_LOGIN_CLIENT_ID`/`_SECRET`,
   `ODW_GITLAB_LOGIN_CLIENT_ID`/`_SECRET`), off by default. OAuth accounts get the role `user`, are never linked to an
   existing account by email, are created only with `ODW_PUBLIC_SIGNUP=on` and only after the owner exists and has completed setup (the

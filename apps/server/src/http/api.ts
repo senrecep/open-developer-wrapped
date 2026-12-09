@@ -753,7 +753,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       me.post('/me/report/:year/publish', auditRoute(audit, (c) => ({ action: 'lookup.publish', target: ownTarget(c), detail: yearDetail(c) })));
       me.post('/me/report/:year/unpublish', auditRoute(audit, (c) => ({ action: 'lookup.unpublish', target: ownTarget(c), detail: yearDetail(c) })));
       if (ownLanes.length > 0) {
-        me.post('/me/report/:year/generate', auditRoute(audit, (c) => ({ action: 'lookup.refresh', target: ownTarget(c), detail: yearDetail(c) })));
+        me.post('/me/report/:year/generate', auditRoute(audit, (c) => ({ action: 'lookup.generate', target: ownTarget(c), detail: yearDetail(c) })));
       }
       me.post('/me/lookup-block', auditRoute(audit, (c) => ({ action: 'lookup.self_block', target: ownTarget(c) })));
       me.post('/me/lookup-unblock', auditRoute(audit, (c) => ({ action: 'lookup.self_unblock', target: ownTarget(c) })));
