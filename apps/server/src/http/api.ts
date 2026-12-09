@@ -45,7 +45,7 @@ import { createPublicGuards, PUBLIC_WINDOW_MS, SlidingWindowLimiter, type Public
 import { GENERATE_LIMIT_PER_MIN, type ReportJobs } from './report-jobs.js';
 import { lookupLanes, type LookupLanes, type LookupService } from '../lookup/types.js';
 import { createReauthVerifier } from './reauth.js';
-import { claimRoutes, ownSubject, userPageRoutes } from './routes/claims.js';
+import { claimRoutes, ownSubject, userPageRoutes, type ReadOwnToken } from './routes/claims.js';
 import { meRoutes } from './routes/me.js';
 import { ownerHealthRoutes } from './routes/owner-health.js';
 import { accountRoutes } from './routes/account.js';
@@ -116,8 +116,8 @@ export interface ApiDeps {
   ownLookup?: readonly LookupService[];
   /** Job store of the own-lane generation (tests); a new one by default. */
   reportJobs?: ReportJobs;
-  /** A public user's own sign-in access token, read server-side (app.ts `readOwnToken`); P2 refresh only. */
-  readOwnToken?: (userId: string, providerId: string) => string | null;
+  /** A public user's own sign-in access token, read server-side and refreshed first when it is about to expire. */
+  readOwnToken?: ReadOwnToken;
 }
 
 export interface LifecycleDeps {

@@ -7,24 +7,28 @@ import { randomBytes } from 'node:crypto';
 import { createLookupStore, setupState } from '@odw/db';
 import { LOOKUP_PROVIDER as GITHUB } from '@odw/provider-github';
 import { LOOKUP_PROVIDER as GITLAB, OWN_TOKEN_SCOPES as GITLAB_SCOPES } from '@odw/provider-gitlab';
+import { createFetchHttpClient } from '@odw/provider-sdk';
+import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
 import { gitlabLookupAdapter } from '../lookup/adapters.js';
 import { createLookupService } from '../lookup/service.js';
-import { LOGIN_PROVIDER_IDS, socialProvidersConfig, type LoginProviderClient } from '../providers.js';
-import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
+import { LOGIN_PROVIDER_IDS, loginTokenRefreshClients, socialProvidersConfig, type LoginProviderClient } from '../providers.js';
+import { createKeyring, MasterKey, oauthTokenCipher, openOAuthToken, sealOAuthToken, type Keyring } from '../secrets/index.js';
 import { fakeGitlabHttp, gitlabPush, type FakeGitlabHttp } from '../test-support/fixtures/gitlab-lookup.js';
 import { fakeLookupHttp, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN, type FakeLookupHttp } from '../test-support/fixtures/lookup.js';
 import { oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
 import { createLifecycleHarness, jarFrom, type LifecycleHarness } from '../test-support/lifecycle.js';
-import { createLoginTokenReader } from './login-tokens.js';
+import { systemClock } from './clock.js';
+import { createLoginTokenReader, createLoginTokenSource, type LoginTokenRefreshClient } from './login-tokens.js';
 
 const [GH, GL] = LOGIN_PROVIDER_IDS;
 const YEAR = 2026;
 const state: FakeOAuthState = { identity: { id: 1, login: 'octocat', email: null, accessToken: 'x' }, tokenRequests: [] };
 const server = setupServer(...oauthProviderHandlers(state));
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
 const clients: LoginProviderClient[] = [
@@ -37,6 +41,7 @@ interface World {
   gh: FakeLookupHttp;
   gl: FakeGitlabHttp;
   clock: { t: number };
+  keyring: Keyring;
 }
 let world: World | undefined;
 afterEach(() => {
@@ -44,7 +49,7 @@ afterEach(() => {
   world = undefined;
 });
 
-async function setup(o: { gitlabLane?: boolean } = {}): Promise<World> {
+async function setup(o: { gitlabLane?: boolean; refreshClients?: Record<string, LoginTokenRefreshClient> } = {}): Promise<World> {
   const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
   const gh = fakeLookupHttp();
   const gl = fakeGitlabHttp();
@@ -65,13 +70,23 @@ async function setup(o: { gitlabLane?: boolean } = {}): Promise<World> {
       };
       const github = createLookupService({ ...base, http: gh, token: SYNTHETIC_LOOKUP_TOKEN });
       const lanes = o.gitlabLane === false ? github : [github, createLookupService({ ...base, adapter: gitlabLookupAdapter, http: gl, token: null })];
-      return { lookup: lanes, readOwnToken: (userId: string, providerId: string) => reader.read(userId, providerId)?.accessToken ?? null };
+      if (o.refreshClients === undefined) return { lookup: lanes, readOwnToken: (userId: string, providerId: string) => reader.read(userId, providerId)?.accessToken ?? null };
+      // F2: the bootstrap wiring, an expiring token refreshed through the provider client (MSW token endpoint).
+      const source = createLoginTokenSource({
+        sqlite: handle.sqlite,
+        keyring,
+        now: () => new Date(),
+        http: createFetchHttpClient({ clock: systemClock, userAgent: 'odw-test', maxRetries: 0, timeoutMs: 5_000 }),
+        clients: o.refreshClients,
+        logger,
+      });
+      return { lookup: lanes, readOwnToken: (userId: string, providerId: string) => source.get(userId, providerId) };
     },
   });
   // OAuth sign-in exists only once the owner is set up (refuseBeforeSetup).
   await h.signIn();
   setupState.complete(h.handle.db, 'UTC');
-  world = { h, gh, gl, clock };
+  world = { h, gh, gl, clock, keyring };
   return world;
 }
 
@@ -204,6 +219,79 @@ describe('gitlab.com lane through the app', () => {
     expect(html).toContain('<meta property="og:description" content="No data for 2022 (GitLab event retention).');
     expect(html).not.toMatch(/og:description" content="0 /);
     expect((await w.h.get(`/embed/u/${slug}/card.png`)).status).toBe(404);
+  });
+});
+
+describe('an expired GitLab sign-in token is refreshed before the own-token refresh (F2)', () => {
+  async function expiredClaim(answer: () => Response) {
+    const refreshClients = await loginTokenRefreshClients({ loginProviders: clients, bitbucketJobMs: 0 });
+    const tokenRequests: URLSearchParams[] = [];
+    // Refresh grants only; the sign-in's code exchange falls through to the fake OAuth provider.
+    server.use(
+      mswHttp.post(refreshClients[GL]!.tokenUrl, async ({ request }) => {
+        const body = new URLSearchParams(await request.clone().text());
+        if (body.get('grant_type') !== 'refresh_token') return undefined;
+        tokenRequests.push(body);
+        return answer();
+      }),
+    );
+    const w = await setup({ refreshClients });
+    w.gl.route({ events: () => ({ bodyText: JSON.stringify([gitlabPush('2026-03-01T10:00:00Z', 1)]), headers: { 'x-next-page': '' } }) });
+    const alice = await signIn(w.h, GL, Number(OCTOCAT_ID), 'octocat');
+    expect((await glLookup(w.h)).status).toBe(200);
+    expect(await (await w.h.post('/api/me/claim', {}, alice.jar)).json()).toEqual({ claimed: true, copied: 1 });
+    // The sign-in token has expired; its refresh token is stored sealed.
+    w.h.handle.sqlite
+      .prepare('UPDATE account SET refresh_token = ?, access_token_expires_at = ? WHERE user_id = ? AND provider_id = ?')
+      .run(sealOAuthToken(w.keyring, 'refresh_token', 'gl-refresh-spent'), Date.now() - 1000, alice.userId, GL);
+    const stored = () =>
+      w.h.handle.sqlite.prepare('SELECT access_token AS a, refresh_token AS r FROM account WHERE user_id = ? AND provider_id = ?').get(alice.userId, GL) as {
+        a: string | null;
+        r: string | null;
+      };
+    // Past the stored report's freshness, so the refresh reads the provider.
+    w.clock.t += 3600_000;
+    return { w, alice, tokenRequests, stored };
+  }
+
+  // Concurrent callers sharing one exchange: login-token-refresh.test.ts (the route itself admits one refresh per user).
+  it('the refresh exchanges the spent refresh token once and fetches with the new token, never logging either', async () => {
+    const { w, alice, tokenRequests, stored } = await expiredClaim(() =>
+      MswResponse.json({ access_token: 'gl-access-refreshed', refresh_token: 'gl-refresh-next', token_type: 'Bearer', expires_in: 7200, scope: 'read_user openid profile' }),
+    );
+    const before = w.gl.sent.length;
+    const res = await w.h.post(`/api/me/report/${YEAR}/refresh`, {}, alice.jar);
+    expect(res.status).toBe(200);
+    expect((await res.json()) as Record<string, unknown>).toMatchObject({ source: 'own_token' });
+    expect(tokenRequests).toHaveLength(1);
+    expect(tokenRequests[0]!.get('refresh_token')).toBe('gl-refresh-spent');
+    const own = w.gl.sent.slice(before);
+    expect(own.length).toBeGreaterThan(0);
+    expect(own.every((r) => r.headers['authorization'] === 'Bearer gl-access-refreshed')).toBe(true);
+    expect(openOAuthToken(w.keyring, 'access_token', stored().a!)).toBe('gl-access-refreshed');
+    expect(openOAuthToken(w.keyring, 'refresh_token', stored().r!)).toBe('gl-refresh-next');
+    const logs = w.h.logs.join('\n');
+    for (const secret of ['gl-access-refreshed', 'gl-refresh-next', 'gl-refresh-spent', `token-${GL}-${OCTOCAT_ID}`, 'gl-client-secret']) expect(logs).not.toContain(secret);
+  });
+
+  it('a refused refresh (invalid_grant) answers 409 sign_in_again without a provider read; a token endpoint outage 503', async () => {
+    const refused = await expiredClaim(() => MswResponse.json({ error: 'invalid_grant' }, { status: 400 }));
+    const before = refused.w.gl.sent.length;
+    const res = await refused.w.h.post(`/api/me/report/${YEAR}/refresh`, {}, refused.alice.jar);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'sign_in_again' });
+    expect(refused.w.gl.sent.length).toBe(before);
+    expect(refused.stored()).toEqual({ a: null, r: null });
+    refused.w.h.close();
+    world = undefined;
+    server.resetHandlers();
+
+    const down = await expiredClaim(() => new MswResponse('bad gateway', { status: 502 }));
+    const kept = down.stored();
+    const out = await down.w.h.post(`/api/me/report/${YEAR}/refresh`, {}, down.alice.jar);
+    expect(out.status).toBe(503);
+    expect(await out.json()).toEqual({ error: 'unavailable' });
+    expect(down.stored()).toEqual(kept);
   });
 });
 

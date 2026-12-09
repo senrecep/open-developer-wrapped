@@ -33,9 +33,25 @@ export interface ClaimRouteDeps {
   /** Job store of the own-lane generation (tests); a new one by default. */
   jobs?: ReportJobs;
   /** The session user's own sealed sign-in access token for `providerId`, opened server-side; null when none. */
-  readOwnToken: ((userId: string, providerId: string) => string | null) | undefined;
+  readOwnToken: ReadOwnToken | undefined;
   logger: Logger;
   now: () => Date;
+}
+
+/**
+ * What an own-token read gives: a token, or null when there is none (a plain reader), or the outcome of a read that
+ * refreshes an expiring token first (connections/login-tokens.ts `createLoginTokenSource`).
+ */
+export type OwnToken = string | null | { kind: 'ok'; token: string } | { kind: 'sign_in_again' } | { kind: 'unavailable' };
+export type ReadOwnToken = (userId: string, providerId: string) => OwnToken | Promise<OwnToken>;
+
+/** The token of an own-token read, or the error answer when there is none. */
+async function ownToken(read: ReadOwnToken | undefined, userId: string, providerId: string): Promise<{ token: string } | { error: 'sign_in_again' | 'unavailable' }> {
+  const got = read === undefined ? null : await read(userId, providerId);
+  if (typeof got === 'string') return { token: got };
+  if (got === null || got.kind === 'sign_in_again') return { error: 'sign_in_again' };
+  if (got.kind === 'unavailable') return { error: 'unavailable' };
+  return { token: got.token };
 }
 
 type Lane = Pick<LookupService, 'provider' | 'instance' | 'years' | 'fetchOwn' | 'canonicalExternalId'>;
@@ -198,9 +214,9 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     if (claim === null || lane === undefined || subject === null || !sameSubject(claim, subject)) return c.json({ error: 'not_claimed' }, 404);
     // An operator or subject-request block takes the account's pages down; nothing new is fetched for it either.
     if (operatorBlocked(subject)) return c.json({ error: 'operator_block' }, 403);
-    const token = deps.readOwnToken?.(id, lane.provider) ?? null;
-    if (token === null) return c.json({ error: 'sign_in_again' }, 409);
-    const out = await lane.fetchOwn({ token, login: claim.login, year, externalId: claim.externalId });
+    const own = await ownToken(deps.readOwnToken, id, lane.provider);
+    if ('error' in own) return own.error === 'unavailable' ? c.json({ error: 'unavailable' }, 503) : c.json({ error: 'sign_in_again' }, 409);
+    const out = await lane.fetchOwn({ token: own.token, login: claim.login, year, externalId: claim.externalId });
     switch (out.kind) {
       case 'ok': {
         const now = deps.now().toISOString();
@@ -238,8 +254,10 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
       if (claim !== null && !sameSubject(claim, subject)) return c.json({ error: 'claim_conflict' }, 409);
       // An operator or subject-request block of the account: nothing is fetched for it.
       if (operatorBlocked(subject)) return c.json({ error: 'operator_block' }, 403);
-      const token = deps.readOwnToken?.(id, lane.provider) ?? null;
-      if (token === null) return c.json({ error: 'sign_in_again' }, 409);
+      // An expiring token is refreshed here, before the job starts, so a refused grant still answers 409 at once.
+      const read = await ownToken(deps.readOwnToken, id, lane.provider);
+      if ('error' in read) return read.error === 'unavailable' ? c.json({ error: 'unavailable' }, 503) : c.json({ error: 'sign_in_again' }, 409);
+      const token = read.token;
       const subjectKey = `${subject.provider}\u0000${subject.instance}\u0000${subject.externalId}`;
       const login = claim?.login ?? '';
       const started = jobs.start(id, subjectKey, year, async (): Promise<ReportJobOutcome> => {

@@ -39,6 +39,12 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Added
 
+- With `ODW_PUBLIC_LOOKUP=on`, expiring GitLab and Bitbucket sign-in tokens are now refreshed server-side before a
+  user's own-token read (the GitLab report refresh, the Bitbucket report job) instead of asking the user to sign in
+  again after about two hours. One refresh per account runs at a time across the web and worker processes, the new
+  tokens are stored encrypted, and only a refused refresh (`invalid_grant`) asks to sign in again; an unreachable
+  token endpoint answers `503 unavailable` and keeps the stored tokens. Self-hosted instances without public lookup
+  are unchanged.
 - Lookup quota alarm and breaker logs, only with `ODW_PUBLIC_LOOKUP=on`: `ODW_LOOKUP_QUOTA_ALARM` (default `30%`,
   `off`, a percentage or a count) logs one `lookup.quota_low` warning per rate-limit window, and at most one per lane every 15 minutes, when a lookup
   lane's remaining provider budget drops below it, and with the Umami sink also sends the server event `provider_quota`. Each

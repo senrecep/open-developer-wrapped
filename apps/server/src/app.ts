@@ -13,7 +13,7 @@ import type { ReportJobs } from './http/report-jobs.js';
 import { csrfGuard, hostGuard, securityHeaders } from './http/security.js';
 import { createPublicGuards, rateLimited } from './http/public-rate-limit.js';
 import { beaconHandler } from './http/routes/beacon.js';
-import { userPageMeta } from './http/routes/claims.js';
+import { userPageMeta, type ReadOwnToken } from './http/routes/claims.js';
 import { liveUserCard, USER_CARD_PREFIX, userCardRoutes } from './http/routes/user-card.js';
 import { embedRoutes } from './http/routes/embed.js';
 import { mountSpa, USER_PAGE_PREFIX } from './http/spa.js';
@@ -64,7 +64,7 @@ export interface AppDeps {
    * Reads a public user's own sealed sign-in access token for a provider (connections/login-tokens.ts), for the P2
    * refresh of their claimed report. Server-side only: the token goes to the provider request and nowhere else.
    */
-  readOwnToken?: (userId: string, providerId: string) => string | null;
+  readOwnToken?: ReadOwnToken;
 }
 
 /**

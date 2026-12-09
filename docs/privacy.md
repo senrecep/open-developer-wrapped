@@ -125,8 +125,11 @@ A connection name you set on the Connections page stays on this server and is ne
   replaces the stored pair.
 - For a Bitbucket API token, the Atlassian account email you enter is stored encrypted inside the credential, as the
   Basic-auth user name. It is used only to authenticate to Bitbucket and is deleted with the credential.
-- A Bitbucket sign-in access token expires after about two hours and is not refreshed. When it has expired, sign in with
-  Bitbucket again to generate a report.
+- GitLab and Bitbucket sign-in access tokens expire after about two hours. Before your own token is used (a GitLab
+  refresh, a Bitbucket report), ODW renews an expired or expiring one with the stored refresh token, server-side, and
+  stores the new pair encrypted in place of the old one. Only when the provider refuses the refresh (you revoked the
+  app, or the refresh token itself expired) are the stored tokens deleted, and you sign in again. Tokens never appear
+  in logs or API responses.
 
 ## Disconnecting
 
@@ -376,7 +379,8 @@ GitHub one: an account of one provider never reaches a report of another, even w
   stays unpublishable until a public lookup copy replaces it: unclaim, look the account up once, and claim again.
   On GitLab the own token reads the account's own event feed, which can include events of private projects the
   public feed hides; the same rule applies (private to the holder, never published). GitLab's sign-in token expires
-  after about 2 hours and ODW does not refresh it, so a later refresh asks to sign in again.
+  after about 2 hours; ODW renews it with the stored refresh token before the read, and asks you to sign in again
+  only when GitLab refuses that renewal.
 - **Publish.** Only a copy of the public lookup can be published. Publishing serves the stored copy at `/u/<22-character random slug>`, the same allow-listed fields as
   the lookup page, `noindex`, and `Cache-Control: public, no-cache` with an ETag: every view asks the server again, so
   unpublishing takes effect at once. Unpublishing removes the slug; a new publish gets a new one. A published page

@@ -29,7 +29,7 @@ import type { LookupConfig } from './lookup/config.js';
 import type { LookupService } from './lookup/types.js';
 import { systemClock } from './connections/clock.js';
 import { createCredentialSource } from './connections/credential-source.js';
-import { createLoginTokenReader, createOAuthTokenUpkeep } from './connections/login-tokens.js';
+import { createLoginTokenSource, createOAuthTokenUpkeep } from './connections/login-tokens.js';
 import { createRenderPool } from './render/render-pool.js';
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from './connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from './connections/deps-factory.js';
@@ -39,7 +39,7 @@ import { createMaintenance, type Maintenance } from './jobs/maintenance.js';
 import { MaintenanceLock } from './jobs/maintenance-lock.js';
 import { createScheduler } from './jobs/scheduler.js';
 import { createRedactingLogger, type Logger } from './logger.js';
-import { bitbucketSignInConfig, connectionInstanceChanged, loadProviderRegistry, socialProvidersConfig, type ProviderClientConfig } from './providers.js';
+import { bitbucketSignInConfig, connectionInstanceChanged, loadProviderRegistry, loginTokenRefreshClients, socialProvidersConfig, type ProviderClientConfig } from './providers.js';
 import { bootstrapKeys, deriveSessionSecret, oauthTokenCipher } from './secrets/index.js';
 import { removeIfExists, SetupToken } from './setup-token.js';
 
@@ -518,11 +518,26 @@ export async function startServer(
       );
     }
     // P2: a public user's claimed-report refresh reads their own sealed sign-in token (opened here, server-side only).
-    const loginTokens = lookup !== undefined && auth.socialProviderIds.length > 0 ? createLoginTokenReader({ sqlite: handle.sqlite, keyring: keys.keyring, now: () => new Date() }) : undefined;
+    // F2: an expiring GitLab or Bitbucket token is refreshed first, through the provider client (no global fetch).
+    const loginTokens =
+      lookup !== undefined && auth.socialProviderIds.length > 0
+        ? createLoginTokenSource({
+            sqlite: handle.sqlite,
+            keyring: keys.keyring,
+            now: () => new Date(),
+            http: createFetchHttpClient({ clock: wiring.clock, userAgent: LOOKUP_USER_AGENT, maxRetries: 0, timeoutMs: 15_000, maxResponseBytes: 64 * 1024 }),
+            clients: await loginTokenRefreshClients({
+              loginProviders: secrets.loginProviders,
+              bitbucket: bitbucketLogin !== undefined ? options.lookup?.bitbucket : undefined,
+              bitbucketJobMs: (await import('./lookup/bitbucket-adapter.js')).BITBUCKET_PROVIDER_TIMEOUT_MS,
+            }),
+            logger: logger.child({ component: 'oauth_tokens' }),
+          })
+        : undefined;
     const app = createApp({
       ...(lookup !== undefined ? { lookup } : {}),
       ...(ownLookup.length > 0 ? { ownLookup } : {}),
-      ...(loginTokens !== undefined ? { readOwnToken: (userId: string, providerId: string) => loginTokens.read(userId, providerId)?.accessToken ?? null } : {}),
+      ...(loginTokens !== undefined ? { readOwnToken: (userId: string, providerId: string) => loginTokens.get(userId, providerId) } : {}),
       ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),
       config,
       handle,

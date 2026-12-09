@@ -95,3 +95,68 @@ export function clearUnusedOAuthToken(sqlite: Database.Database, accountRowId: s
       .run(accountRowId, CREDENTIAL_PROVIDER, cutoff.getTime()).changes > 0
   );
 }
+
+// ---------- Refresh of an expiring sign-in token (F2) ----------
+
+/** The stored tokens of one sign-in account row and their expiry (epoch milliseconds; null: none recorded). */
+export interface OAuthAccountTokens {
+  id: string;
+  accessToken: string | null;
+  refreshToken: string | null;
+  accessTokenExpiresAt: number | null;
+  refreshTokenExpiresAt: number | null;
+}
+
+const TOKENS_SELECT =
+  'SELECT id, access_token AS accessToken, refresh_token AS refreshToken, access_token_expires_at AS accessTokenExpiresAt, refresh_token_expires_at AS refreshTokenExpiresAt FROM account';
+
+/** `userId`'s sign-in account row of `providerId` (one per provider and user), or undefined. */
+export function readOAuthAccountTokens(sqlite: Database.Database, userId: string, providerId: string): OAuthAccountTokens | undefined {
+  return sqlite.prepare(`${TOKENS_SELECT} WHERE user_id = ? AND provider_id = ? AND provider_id <> ?`).get(userId, providerId, CREDENTIAL_PROVIDER) as
+    | OAuthAccountTokens
+    | undefined;
+}
+
+/** Account row `accountRowId`'s tokens, or undefined when the row is gone. */
+export function readOAuthAccountTokensById(sqlite: Database.Database, accountRowId: string): OAuthAccountTokens | undefined {
+  return sqlite.prepare(`${TOKENS_SELECT} WHERE id = ?`).get(accountRowId) as OAuthAccountTokens | undefined;
+}
+
+/** What a refresh stores: sealed values and expiries in epoch milliseconds. */
+export interface RefreshedOAuthTokens {
+  accessToken: string;
+  refreshToken: string;
+  accessTokenExpiresAt: number | null;
+  refreshTokenExpiresAt: number | null;
+  usedAt: number;
+}
+
+/**
+ * Stores the outcome of a refresh on account row `accountRowId` in one immediate transaction, only while `isCurrent`
+ * accepts the row as it is stored at that moment (the caller compares the refresh token it spent, opened, so a key
+ * rotation that only re-sealed it does not count as a change, while a new sign-in, a sweep or a delete does).
+ * `next === null` clears the dead tokens instead. Returns whether the row was written. `updated_at` is left alone:
+ * the unused-token sweep reads `token_last_used_at`, which a stored refresh sets.
+ */
+export function storeRefreshedOAuthTokens(
+  sqlite: Database.Database,
+  accountRowId: string,
+  isCurrent: (row: OAuthAccountTokens) => boolean,
+  next: RefreshedOAuthTokens | null,
+): boolean {
+  const write = sqlite.transaction((): boolean => {
+    const row = readOAuthAccountTokensById(sqlite, accountRowId);
+    if (row === undefined || !isCurrent(row)) return false;
+    if (next === null) {
+      sqlite
+        .prepare('UPDATE account SET access_token = NULL, refresh_token = NULL, id_token = NULL, access_token_expires_at = NULL, refresh_token_expires_at = NULL WHERE id = ?')
+        .run(accountRowId);
+    } else {
+      sqlite
+        .prepare('UPDATE account SET access_token = ?, refresh_token = ?, access_token_expires_at = ?, refresh_token_expires_at = ?, token_last_used_at = ? WHERE id = ?')
+        .run(next.accessToken, next.refreshToken, next.accessTokenExpiresAt, next.refreshTokenExpiresAt, next.usedAt, accountRowId);
+    }
+    return true;
+  });
+  return write.immediate();
+}

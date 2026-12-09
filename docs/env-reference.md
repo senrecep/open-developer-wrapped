@@ -208,8 +208,10 @@ signed-in user's own Bitbucket account, with their own sign-in token, and only o
   lane's 8 slots). The first successful report creates the claim. The report is stored only if, when the read ends,
   the account is not under an operator block and the user has not removed their claim meanwhile (the job then ends
   `operator_block` or `unclaimed`). One finished job is kept per account, for 10 minutes and in memory only: a new
-  start replaces it, and a restart forgets it, not the stored report. Bitbucket sign-in tokens are short-lived and are
-  not refreshed, so generate soon after signing in; with an expired token the job ends `sign_in_again`.
+  start replaces it, and a restart forgets it, not the stored report. Bitbucket sign-in tokens are short-lived: one that
+  expires within a job's time budget is renewed with the stored refresh token before the job starts. When Bitbucket
+  refuses the renewal the request answers `409 sign_in_again`; when its token endpoint cannot be reached, `503
+  unavailable` and the stored tokens are kept.
 - **Bounds.** One report reads at most 20 repositories (most recently updated first) of the repositories the user is a
   member of, at most 200 Bitbucket requests in all, and at most 60 seconds. A report cut short by any of these limits is
   stored with `repoCoverage.partial: true` and every figure on the page carries "partial: N/M repos". Pull requests

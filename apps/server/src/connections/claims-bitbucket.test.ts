@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { createLookupStore, setupState } from '@odw/db';
 import { ALL_PULL_REQUEST_STATES as ALL_STATES, LOOKUP_PROVIDER as BB, LOOKUP_REPO_CAP, LOOKUP_REQUEST_CEILING, SIGN_IN_ENDPOINTS } from '@odw/provider-bitbucket';
 import { LOOKUP_PROVIDER as GITHUB } from '@odw/provider-github';
+import { createFetchHttpClient } from '@odw/provider-sdk';
 import { http as mswHttp, HttpResponse as MswResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -22,14 +23,15 @@ import { bitbucketLookupAdapter, BITBUCKET_PROVIDER_TIMEOUT_MS } from '../lookup
 import { createLookupService, OWN_BUSY_RETRY_SECONDS } from '../lookup/service.js';
 import { OWN_REPORT_JOB_ROUTES } from '../http/access.js';
 import { GENERATE_LIMIT_PER_MIN, ReportJobs } from '../http/report-jobs.js';
-import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, socialProvidersConfig, SYNTHETIC_EMAIL_DOMAIN, type LoginProviderClient } from '../providers.js';
-import { createKeyring, MasterKey, oauthTokenCipher } from '../secrets/index.js';
+import { bitbucketSignInConfig, LOGIN_PROVIDER_IDS, loginTokenRefreshClients, socialProvidersConfig, SYNTHETIC_EMAIL_DOMAIN, type LoginProviderClient } from '../providers.js';
+import { createKeyring, MasterKey, oauthTokenCipher, openOAuthToken, type Keyring } from '../secrets/index.js';
 import { BB_EXAMPLE_UUID, BB_OTHER_UUID, BB_SCOPES_HEADER, fakeBitbucketHttp, type FakeBitbucketHttp } from '../test-support/fixtures/bitbucket-lookup.js';
 import { fakeGitlabHttp } from '../test-support/fixtures/gitlab-lookup.js';
 import { fakeLookupHttp, lookupUserBody, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN, type FakeLookupHttp } from '../test-support/fixtures/lookup.js';
 import { oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
 import { createLifecycleHarness, jarFrom, type LifecycleHarness } from '../test-support/lifecycle.js';
-import { createLoginTokenReader } from './login-tokens.js';
+import { systemClock } from './clock.js';
+import { createLoginTokenReader, createLoginTokenSource } from './login-tokens.js';
 
 const [GH, GL] = LOGIN_PROVIDER_IDS;
 const YEAR = 2026;
@@ -60,6 +62,7 @@ interface World {
   /** The GitHub lane's fake provider (cold lookups and claim refreshes). */
   gh: FakeLookupHttp;
   clock: { t: number };
+  keyring: Keyring;
 }
 let world: World | undefined;
 afterEach(() => {
@@ -68,7 +71,7 @@ afterEach(() => {
 });
 
 /** `concurrency`: the lanes' shared gate size; own-token reads get a quarter of it (4: one own-token read at a time). */
-async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: ReportJobs; concurrency?: number } = {}): Promise<World> {
+async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: ReportJobs; concurrency?: number; refresh?: boolean } = {}): Promise<World> {
   const on = o.bitbucket !== false;
   const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
   const bb = fakeBitbucketHttp();
@@ -76,6 +79,9 @@ async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: Report
   const gate = o.concurrency !== undefined ? { concurrency: o.concurrency } : {};
   const clock = { t: Date.parse('2026-06-01T00:00:00.000Z') };
   const bitbucketLogin = on ? await bitbucketSignInConfig({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, signUp: true, http: bb }) : undefined;
+  const refreshClients =
+    o.refresh === true ? await loginTokenRefreshClients({ loginProviders: [], bitbucket: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET }, bitbucketJobMs: BITBUCKET_PROVIDER_TIMEOUT_MS }) : {};
+  let refresher: ReturnType<typeof createLoginTokenSource> | undefined;
   const h = createLifecycleHarness({
     secure: true,
     auth: {
@@ -85,6 +91,14 @@ async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: Report
     },
     appDeps: (handle, logger) => {
       const reader = createLoginTokenReader({ sqlite: handle.sqlite, keyring, now: () => new Date() });
+      refresher = createLoginTokenSource({
+        sqlite: handle.sqlite,
+        keyring,
+        now: () => new Date(),
+        http: createFetchHttpClient({ clock: systemClock, userAgent: 'odw-test', maxRetries: 0, timeoutMs: 5_000 }),
+        clients: refreshClients,
+        logger,
+      });
       const base = {
         store: createLookupStore(handle.sqlite),
         turnstile: null,
@@ -104,12 +118,14 @@ async function setup(o: { bitbucket?: boolean; complete?: boolean; jobs?: Report
         ...(ownLookup.length > 0 ? { ownLookup } : {}),
         ...(o.jobs !== undefined ? { reportJobs: o.jobs } : {}),
         readOwnToken: (userId: string, providerId: string) => reader.read(userId, providerId)?.accessToken ?? null,
+        // F2: the bootstrap wiring, an expiring token refreshed through the provider client (MSW token endpoint).
+        ...(o.refresh === true ? { readOwnToken: (userId: string, providerId: string) => refresher!.get(userId, providerId) } : {}),
       };
     },
   });
   await h.signIn();
   if (o.complete !== false) setupState.complete(h.handle.db, 'UTC');
-  world = { h, bb, gh, clock };
+  world = { h, bb, gh, clock, keyring };
   return world;
 }
 
@@ -233,6 +249,36 @@ describe('Bitbucket sign-in', () => {
 });
 
 describe('own report generation', () => {
+  it('F2: a sign-in token expiring within the job window is refreshed (Basic client auth) before the job, which reads with the new token', async () => {
+    const w = await setup({ refresh: true });
+    const alice = await bbSignIn(w);
+    // Valid for one more minute: shorter than a report job.
+    w.h.handle.sqlite.prepare('UPDATE account SET access_token_expires_at = ? WHERE user_id = ? AND provider_id = ?').run(Date.now() + 60_000, alice.userId, BB.provider);
+    const fresh = `bb-token-${randomBytes(6).toString('hex')}`;
+    w.bb.account(fresh, { uuid: BB_EXAMPLE_UUID, nickname: 'example-user', scopes: BB_SCOPES_HEADER });
+    bbToken.next = fresh;
+    bbToken.requests.length = 0;
+    w.bb.sent.length = 0;
+
+    const done = await generated(w, alice.jar);
+
+    expect(done).toMatchObject({ status: 'done', source: 'own_token' });
+    expect(bbToken.requests).toHaveLength(1);
+    expect(bbToken.requests[0]!.body.get('grant_type')).toBe('refresh_token');
+    expect(bbToken.requests[0]!.body.get('refresh_token')).toBe(`${alice.token}-refresh`);
+    expect(bbToken.requests[0]!.authorization).toBe(`Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`);
+    expect(w.bb.sent.length).toBeGreaterThan(0);
+    expect(w.bb.sent.every((r) => r.headers['authorization'] === `Bearer ${fresh}`)).toBe(true);
+    const row = w.h.handle.sqlite.prepare('SELECT access_token AS a, refresh_token AS r FROM account WHERE user_id = ? AND provider_id = ?').get(alice.userId, BB.provider) as {
+      a: string;
+      r: string;
+    };
+    expect(openOAuthToken(w.keyring, 'access_token', row.a)).toBe(fresh);
+    expect(openOAuthToken(w.keyring, 'refresh_token', row.r)).toBe(`${fresh}-refresh`);
+    const logs = w.h.logs.join('\n');
+    for (const secret of [alice.token, fresh, `${alice.token}-refresh`, `${fresh}-refresh`, CLIENT_SECRET]) expect(logs).not.toContain(secret);
+  });
+
   it('202 + job id, polled to a stored own-token report with repository coverage; all four pull request states asked for', async () => {
     const w = await setup();
     const alice = await bbSignIn(w);

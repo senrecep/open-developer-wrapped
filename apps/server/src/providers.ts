@@ -451,3 +451,56 @@ export async function bitbucketSignInConfig(o: { clientId: string; clientSecret:
     },
   };
 }
+
+// ---------- Refresh of expiring sign-in tokens (F2) ----------
+//
+// GitLab and Bitbucket sign-in access tokens expire after about two hours; GitHub's OAuth app tokens do not expire
+// and are only read. connections/login-tokens.ts `createLoginTokenSource` refreshes with these clients before an
+// own-token read; the client values are the sign-in's own (ODW_GITLAB_LOGIN_CLIENT_*, ODW_BITBUCKET_LOGIN_CLIENT_*).
+
+/** One provider's refresh client (connections/login-tokens.ts `LoginTokenRefreshClient`, declared here without an import). */
+export interface LoginTokenRefreshClientConfig {
+  tokenUrl: string;
+  clientId: string;
+  clientSecret: string;
+  authentication: 'basic' | 'post';
+  extraValidityMs?: number;
+  allowedScopes?: readonly string[];
+}
+
+/**
+ * The token-endpoint clients of the sign-in providers whose access tokens expire, by provider id. GitLab sends its
+ * client in the form body (as its sign-in does), Bitbucket with HTTP Basic. A Bitbucket report job runs for up to
+ * `bitbucketJobMs` after the token is read, so its token must stay valid that long; a refreshed token reporting any
+ * scope beyond the sign-in's own is refused (never stored).
+ */
+export async function loginTokenRefreshClients(o: {
+  loginProviders: readonly LoginProviderClient[];
+  bitbucket?: { clientId: string; clientSecret: string } | undefined;
+  bitbucketJobMs: number;
+}): Promise<Record<string, LoginTokenRefreshClientConfig>> {
+  const out: Record<string, LoginTokenRefreshClientConfig> = {};
+  const gitlab = o.loginProviders.find((c) => c.id === 'gitlab');
+  if (gitlab !== undefined) {
+    const gl = await import('@odw/provider-gitlab');
+    out[gl.LOOKUP_PROVIDER.provider] = {
+      tokenUrl: 'https://gitlab.com/oauth/token',
+      clientId: gitlab.clientId,
+      clientSecret: gitlab.clientSecret,
+      authentication: 'post',
+      allowedScopes: gl.OWN_TOKEN_SCOPES,
+    };
+  }
+  if (o.bitbucket !== undefined) {
+    const bb = await import('@odw/provider-bitbucket');
+    out[bb.LOOKUP_PROVIDER.provider] = {
+      tokenUrl: bb.SIGN_IN_ENDPOINTS.tokenUrl,
+      clientId: o.bitbucket.clientId,
+      clientSecret: o.bitbucket.clientSecret,
+      authentication: 'basic',
+      extraValidityMs: o.bitbucketJobMs,
+      allowedScopes: bb.OWN_TOKEN_SCOPES,
+    };
+  }
+  return out;
+}
