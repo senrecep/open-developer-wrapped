@@ -296,7 +296,6 @@ export function MeSettingsPage() {
   }
 
   if (signedOut) return <Navigate to="/login" replace />;
-  const provider = marker.providers[0];
   return (
     <div className="public-page lookup-page me-page">
       <MeHeader />
@@ -307,23 +306,27 @@ export function MeSettingsPage() {
           {message.text}
         </Banner>
       )}
-      {needsReauth && provider !== undefined && (
-        <div className="lookup-actions">
-          {needsReauth && provider !== undefined && (
-            <Button
-              loading={busy === "reauth"}
-              disabled={busy !== null}
-              onClick={() => {
-                setBusy("reauth");
-                startSocialSignIn(provider.id, "/me/settings?reauth=1").catch((e: unknown) => {
-                  setBusy(null);
-                  setMessage({ tone: "error", text: meErrorText(e) });
-                });
-              }}
-            >
-              Sign in again with {provider.name}
-            </Button>
-          )}
+      {needsReauth && marker.providers.length > 0 && (
+        <div className="stack">
+          {marker.providers.length > 1 && <p>Use the provider you signed in with; another one signs you in to a different account.</p>}
+          <div className="lookup-actions">
+            {marker.providers.map((provider) => (
+              <Button
+                key={provider.id}
+                loading={busy === "reauth"}
+                disabled={busy !== null}
+                onClick={() => {
+                  setBusy("reauth");
+                  startSocialSignIn(provider.id, "/me/settings?reauth=1").catch((e: unknown) => {
+                    setBusy(null);
+                    setMessage({ tone: "error", text: meErrorText(e) });
+                  });
+                }}
+              >
+                Sign in again with {provider.name}
+              </Button>
+            ))}
+          </div>
         </div>
       )}
       <section className="stack me-section" aria-labelledby="me-stored">
@@ -335,6 +338,7 @@ export function MeSettingsPage() {
           {marker.claims && <li>If you removed your account from the public lookup: that choice, kept by provider account id. It stays after you delete your account here.</li>}
         </ul>
         <p>The export below contains all of it except the token and the session secrets.</p>
+        <p>If the operator turned the audit log on, it keeps a record of each action on your account (what, when, the outcome). Deleting your account keeps those records but replaces your account id in them with a placeholder.</p>
       </section>
       <section className="stack me-section" aria-labelledby="me-export">
         <h2 id="me-export">Export</h2>

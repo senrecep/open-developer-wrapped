@@ -49,8 +49,8 @@ export function userExport(handle: DatabaseHandle, userId: string, subject: Clai
   ).map((p) => ({ name: p.name, createdAt: iso(p.createdAt) }));
   const sessions = (handle.sqlite.prepare('SELECT count(*) AS n FROM session WHERE user_id = ?').get(userId) as { n: number }).n;
   const base = { user: { id: user.id, name: user.name, role: user.role, createdAt: iso(user.createdAt) }, signIns, passkeys, sessions };
-  // P2: the claimed report (claim, per-year source/fetch/publication; the report data itself is the public view model
-  // the user can read at /api/me/report/:year) and the own-account opt-out. Absent unless the claim tables hold rows
+  // P2: the claimed report (claim; per year the source, fetch time, publication and the stored allow-listed view model,
+  // the same one /api/me/report/:year serves) and the own-account opt-out. Absent unless the claim tables hold rows
   // for this user or the caller passed the user's own subject.
   const claims = createClaimStore(handle.sqlite);
   const claim = claims.get(userId);
@@ -69,6 +69,7 @@ export function userExport(handle: DatabaseHandle, userId: string, subject: Clai
               source: r.source,
               fetchedAt: r.fetchedAt,
               publication: r.slug === null ? null : { slug: r.slug, path: `/u/${r.slug}`, publishedAt: r.publishedAt },
+              report: JSON.parse(r.payloadJson) as unknown,
             })),
           },
     lookupBlock: own === null ? null : claims.blockState(own),

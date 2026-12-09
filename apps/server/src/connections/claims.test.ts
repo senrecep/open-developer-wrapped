@@ -5,7 +5,7 @@
 // account's rows.
 import { randomBytes } from 'node:crypto';
 import { createLookupStore, setupState } from '@odw/db';
-import { LOOKUP_PROVIDER } from '@odw/provider-github';
+import { LOOKUP_PROVIDER, OWN_TOKEN_SCOPES } from '@odw/provider-github';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createAuditLog } from '../audit/audit-log.js';
@@ -82,16 +82,22 @@ async function owner(h: LifecycleHarness): Promise<string> {
   return jar;
 }
 
-async function oauthUser(h: LifecycleHarness, id: number, login: string): Promise<{ jar: string; userId: string }> {
+/** Signs in through the mocked provider with the exact body the web app sends (`startSocialSignIn`). */
+async function oauthUser(h: LifecycleHarness, id: number, login: string, callbackURL = '/me'): Promise<{ jar: string; userId: string; location: string | null }> {
   state.identity = { id, login, email: null, accessToken: `token-${id}` };
-  const start = await h.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/me' });
+  const start = await h.post('/api/auth/sign-in/social', { provider: GH, callbackURL, errorCallbackURL: '/login' });
+  expect(start.status).toBe(200);
   const { url } = (await start.json()) as { url: string };
+  // The sign-in asks for exactly the scope the own-token refresh accepts: a wider default would make every refresh
+  // answer sign_in_again.
+  expect(new URL(url).searchParams.get('scope')).toBe(OWN_TOKEN_SCOPES.join(' '));
   const st = new URL(url).searchParams.get('state')!;
   const cb = await h.get(`/api/auth/callback/${GH}?code=c&state=${encodeURIComponent(st)}`, jarFrom(start.headers.getSetCookie()));
   expect(cb.status).toBe(302);
+  const location = cb.headers.get('location');
   const jar = jarFrom(cb.headers.getSetCookie());
   const me = await h.get('/api/auth/get-session', jar);
-  return { jar, userId: ((await me.json()) as { user: { id: string } }).user.id };
+  return { jar, userId: ((await me.json()) as { user: { id: string } }).user.id, location };
 }
 
 /** Three accounts: the owner, Alice (the octocat account, with a cached public report) and Bob (no report). */
@@ -270,6 +276,10 @@ describe('export and delete', () => {
     const exp = (await (await w.h.post('/api/me/export', {}, alice.jar)).json()) as Record<string, unknown>;
     expect(exp).toMatchObject({ claim: { login: 'octocat', reports: [{ year: YEAR, source: 'lookup', publication: { slug } }] }, lookupBlock: 'self' });
     expect(JSON.stringify(exp)).not.toContain('payload');
+    // The stored copy itself is in the export: exactly the allow-listed view model the user's own report route serves.
+    const own = (await (await w.h.get(`/api/me/report/${YEAR}`, alice.jar)).json()) as { report: unknown };
+    expect((exp.claim as { reports: { report: unknown }[] }).reports[0]?.report).toEqual(own.report);
+    expect(JSON.stringify(exp)).not.toMatch(/accessToken|refreshToken|"token"|secret|sealed/i);
     const bobExp = JSON.stringify(await (await w.h.post('/api/me/export', {}, bob.jar)).json());
     expect(bobExp).not.toContain(slug);
     expect(bobExp).not.toContain('octocat');
@@ -277,7 +287,10 @@ describe('export and delete', () => {
     // Step-up: a stale session must sign in again first.
     w.h.handle.sqlite.prepare('UPDATE session SET created_at = created_at - ? WHERE user_id = ?').run(FRESH_SESSION_MS + 1000, alice.userId);
     expect(await (await w.h.post('/api/me/delete', { confirm: SELF_DELETE_CONFIRMATION }, alice.jar)).json()).toEqual({ error: 'fresh_sign_in_required' });
-    const again = await oauthUser(w.h, Number(OCTOCAT_ID), 'octocat');
+    // The settings page's "Sign in again" uses this callback; the user lands back on settings and repeats the step.
+    const again = await oauthUser(w.h, Number(OCTOCAT_ID), 'octocat', '/me/settings?reauth=1');
+    expect(again.location).toBe('/me/settings?reauth=1');
+    expect(again.userId).toBe(alice.userId);
     expect((await w.h.post('/api/me/delete', { confirm: SELF_DELETE_CONFIRMATION }, again.jar)).status).toBe(200);
     for (const t of ['lookup_claim', 'lookup_claim_report']) expect(count(w, `SELECT count(*) AS n FROM ${t}`)).toBe(0);
     expect(count(w, 'SELECT count(*) AS n FROM "user" WHERE id = ?', alice.userId)).toBe(0);

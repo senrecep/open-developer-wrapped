@@ -20,14 +20,16 @@ async function routeSetupDone(page: Page): Promise<void> {
   );
 }
 
-async function injectSignInMarker(page: Page, opts: { claims?: boolean } = {}): Promise<void> {
+const SECOND_PROVIDER = { id: "example-forge", name: "Example Forge" };
+
+async function injectSignInMarker(page: Page, opts: { claims?: boolean; providers?: { id: string; name: string }[] } = {}): Promise<void> {
   await routeSetupDone(page);
   await page.route(
-    (url) => url.pathname === "/login" || url.pathname === "/me" || url.pathname.startsWith("/me/") || url.pathname.startsWith("/u/"),
+    (url) => url.pathname === "/" || url.pathname === "/login" || url.pathname === "/me" || url.pathname.startsWith("/me/") || url.pathname.startsWith("/u/"),
     async (route: Route) => {
       if (route.request().resourceType() !== "document") return route.fallback();
       const res = await route.fetch();
-      const providers = JSON.stringify([PROVIDER]).replace(/"/g, "&quot;");
+      const providers = JSON.stringify(opts.providers ?? [PROVIDER]).replace(/"/g, "&quot;");
       const meta = `<meta name="odw-sign-in" content="on" data-providers="${providers}" data-claims="${opts.claims === false ? "off" : "on"}" />`;
       await route.fulfill({ response: res, body: (await res.text()).replace("</head>", `${meta}</head>`) });
     },
@@ -137,6 +139,21 @@ test("claim, publish and unpublish: private by default, the page link appears on
   expect(state.length).toBeGreaterThanOrEqual(4);
 });
 
+test("a signed-in public user's home is /me, and View opens their own stored report", async ({ page }) => {
+  await injectSignInMarker(page);
+  await routeApi(page, "GET", "/api/me", { status: 403, body: { error: "forbidden" } });
+  await routeApi(page, "GET", "/api/me/claim", { body: CLAIMED });
+  const own = await routeApi(page, "GET", `/api/me/report/${LOOKUP_YEAR}`, { body: { ...report(null), report: LOOKUP_REPORT } });
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/me$/);
+  const item = page.locator(`[data-year="${LOOKUP_YEAR}"]`);
+  await item.getByRole("link", { name: "View" }).click();
+  await expect(page).toHaveURL(new RegExp(`/me/report/${LOOKUP_YEAR}$`));
+  await expect(page.getByRole("heading", { level: 1, name: "octocat" })).toBeVisible();
+  expect(own).toHaveLength(1);
+  await audit(page);
+});
+
 test("a published page shows the allow-listed report without a cookie; an unpublished one is not found", async ({ page }) => {
   await injectSignInMarker(page);
   const pageApi = await routeApi(page, "GET", `/api/u/${SLUG}`, { body: LOOKUP_REPORT }, { status: 404, body: { error: "not_found" } });
@@ -187,4 +204,18 @@ test("settings: export downloads, delete needs the phrase, an old session signs 
   await expect(page.getByRole("status").filter({ hasText: /Repeat the step you started/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Delete my account" })).toBeDisabled();
   expect(del).toHaveLength(1);
+});
+
+test("with two providers, signing in again offers each one and uses the one chosen", async ({ page }) => {
+  await injectSignInMarker(page, { providers: [PROVIDER, SECOND_PROVIDER] });
+  await routeApi(page, "POST", "/api/me/delete", { status: 401, body: { error: "fresh_sign_in_required" } });
+  const social = await routeApi(page, "POST", "/api/auth/sign-in/social", { body: { url: "/me/settings?reauth=1", redirect: true } });
+  await page.goto("/me/settings");
+  await page.getByLabel("Type DELETE MY ACCOUNT to confirm").fill("DELETE MY ACCOUNT");
+  await page.getByRole("button", { name: "Delete my account" }).click();
+  await expect(page.getByText(/Use the provider you signed in with/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in again with Acme Git" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign in again with Example Forge" }).click();
+  await expect(page).toHaveURL(/\/me\/settings\?reauth=1$/);
+  expect(JSON.parse(social[0]?.postData() ?? "{}")).toEqual({ provider: SECOND_PROVIDER.id, callbackURL: "/me/settings?reauth=1", errorCallbackURL: "/login" });
 });
