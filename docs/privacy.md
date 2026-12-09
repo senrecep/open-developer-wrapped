@@ -495,8 +495,9 @@ Off by default, and only with `ODW_PUBLIC_LOOKUP=on`: with `ODW_GITLAB_LOOKUP=of
 GitLab for the lookup. With `ODW_GITLAB_LOOKUP=on` anyone can also ask for a fast report of a gitlab.com account's
 year. The server reads, **without any token or cookie**, only what gitlab.com shows the public: the account
 (`GET /api/v4/users?username=`: its numeric id, username and state) and its public event feed
-(`GET /api/v4/users/<id>/events`). Events of private projects, and every event of an account whose profile is
-private, are not in the public feed, so such an account looks quiet, not absent.
+(`GET /api/v4/users/<id>/events`). Events of private projects are not in the public feed, so they are not counted.
+When GitLab answers that the feed itself is not found (`404`), as it may for an account whose profile is private,
+the lookup answers "not found", the same as for an unknown username.
 
 - **What is stored.** The same allow-listed report as for GitHub, counted from the events: daily event counts and
   totals of pushed commits, merge requests opened, approvals and issues opened. No event body, project name, commit

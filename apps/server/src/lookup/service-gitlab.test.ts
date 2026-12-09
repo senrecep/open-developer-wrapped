@@ -1,6 +1,6 @@
 // The gitlab.com lane of the public lookup service (P3) over a real migrated database and a fake GitLab client:
 // anonymous cold reads, events-basis labels in the stored payload, a short freshness for a partial copy, "no data"
-// past the event retention (never zero), 429 with and without Retry-After feeding the shared breaker, the opt-out
+// past the event retention (never zero), 429 with and without Retry-After feeding the lane's own breaker, the opt-out
 // (block) checked before any event is read, and own-token refreshes (scope check, rename by numeric id, own breaker
 // and the quarter-gate cap). No network.
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,7 +14,7 @@ import { createLogger } from '../logger.js';
 import { createTestClock, type TestClock } from '../test-support/clock.js';
 import { fakeGitlabHttp, gitlabEvent, gitlabPush, GITLAB_OCTOCAT_ID, type FakeGitlabHttp } from '../test-support/fixtures/gitlab-lookup.js';
 import { fakeVerifier } from '../test-support/fixtures/lookup.js';
-import { gitlabLookupAdapter } from './adapters.js';
+import { githubLookupAdapter, gitlabLookupAdapter } from './adapters.js';
 import { createLookupService, LOOKUP_LIMITS, type LookupServiceDeps } from './service.js';
 import type { LookupOutcome, LookupRequest, LookupService } from './types.js';
 
@@ -94,6 +94,8 @@ describe('gitlab.com lane: cold lookups', () => {
     // No rank, percentile or private figure is ever invented for an events basis.
     expect(JSON.stringify(view)).not.toMatch(/rank|percentile/i);
     expect(view['unavailable']).toEqual(expect.arrayContaining(['private_contributions', 'top_repositories']));
+    // Not a stored zero either: the feed has no private count.
+    expect(view['privateContributions']).toBeNull();
     expect(snapshots(e.handle)).toEqual([{ provider: GITLAB.provider, id: GITLAB_OCTOCAT_ID, year: 2026, freshUntil: expect.any(String) }]);
   });
 
@@ -126,7 +128,7 @@ describe('gitlab.com lane: cold lookups', () => {
     expect(report(await e.service.lookup(req()))).toMatchObject({ providerCounts: { commits: { value: 5 } }, basis: { partial: false } });
   });
 
-  it('429 with Retry-After opens the shared breaker for that long; without it, for the default 60 s', async () => {
+  it('429 with Retry-After opens the lane\'s breaker for that long; without it, for the default 60 s', async () => {
     const e = setup({ limits: { cooldownMs: 0 } });
     e.http.route({ users: () => ({ status: 429, headers: { 'retry-after': '42' }, bodyText: '' }) });
     expect(await e.service.lookup(req())).toEqual({ kind: 'unavailable', retryAfterSeconds: 42 });
@@ -166,8 +168,26 @@ describe('gitlab.com lane: cold lookups', () => {
 
   it('a GitHub block of the same numeric id does not block the GitLab account (provider-keyed subjects)', async () => {
     const e = setup();
-    createLookupStore(e.handle.sqlite).block({ provider: 'not-this-lane', instance: GITLAB.instance }, GITLAB_OCTOCAT_ID, 'operator', e.clock.now().toISOString());
+    const github = { provider: githubLookupAdapter.provider, instance: githubLookupAdapter.instance };
+    createLookupStore(e.handle.sqlite).block(github, GITLAB_OCTOCAT_ID, 'operator', e.clock.now().toISOString());
     expect((await e.service.lookup(req())).kind).toBe('ok');
+    // The same call with the GitLab key does block it: the check above passed only because the provider differs.
+    const f = setup();
+    createLookupStore(f.handle.sqlite).block(GITLAB, GITLAB_OCTOCAT_ID, 'operator', f.clock.now().toISOString());
+    expect(await f.service.lookup(req())).toEqual({ kind: 'not_found' });
+  });
+
+  it('an unavailable read stores nothing and counts toward the lane\'s breaker (never an empty report)', async () => {
+    const e = setup({ limits: { cooldownMs: 0, breakerFailures: 2 } });
+    e.http.route({ events: () => ({ status: 503, bodyText: '' }) });
+    expect(await e.service.lookup(req())).toEqual({ kind: 'unavailable', retryAfterSeconds: 30 });
+    expect(snapshots(e.handle)).toEqual([]);
+    expect(await e.service.lookup(req({ year: 2025 }))).toEqual({ kind: 'unavailable', retryAfterSeconds: 30 });
+    // Open after two failures in a row: no provider call until it closes.
+    const sent = e.http.sent.length;
+    expect((await e.service.lookup(req({ year: 2024 }))).kind).toBe('unavailable');
+    expect(e.http.sent).toHaveLength(sent);
+    expect(snapshots(e.handle)).toEqual([]);
   });
 });
 

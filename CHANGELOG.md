@@ -65,8 +65,9 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   "Code host" choice and `GET /api/lookup/gitlab/<login>` builds an approximate report of a gitlab.com account's year
   from its public event feed, read without any token (pushed commits, merge requests opened, approvals, issues
   opened and events per day; no private count, no repository list, no rankings). Every figure is labelled
-  approximate; a read stopped by its budget (20 pages, 12 seconds) is labelled partial ("at least") and cached for
-  1 hour; years older than GitLab's event retention say "No data (GitLab event retention)" instead of zero. It
+  approximate; a read stopped by its budget (20 pages, 12 seconds for all of its GitLab requests) is labelled partial
+  ("at least") and cached for 1 hour, and one that runs out of time before reading any events answers unavailable
+  instead of an empty report; years older than GitLab's event retention say "No data (GitLab event retention)" instead of zero. It
   shares the bot check, the daily limits and the store with the GitHub lane and has its own breaker. A GitLab
   sign-in can claim, refresh (with its own `read_user openid profile` token, checked first) and publish its own
   GitLab report; `odw lookup block` and `unblock` take `--provider gitlab`. No migration.

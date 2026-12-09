@@ -162,11 +162,15 @@ the GitHub route above (same statuses, headers, caches, limits and bot check), w
   GitLab usernames are refused (`400 invalid_login`). Years from 2012.
 - **Approximate figures.** The report carries `report.basis` (`kind: "events"`, `approximate: true`): the totals are
   counted from events (pushed commits, merge requests opened, approvals, issues opened), not GitLab's own totals.
-  There is no private-contribution count and no repository list; both are listed in `unavailable`, never shown as 0.
+  There is no private-contribution count (`privateContributions` is `null`) and no repository list; both are listed
+  in `unavailable`, never shown as 0.
   Nothing is ranked.
-- **Budget.** One lookup reads at most 20 pages within 12 seconds of event reading; a page still loading when the 12 seconds run out is abandoned. A feed cut short by either limit is stored with
-  `basis.partial: true` (every figure is a lower bound, labelled "at least") and kept fresh for 1 hour only. An empty
-  page does not end the read; the next page from `x-next-page` (or the `Link` header) does.
+- **Budget.** One lookup reads at most 20 pages of events, and all of its GitLab requests (the account lookup
+  included) share 12 seconds: a request still loading when the 12 seconds run out is abandoned. A feed cut short by
+  either limit is stored with `basis.partial: true` (every figure is a lower bound, labelled "at least") and kept
+  fresh for 1 hour only. When the time runs out before any page of events is read, nothing is stored: a saved copy
+  is served if there is one, else `503 {"error":"unavailable"}`. An empty page does not end the read; an empty `x-next-page` (or no next
+  `Link`) does. A next page that cannot be read (not a page number, or a link elsewhere) ends the read as partial.
 - **Retention.** GitLab keeps events for about three years. A period that starts earlier carries
   `basis.coverageStart` (the first day still kept); a year entirely older says "No data (GitLab event retention)"
   (`basis.noData: true`), never zero, and asks GitLab for nothing but the account.

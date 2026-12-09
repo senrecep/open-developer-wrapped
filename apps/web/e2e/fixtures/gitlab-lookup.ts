@@ -43,7 +43,7 @@ export function gitlabReport(over: { year?: number; basis?: { partial?: boolean;
     providerCounts: noData
       ? { commits: { value: 0 }, pullRequests: { value: 0 }, reviews: { value: 0 }, issues: { value: 0 } }
       : { commits: { value: 96 }, pullRequests: { value: 11 }, reviews: { value: 0 }, issues: { value: 4 } },
-    privateContributions: 0,
+    privateContributions: null,
     topRepositories: { items: [], lowerBound: false, repositoriesWithCommits: noData ? 0 : 5 },
     unavailable: ["commit_streaks", "lines_changed", "commit_times", "languages_by_size", "pull_request_lifetimes", "private_contributions", "top_repositories"],
     basis: {

@@ -128,7 +128,15 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/_e', beaconHandler({ forwarder: deps.analytics, trustedProxies, ...(deps.clock !== undefined ? { clock: deps.clock } : {}) }));
   mountSpa(app, config.webDist, {
     analytics: deps.analytics !== undefined,
-    ...(firstLane !== undefined ? { lookup: { turnstileSiteKey: firstLane.turnstileSiteKey, providers: lanes.map((l) => l.provider) } } : {}),
+    ...(firstLane !== undefined
+      ? {
+          lookup: {
+            turnstileSiteKey: firstLane.turnstileSiteKey,
+            providers: lanes.map((l) => l.provider),
+            isReportPath: (provider: string, login: string) => lanes.some((l) => l.provider === provider && l.canonicalLogin(login) !== null),
+          },
+        }
+      : {}),
     ...(deps.auth.socialProviderIds.length > 0
       ? { signIn: { providers: deps.auth.socialProviderIds.map((id) => ({ id, name: providerDisplayLabel(id) })), claims: firstLane !== undefined } }
       : {}),

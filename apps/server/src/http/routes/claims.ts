@@ -90,15 +90,24 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     return (claim !== null ? laneOf(claim) : undefined) ?? (subject !== null ? laneOf(subject) : undefined) ?? lookups[0]!;
   };
 
+  /**
+   * The opt-out state over every own subject: `other` when any is under a block the user cannot lift (unblocking then
+   * refuses), else `self` when any is self-blocked, else null.
+   */
+  const blockStateOf = (subjects: readonly ClaimSubject[]): 'self' | 'other' | null => {
+    const states = subjects.map((s) => claims.blockState(s));
+    return states.includes('other') ? 'other' : states.includes('self') ? 'self' : null;
+  };
+
   r.get('/me/claim', (c) => {
     const id = userId(c);
-    const subject = ownSubject(handle, lookups, id);
+    const subjects = ownSubjects(handle, lookups, id);
     const claim = claims.get(id);
     return c.json({
-      linked: subject !== null,
+      linked: subjects.length > 0,
       claim: claim === null ? null : { login: claim.login, createdAt: claim.createdAt },
       reports: claim === null ? [] : claims.reports(id).map(reportView),
-      lookupBlock: subject === null ? null : claims.blockState(subject),
+      lookupBlock: subjects.length === 0 ? null : blockStateOf(subjects),
       years: laneFor(id).years(),
     });
   });
@@ -115,12 +124,13 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     const id = userId(c);
     const subjects = ownSubjects(handle, lookups, id);
     if (subjects.length === 0) return c.json({ error: 'no_linked_account' }, 409);
-    // Each own subject in lane order: the first that has a report (or a conflict) decides. Only the user's own
-    // (provider, instance, id) subjects are tried; a report of the same number at another provider is never claimed.
+    // Each own subject in lane order: the first that has a report (or is taken) decides. A subject other than the
+    // user's existing claim (`other_subject`) passes to the next, so re-claiming a later lane's subject works. Only
+    // the user's own (provider, instance, id) subjects are tried; the same number at another provider never is.
     const at = deps.now().toISOString();
     let out = claims.claim(id, subjects[0]!, at);
     for (const subject of subjects.slice(1)) {
-      if (out.kind !== 'no_report') break;
+      if (out.kind !== 'no_report' && out.kind !== 'other_subject') break;
       out = claims.claim(id, subject, at);
     }
     switch (out.kind) {
@@ -201,7 +211,7 @@ export function claimRoutes(deps: ClaimRouteDeps): Hono<ApiEnv> {
     // the account holder. Every own subject (each lane) opts out together. An existing block of another reason is kept.
     const at = deps.now().toISOString();
     for (const subject of subjects) deps.lookupStore.block(subject, subject.externalId, 'self', at);
-    return c.json({ lookupBlock: claims.blockState(subjects[0]!) });
+    return c.json({ lookupBlock: blockStateOf(subjects) });
   });
 
   r.post('/me/lookup-unblock', async (c) => {

@@ -146,10 +146,10 @@ describe('fetchPublicEvents', () => {
     const second = http.sent.at(-1)!.url;
     expect(second.searchParams.get('page')).toBe('2');
     expect(second.searchParams.get('evil')).toBeNull();
-    // A link to another host or path ends the feed (nothing is followed there).
-    for (const bad of [link(2, 'example.com'), link(2, 'gitlab.com', '/api/v4/projects/1/events')]) {
+    // A link to another host or path ends the read (nothing is followed there) as cut short.
+    for (const bad of [link(2, 'example.com'), link(2, 'gitlab.com', '/api/v4/projects/1/events'), '<not a url>; rel="next"']) {
       const h = fake({ events: (p) => (p === 1 ? { bodyText: '[]', headers: { link: bad } } : { bodyText: '[]' }) });
-      ok(await run(h));
+      expect(ok(await run(h)).aggregate.coverage.partial).toBe(true);
       expect(h.sent.filter((s) => s.url.pathname.endsWith('/events'))).toHaveLength(1);
       expect(h.sent.every((s) => s.url.host === 'gitlab.com')).toBe(true);
     }
@@ -178,6 +178,54 @@ describe('fetchPublicEvents', () => {
     expect(http.sent.filter((s) => s.url.pathname.endsWith('/events'))).toHaveLength(3);
   });
 
+  it('answers unavailable, never an empty report, when the budget runs out before any event page is read', async () => {
+    // The budget covers the account lookup (and the own-token scope check): a slow /users or token-info leaves no
+    // time for events, and an all-zero "partial" report would read as "at least 0 events".
+    for (const token of [null, TOKEN]) {
+      let t = 0;
+      const slow = (a: Answer) => () => {
+        t += 13_000;
+        return a;
+      };
+      const http = fake({
+        users: slow({ bodyText: JSON.stringify([{ id: USER_ID, username: 'octocat', state: 'active' }]) }),
+        events: () => ({ bodyText: JSON.stringify([push('2026-01-05T00:00:00Z', 1)]) }),
+      });
+      const over: Partial<PublicEventsRequest> = { clock: () => t, timeBudgetMs: 12_000, ...(token === null ? {} : { token, allowedScopes: OWN_TOKEN_SCOPES }) };
+      expect(await run(http, over)).toEqual({ kind: 'unavailable' });
+      expect(http.sent.filter((s) => s.url.pathname.endsWith('/events'))).toHaveLength(0);
+    }
+    // Spent during the scope check: the account is not even resolved.
+    let t = 0;
+    const http = fake({
+      tokenInfo: () => {
+        t += 13_000;
+        return { bodyText: JSON.stringify({ scope: ['read_user'] }) };
+      },
+    });
+    expect(await run(http, { token: TOKEN, allowedScopes: OWN_TOKEN_SCOPES, clock: () => t, timeBudgetMs: 12_000 })).toEqual({ kind: 'unavailable' });
+    expect(http.sent.map((s) => s.url.pathname)).toEqual(['/oauth/token/info']);
+  });
+
+  it('bounds the account lookup by the time budget: a /users answer that hangs ends the lookup as unavailable', async () => {
+    const base = fake();
+    const http: HttpClient & { sent: HttpRequest[] } = {
+      sent: base.sent,
+      send(req, signal) {
+        if (req.url.pathname !== '/api/v4/users') return base.send(req, signal);
+        base.sent.push(req);
+        return new Promise<HttpResponse>((_resolve, reject) => {
+          if (signal?.aborted) reject(signal.reason as Error);
+          signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+        });
+      },
+    };
+    const t0 = Date.now();
+    expect(await run(http, { timeBudgetMs: 200 })).toEqual({ kind: 'unavailable' });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(http.sent.filter((s) => s.url.pathname.endsWith('/events'))).toHaveLength(0);
+  });
+
   it('bounds an in-flight page by the time budget: a page that hangs ends the read as partial (or unavailable when nothing was read)', async () => {
     // A page that answers only when its signal aborts, as a stalled connection would.
     const hanging = (firstPageHangs: boolean): HttpClient => {
@@ -201,6 +249,20 @@ describe('fetchPublicEvents', () => {
     expect(r.aggregate.totals.commits).toBe(1);
     expect(await run(hanging(true), { timeBudgetMs: 200 })).toEqual({ kind: 'unavailable' });
     expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  it('ends the feed at an empty or absent next page, and treats a malformed one as cut short', async () => {
+    for (const headers of [{ 'x-next-page': '' }, { 'x-next-page': '  ' }, {}] as Array<Record<string, string>>) {
+      const http = fake({ events: () => ({ bodyText: JSON.stringify([push('2026-01-05T00:00:00Z', 1)]), headers }) });
+      expect(ok(await run(http)).aggregate.coverage.partial).toBe(false);
+    }
+    for (const bad of ['two', '-1', '2.5', '1234567']) {
+      const http = fake({ events: () => ({ bodyText: JSON.stringify([push('2026-01-05T00:00:00Z', 1)]), headers: { 'x-next-page': bad } }) });
+      const r = ok(await run(http));
+      expect(r.aggregate.coverage.partial).toBe(true);
+      expect(r.aggregate.totals.commits).toBe(1);
+      expect(http.sent.filter((s) => s.url.pathname.endsWith('/events'))).toHaveLength(1);
+    }
   });
 
   it('treats a next page that does not move forward as cut short (no loop)', async () => {

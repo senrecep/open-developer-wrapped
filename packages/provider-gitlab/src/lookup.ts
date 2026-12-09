@@ -38,7 +38,11 @@ export const LOOKUP_MIN_YEAR = 2012;
 export const EVENT_RETENTION_YEARS = 3;
 /** Events per page (GitLab's maximum). */
 export const EVENTS_PER_PAGE = 100;
-/** Default bounds of one fetch: pages and wall time. A fetch stopped by either is labelled `partial`. */
+/**
+ * Default bounds of one fetch: event pages, and wall time from the first request (the own-token scope check and the
+ * account lookup included, each request bounded by what is left of it). A read of events stopped by either is
+ * labelled `partial`; a fetch whose time runs out before any event page is read is `unavailable`.
+ */
 export const LOOKUP_MAX_PAGES = 20;
 export const LOOKUP_TIME_BUDGET_MS = 12_000;
 
@@ -185,7 +189,7 @@ function authHeaders(token: string | null): Record<string, string> {
 
 type Sent = { res: HttpResponse } | { failed: true };
 
-async function get(req: PublicEventsRequest, url: URL, signal: AbortSignal = req.signal): Promise<Sent> {
+async function get(req: PublicEventsRequest, url: URL, signal: AbortSignal): Promise<Sent> {
   try {
     return { res: await req.http.send({ method: 'GET', url, headers: authHeaders(req.token) }, signal) };
   } catch (err) {
@@ -195,8 +199,11 @@ async function get(req: PublicEventsRequest, url: URL, signal: AbortSignal = req
 }
 
 /** The scopes GitLab reports for an OAuth token (`GET /oauth/token/info`), or a result kind when it cannot. */
-async function tokenScopes(req: PublicEventsRequest): Promise<string[] | Extract<PublicEventsResult, { kind: 'unauthorized' | 'rate_limited' | 'unavailable' }>> {
-  const sent = await get(req, new URL('/oauth/token/info', CLOUD_BASE_URL));
+async function tokenScopes(
+  req: PublicEventsRequest,
+  signal: AbortSignal,
+): Promise<string[] | Extract<PublicEventsResult, { kind: 'unauthorized' | 'rate_limited' | 'unavailable' }>> {
+  const sent = await get(req, new URL('/oauth/token/info', CLOUD_BASE_URL), signal);
   if ('failed' in sent) return { kind: 'unavailable' };
   const res = sent.res;
   if (res.status === 401) return { kind: 'unauthorized', reason: 'refused' };
@@ -212,10 +219,18 @@ async function tokenScopes(req: PublicEventsRequest): Promise<string[] | Extract
   }
 }
 
-/** The next page number of an events answer: `x-next-page`, else the `page` of a same-path Link rel="next". */
-function nextPage(res: HttpResponse, pageUrl: URL): number | null {
+/**
+ * The next page number of an events answer: `x-next-page`, else the `page` of a same-path Link rel="next". Null: the
+ * feed ends here (an empty `x-next-page`, or neither header names a next page). `malformed`: a next page is named but
+ * cannot be read (not a page number, or a link elsewhere), so the feed is cut short, not complete.
+ */
+function nextPage(res: HttpResponse, pageUrl: URL): number | null | 'malformed' {
   const raw = res.headers['x-next-page'];
-  if (raw !== undefined) return /^\d{1,6}$/.test(raw.trim()) ? Number(raw.trim()) : null;
+  if (raw !== undefined) {
+    const v = raw.trim();
+    if (v === '') return null;
+    return /^\d{1,6}$/.test(v) ? Number(v) : 'malformed';
+  }
   const link = res.headers['link'];
   if (link === undefined) return null;
   for (const part of link.split(',')) {
@@ -225,12 +240,12 @@ function nextPage(res: HttpResponse, pageUrl: URL): number | null {
     try {
       u = new URL(m[1] as string);
     } catch {
-      return null;
+      return 'malformed';
     }
     // The link is never followed as given: only its page number is taken, and only from our own endpoint.
-    if (u.origin !== pageUrl.origin || u.pathname !== pageUrl.pathname) return null;
+    if (u.origin !== pageUrl.origin || u.pathname !== pageUrl.pathname) return 'malformed';
     const page = u.searchParams.get('page');
-    return page !== null && /^\d{1,6}$/.test(page) ? Number(page) : null;
+    return page !== null && /^\d{1,6}$/.test(page) ? Number(page) : 'malformed';
   }
   return null;
 }
@@ -250,17 +265,25 @@ export async function fetchPublicEvents(req: PublicEventsRequest): Promise<Publi
   const started = clock();
   const maxPages = req.maxPages ?? LOOKUP_MAX_PAGES;
   const timeBudgetMs = req.timeBudgetMs ?? LOOKUP_TIME_BUDGET_MS;
+  const spent = () => clock() - started >= timeBudgetMs;
+  // Every request is bounded by what is left of the time budget, so a stalled answer ends the fetch at the budget,
+  // not at the caller's (longer) request timeout.
+  const bounded = (): { signal: AbortSignal; budget: AbortSignal } => {
+    const budget = AbortSignal.timeout(Math.max(1, timeBudgetMs - (clock() - started)));
+    return { signal: AbortSignal.any([req.signal, budget]), budget };
+  };
 
   if (req.token !== null) {
     // A token with any scope beyond the sign-in's is refused before anything else is read.
-    const scopes = await tokenScopes(req);
+    const scopes = await tokenScopes(req, bounded().signal);
     if (!Array.isArray(scopes)) return scopes;
     if (scopes.some((s) => !(req.allowedScopes ?? []).includes(s))) return { kind: 'unauthorized', reason: 'scoped' };
+    if (spent()) return { kind: 'unavailable' };
   }
 
   const usersUrl = new URL(`${API}/users`, CLOUD_BASE_URL);
   usersUrl.searchParams.set('username', login);
-  const first = await get(req, usersUrl);
+  const first = await get(req, usersUrl, bounded().signal);
   if ('failed' in first) return { kind: 'unavailable' };
   let budget = headerBudget(first.res);
   const fail = (res: HttpResponse): PublicEventsResult => {
@@ -294,7 +317,9 @@ export async function fetchPublicEvents(req: PublicEventsRequest): Promise<Publi
     let page: number | null = 1;
     let pages = 0;
     while (page !== null) {
-      if (pages >= maxPages || clock() - started >= timeBudgetMs) {
+      // With no event page read there is nothing to show: an all-zero report would read as "at least 0 events".
+      if (pages === 0 && spent()) return { kind: 'unavailable' };
+      if (pages >= maxPages || spent()) {
         coverage.partial = true;
         break;
       }
@@ -304,12 +329,9 @@ export async function fetchPublicEvents(req: PublicEventsRequest): Promise<Publi
       url.searchParams.set('sort', 'asc');
       url.searchParams.set('per_page', String(EVENTS_PER_PAGE));
       url.searchParams.set('page', String(page));
-      // The time budget also bounds the page in flight: a stalled page ends the read at the budget, not at the
-      // caller's (longer) request timeout.
-      const remainingMs = Math.max(1, timeBudgetMs - (clock() - started));
-      const budgetSignal = AbortSignal.timeout(remainingMs);
-      const sent = await get(req, url, AbortSignal.any([req.signal, budgetSignal]));
-      if ('failed' in sent && budgetSignal.aborted) {
+      const limit = bounded();
+      const sent = await get(req, url, limit.signal);
+      if ('failed' in sent && limit.budget.aborted) {
         // What was read so far is a lower bound; with nothing read there is no report to show.
         if (pages === 0) return { kind: 'unavailable' };
         coverage.partial = true;
@@ -342,8 +364,8 @@ export async function fetchPublicEvents(req: PublicEventsRequest): Promise<Publi
         if (e.target_type === 'Issue' && e.action_name === 'opened') totals.issues += 1;
       }
       const next = nextPage(sent.res, url);
-      // A next page that does not move forward would loop: the feed is treated as cut short.
-      if (next !== null && next <= page) {
+      // A next page that cannot be read, or that does not move forward (it would loop): the feed is cut short.
+      if (next === 'malformed' || (next !== null && next <= page)) {
         coverage.partial = true;
         break;
       }

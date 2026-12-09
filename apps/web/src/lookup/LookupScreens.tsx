@@ -465,7 +465,9 @@ export function LookupReport({ report, stale, ownToken = false }: { report: Look
           <Reading label="Pull requests" value={count(p.pullRequests.value)} state={state(p.pullRequests.value)} />
           <Reading label="Reviews" value={count(p.reviews.value)} state={state(p.reviews.value)} />
           <Reading label="Issues" value={count(p.issues.value)} state={state(p.issues.value)} />
-          <Reading label="Private contributions" value={count(report.privateContributions)} detail="count only" state={state(report.privateContributions)} />
+          {report.privateContributions !== null && (
+            <Reading label="Private contributions" value={count(report.privateContributions)} detail="count only" state={state(report.privateContributions)} />
+          )}
         </ReadingRow>
       </InstrumentPanel>
 

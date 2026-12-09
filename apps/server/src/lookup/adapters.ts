@@ -137,7 +137,7 @@ function fromGitlab(r: gl.PublicEventsResult): AdapterResult {
       calendarCaveat: gl.LOOKUP_LABELS.calendarCaveat,
       // The event feed has no private-contribution count and no repository names: both are listed as not available
       // by the view model's events basis, never shown as zero.
-      totals: { commits: a.totals.commits, pullRequests: a.totals.pullRequests, reviews: a.totals.reviews, issues: a.totals.issues, restricted: 0, repositoriesWithCommits: a.totals.projectsWithPushes },
+      totals: { commits: a.totals.commits, pullRequests: a.totals.pullRequests, reviews: a.totals.reviews, issues: a.totals.issues, restricted: null, repositoriesWithCommits: a.totals.projectsWithPushes },
       topRepositories: [],
       repositoriesTruncated: false,
       basis: {

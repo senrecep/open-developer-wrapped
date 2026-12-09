@@ -89,6 +89,15 @@ async function signIn(h: LifecycleHarness, provider: string, id: number, login: 
 }
 
 const glLookup = (h: LifecycleHarness, login = 'octocat', year = YEAR) => h.get(`/api/lookup/${GITLAB.provider}/${login}?year=${year}`);
+/** Links a second sign-in account to `userId` directly (the HTTP API has no account linking). */
+function linkAccount(w: World, userId: string, provider: string, accountId: string): void {
+  const now = Date.now();
+  w.h.handle.sqlite
+    .prepare('INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(`linked-${provider}-${accountId}`, accountId, provider, userId, now, now);
+}
+const OTHER_ID = String(Number(OCTOCAT_ID) + 1);
+
 const claimRow = (w: World, userId: string) => w.h.handle.sqlite.prepare('SELECT provider, external_id AS id FROM lookup_claim WHERE user_id = ?').get(userId);
 
 describe('gitlab.com lane through the app', () => {
@@ -129,9 +138,13 @@ describe('gitlab.com lane through the app', () => {
     expect(w.gl.sent).toHaveLength(0);
     const html = await (await w.h.get('/lookup')).text();
     expect(html).toContain('<meta name="odw-lookup" content="on" />');
+    // A dotted lookup path is a client route only for a lane that is on and accepts the login (as before: a 404).
+    for (const p of [`/lookup/${GITLAB.provider}/example.user`, `/lookup/${GITHUB.provider}/example.user`]) expect((await w.h.get(p)).status, p).toBe(404);
     w.h.close();
     world = undefined;
     const on = await setup();
+    expect((await on.h.get(`/lookup/${GITLAB.provider}/example.user`)).status).toBe(200);
+    expect((await on.h.get(`/lookup/${GITHUB.provider}/example.user`)).status).toBe(404);
     expect(await (await on.h.get('/lookup')).text()).toContain(
       `<meta name="odw-lookup" content="on" data-providers="${JSON.stringify([GITHUB.provider, GITLAB.provider]).replaceAll('"', '&quot;')}" />`,
     );
@@ -211,9 +224,11 @@ describe('cross-provider IDOR: subjects are (provider, instance, numeric id)', (
     expect(mine.report).toMatchObject({ providerName: 'GitLab' });
   });
 
-  it('a claim of (GitHub, N) held by a user whose only account is (GitLab, N) is not refreshed: 404 not_claimed, no provider call', async () => {
+  it('a claim of (GitHub, N) held by a user with accounts (GitLab, N) and (GitHub, M) is not refreshed: 404 not_claimed, no provider call', async () => {
     const w = await setup();
     const glUser = await signIn(w.h, GL, Number(OCTOCAT_ID), 'octocat');
+    // The claim's lane has a sign-in account of this user, so only the exact (provider, instance, id) check refuses it.
+    linkAccount(w, glUser.userId, GH, OTHER_ID);
     w.h.handle.sqlite
       .prepare('INSERT INTO lookup_claim (user_id, provider, instance, external_id, login, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(glUser.userId, GITHUB.provider, GITHUB.instance, OCTOCAT_ID, 'octocat', new Date().toISOString());
@@ -222,6 +237,23 @@ describe('cross-provider IDOR: subjects are (provider, instance, numeric id)', (
     expect(await res.json()).toEqual({ error: 'not_claimed' });
     expect(w.gh.sent).toHaveLength(0);
     expect(w.gl.sent).toHaveLength(0);
+  });
+
+  it('with accounts in both lanes, re-claiming keeps the existing claim of the later lane, and the block state covers every own subject', async () => {
+    const w = await setup();
+    const glUser = await signIn(w.h, GL, Number(OCTOCAT_ID), 'octocat');
+    expect((await glLookup(w.h)).status).toBe(200);
+    expect(await (await w.h.post('/api/me/claim', {}, glUser.jar)).json()).toEqual({ claimed: true, copied: 1 });
+    // A GitHub account (first in lane order) linked later: its subject is not the claim, which is still found.
+    linkAccount(w, glUser.userId, GH, OTHER_ID);
+    expect(await (await w.h.post('/api/me/claim', {}, glUser.jar)).json()).toEqual({ claimed: true, copied: 0 });
+    expect(claimRow(w, glUser.userId)).toEqual({ provider: GITLAB.provider, id: OCTOCAT_ID });
+
+    // An operator block of the second subject is reported, not hidden behind the first subject's state.
+    createLookupStore(w.h.handle.sqlite).block(GITLAB, OCTOCAT_ID, 'operator', new Date().toISOString());
+    expect(((await (await w.h.get('/api/me/claim', glUser.jar)).json()) as { lookupBlock: unknown }).lookupBlock).toBe('other');
+    expect(await (await w.h.post('/api/me/lookup-block', {}, glUser.jar)).json()).toEqual({ lookupBlock: 'other' });
+    expect((await w.h.post('/api/me/lookup-unblock', {}, glUser.jar)).status).toBe(403);
   });
 
   it('the self opt-out blocks only the own (provider, id) subjects', async () => {

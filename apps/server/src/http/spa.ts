@@ -16,11 +16,13 @@ function looksLikeFile(path: string): boolean {
 }
 
 /**
- * `/lookup/:provider/:login`: a client route of the lookup even when the login has a dot (GitLab usernames may), so
- * the fallback below must not take it for a missing file. Only consulted while the lookup is on.
+ * `/lookup/:provider/:login` of a lane that is on and a login it accepts: a client route of the lookup even when the
+ * login has a dot (GitLab usernames may), so the fallback below must not take it for a missing file. Any other dotted
+ * path stays a 404, as before the GitLab lane.
  */
-function isLookupReportPath(path: string): boolean {
-  return /^\/lookup\/[a-z0-9-]{1,32}\/[^/]+$/.test(path);
+function isLookupReportPath(path: string, isReportPath: ((provider: string, login: string) => boolean) | undefined): boolean {
+  const m = /^\/lookup\/([a-z0-9-]{1,32})\/([^/]+)$/.exec(path);
+  return m !== null && isReportPath !== undefined && isReportPath(m[1] as string, m[2] as string);
 }
 
 /** Link-preview fields of a live public page; every value is allow-listed text or a URL built from the slug. */
@@ -46,7 +48,12 @@ export interface SpaOptions {
    * ODW_PUBLIC_LOOKUP=on: every served `index.html` carries {@link lookupMeta} (the web client shows the lookup form
    * only with it), and `/lookup` pages are `X-Robots-Tag: noindex`. Absent (the default) changes nothing.
    */
-  lookup?: { turnstileSiteKey: string | null; providers?: readonly string[] };
+  lookup?: {
+    turnstileSiteKey: string | null;
+    providers?: readonly string[];
+    /** True when `login` (raw path segment) is a login the `provider` lane accepts; absent: no dotted lookup path. */
+    isReportPath?: (provider: string, login: string) => boolean;
+  };
   /**
    * OAuth sign-in configured (P2): every served `index.html` carries {@link signInMeta}, the only source of the
    * sign-in buttons of the web client (no provider list is built into the bundle); `/me` pages are
@@ -223,7 +230,7 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
   app.on(['GET', 'HEAD'], '*', serveStatic({ root: webDist }));
 
   app.on(['GET', 'HEAD'], '*', async (c) => {
-    const lookupPage = lookup !== undefined && isLookupReportPath(c.req.path);
+    const lookupPage = lookup !== undefined && isLookupReportPath(c.req.path, lookup.isReportPath);
     if (c.req.path.startsWith('/assets/') || (looksLikeFile(c.req.path) && !lookupPage)) return c.text('Not Found', 404);
     const html = await readIndex(indexPath);
     if (html === undefined) return c.text(MISSING_UI, 503);

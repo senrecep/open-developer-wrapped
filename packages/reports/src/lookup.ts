@@ -32,7 +32,8 @@ export interface LookupSource {
   calendar: ReadonlyArray<{ date: string; count: number }>;
   calendarLabel: string;
   calendarCaveat: string;
-  totals: { commits: number; pullRequests: number; reviews: number; issues: number; restricted: number; repositoriesWithCommits: number };
+  /** `restricted`: null when the source has no private-contribution count (a public event feed). */
+  totals: { commits: number; pullRequests: number; reviews: number; issues: number; restricted: number | null; repositoriesWithCommits: number };
   topRepositories: ReadonlyArray<{ nameWithOwner: string; commits: number; language: string | null }>;
   repositoriesTruncated: boolean;
   /**

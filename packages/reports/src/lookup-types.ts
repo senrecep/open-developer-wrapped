@@ -73,8 +73,11 @@ export interface LookupViewModel {
     reviews: LookupProviderCount;
     issues: LookupProviderCount;
   };
-  /** Contributions to private repositories, as a count only (no names, no dates beyond the calendar). */
-  privateContributions: number;
+  /**
+   * Contributions to private repositories, as a count only (no names, no dates beyond the calendar). Null when the
+   * source has no such count (an events basis lists `private_contributions` in `unavailable`): never shown as zero.
+   */
+  privateContributions: number | null;
   /** Public repositories with the most commit contributions. `lowerBound`: the provider listed only some of them. */
   topRepositories: { items: Array<{ name: string; commits: number; language: string | null }>; lowerBound: boolean; repositoriesWithCommits: number };
   unavailable: readonly LookupUnavailableMetric[];

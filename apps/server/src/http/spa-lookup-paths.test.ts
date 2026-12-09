@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LOOKUP_PROVIDER as GITLAB } from '@odw/provider-gitlab';
+import { canonicalLogin, LOOKUP_PROVIDER as GITLAB } from '@odw/provider-gitlab';
 import { mountSpa } from './spa.js';
 
 let dist: string;
@@ -16,9 +16,11 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dist, { recursive: true, force: true }));
 
-function app(lookup: boolean): Hono {
+function app(lookup: boolean, lanes: readonly string[] = ['example-provider', GITLAB.provider]): Hono {
   const a = new Hono();
-  mountSpa(a, dist, lookup ? { lookup: { turnstileSiteKey: null, providers: ['example-provider', GITLAB.provider] } } : {});
+  // As the app wires it: a lane that is on and a login that lane accepts (here: GitLab's rule allows a dot).
+  const isReportPath = (provider: string, login: string) => lanes.includes(provider) && (provider === GITLAB.provider ? canonicalLogin(login) !== null : !login.includes('.'));
+  mountSpa(a, dist, lookup ? { lookup: { turnstileSiteKey: null, providers: lanes, isReportPath } } : {});
   return a;
 }
 
@@ -31,6 +33,18 @@ describe('lookup report paths with a dot in the login', () => {
     expect(await res.text()).toContain('<meta name="odw-lookup" content="on"');
     expect((await on.request(`/lookup/${GITLAB.provider}/example.user?year=2025`)).status).toBe(200);
     for (const path of ['/favicon.png', '/lookup/example.user', `/lookup/${GITLAB.provider}/a/b.js`, '/assets/x.js', '/me/x.json']) {
+      expect((await on.request(path)).status, path).toBe(404);
+    }
+  });
+
+  it('with the lookup on but the GitLab lane off, a dotted lookup path is a 404 as before; so is one the lane refuses', async () => {
+    const githubOnly = app(true, ['example-provider']);
+    for (const path of [`/lookup/${GITLAB.provider}/example.user`, '/lookup/example-provider/example.user']) {
+      expect((await githubOnly.request(path)).status, path).toBe(404);
+    }
+    expect((await githubOnly.request('/lookup/example-provider/octocat')).status).toBe(200);
+    const on = app(true);
+    for (const path of ['/lookup/example-provider/example.user', `/lookup/${GITLAB.provider}/example.git`, `/lookup/${GITLAB.provider}/a..b`]) {
       expect((await on.request(path)).status, path).toBe(404);
     }
   });
