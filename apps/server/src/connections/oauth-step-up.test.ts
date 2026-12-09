@@ -3,6 +3,7 @@
 // session is refused; the owner keeps the password check. Also the user's own export and self-delete under /api/me,
 // which touch only that user's rows.
 import { randomBytes } from 'node:crypto';
+import { setupState } from '@odw/db';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { LOGIN_PROVIDER_IDS, socialProvidersConfig, type LoginProviderClient } from '../providers.js';
@@ -32,6 +33,13 @@ function harness(): LifecycleHarness {
   return h;
 }
 
+/** Creates the owner from the setup token, signs in and completes setup (OAuth sign-in is refused before that). */
+async function ownerSignIn(hh: LifecycleHarness): Promise<string> {
+  const jar = await hh.signIn();
+  setupState.complete(hh.handle.db, 'UTC');
+  return jar;
+}
+
 /** Signs in (or up) as the fake identity `id`; returns the session cookie jar and the user id. */
 async function oauthUser(hh: LifecycleHarness, id: number, login: string): Promise<{ jar: string; userId: string }> {
   state.identity = { id, login, email: null, accessToken: `token-${id}` };
@@ -53,7 +61,7 @@ function backdateSessions(hh: LifecycleHarness, userId: string, ms: number): voi
 describe('OAuth-only step-up', () => {
   it('passes a password-less public user with a fresh session, and refuses a stale one until they sign in again', async () => {
     const hh = harness();
-    await hh.signIn();
+    await ownerSignIn(hh);
     const alice = await oauthUser(hh, 101, 'octocat');
     const fresh = await hh.post('/api/me/export', {}, alice.jar);
     expect(fresh.status).toBe(200);
@@ -77,7 +85,7 @@ describe('OAuth-only step-up', () => {
 
   it('keeps the password check for the owner: no password is a 400, a fresh session alone never passes', async () => {
     const hh = harness();
-    const jar = await hh.signIn();
+    const jar = await ownerSignIn(hh);
     for (const path of ['/api/account/export', '/api/account/sessions/revoke-others', '/api/account/delete-everything']) {
       const r = await hh.post(path, {}, jar);
       expect(r.status).toBe(400);
@@ -94,7 +102,7 @@ describe('OAuth-only step-up', () => {
 describe('public user self-delete', () => {
   it('deletes only the caller’s own rows; the owner and other users keep everything', async () => {
     const hh = harness();
-    const ownerJar = await hh.signIn();
+    const ownerJar = await ownerSignIn(hh);
     const alice = await oauthUser(hh, 201, 'octocat');
     const bob = await oauthUser(hh, 202, 'example-org');
     const count = (table: string, userId: string) =>
@@ -123,7 +131,7 @@ describe('public user self-delete', () => {
 
   it('asks the owner for the second phrase before a whole-instance wipe while public users exist; a data wipe keeps every account', async () => {
     const hh = harness();
-    const jar = await hh.signIn();
+    const jar = await ownerSignIn(hh);
     const alice = await oauthUser(hh, 301, 'octocat');
     const r = await hh.post('/api/account/delete-everything', { password: ADMIN.password, confirm: 'DELETE EVERYTHING' }, jar);
     expect(r.status).toBe(400);

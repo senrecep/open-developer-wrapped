@@ -214,6 +214,9 @@ Only with `ODW_GITHUB_LOGIN_*` or `ODW_GITLAB_LOGIN_*` set ([env-reference.md](e
 - Scopes are minimal: GitHub `read:user` (the default scopes are not requested), GitLab `read_user openid profile`.
 - No implicit account linking: an OAuth identity is never attached to an existing account by email. An OAuth sign-in
   never yields the owner role; new accounts get the role `user` and exist only with `ODW_PUBLIC_SIGNUP=on`.
+- Until the owner exists and has completed setup (`POST /api/setup/complete`), the sign-in start
+  (`POST /api/auth/sign-in/social`) answers 403 `OWNER_SETUP_PENDING` without a state row or cookie, and no OAuth
+  user or account is created, even from a state minted earlier (the database create hooks refuse it).
   `UNIQUE(provider_id, account_id)` on the account table stops one provider identity from mapping to two accounts.
 - Step-up: the owner confirms sensitive actions with the password as before. An account without a password confirms
   them with a session started in the last 10 minutes (a new provider or passkey sign-in).

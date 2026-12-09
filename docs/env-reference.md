@@ -71,8 +71,9 @@ URL to register with the provider is `<ODW_PUBLIC_URL>/api/auth/callback/github`
   attaches to the owner's account, even when the email addresses match: accounts are never linked by email. The
   account's email is a synthetic, unverified `<provider>-<id>@oauth.odw.invalid`; the provider's email address and
   avatar are not stored.
-- New accounts are created only with `ODW_PUBLIC_SIGNUP=on`, and only once the owner exists: until setup (or
-  `odw admin create`) has created the owner, `POST /api/auth/sign-in/social` answers `403` and no account is created.
+- New accounts are created only with `ODW_PUBLIC_SIGNUP=on`, and only once the owner exists and has completed setup:
+  until then (owner created by setup or `odw admin create`, then setup finished), `POST /api/auth/sign-in/social`
+  answers `403` and no account is created.
 - The sign-in request accepts only `provider`, `callbackURL`, `errorCallbackURL`, `newUserCallbackURL` and
   `disableRedirect`; anything else (such as extra `scopes` or an `idToken`) is refused with `400`, so the provider is
   always asked for exactly `read:user` (GitHub) or `read_user openid profile` (GitLab).

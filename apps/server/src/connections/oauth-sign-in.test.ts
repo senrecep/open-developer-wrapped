@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createLoginTokenReader } from './login-tokens.js';
+import { SETTING_KEYS, setupState } from '@odw/db';
 import { createAdmin } from '../admin.js';
 import { CONTENT_SECURITY_POLICY, HSTS, PERMISSIONS_POLICY } from '../http/security.js';
 import { LOGIN_PROVIDER_IDS, socialProvidersConfig, syntheticLoginEmail, type LoginProviderClient } from '../providers.js';
@@ -33,7 +34,10 @@ afterEach(() => {
   state.tokenRequests = [];
 });
 
-/** OAuth sign-in needs an owner first; `owner: false` leaves the instance in setup (the test creates it, or not). */
+/**
+ * OAuth sign-in needs an owner and a completed setup first; `owner: false` leaves the instance in setup (the test
+ * creates the owner, or not, and completes setup with {@link completeSetup}).
+ */
 function harness(o: { signUp: boolean; secure?: boolean; owner?: boolean }): { h: LifecycleHarness; keyring: Keyring } {
   const keyring = createKeyring(new MasterKey(randomBytes(32), 'file', null));
   h = createLifecycleHarness({
@@ -44,12 +48,21 @@ function harness(o: { signUp: boolean; secure?: boolean; owner?: boolean }): { h
   return { h, keyring };
 }
 
-function seedOwner(hh: LifecycleHarness): void {
+/** Inserts the owner row and, unless `complete: false`, marks setup complete (OAuth sign-in needs both). */
+function seedOwner(hh: LifecycleHarness, o: { complete?: boolean } = {}): void {
   const now = Date.now();
   hh.handle.sqlite
     .prepare('INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at, role) VALUES (?, ?, ?, 0, ?, ?, ?)')
     .run('seeded-owner', 'Owner', 'owner@example.com', now, now, 'owner');
+  if (o.complete !== false) completeSetup(hh);
 }
+
+/** Marks setup complete, as POST /api/setup/complete does for the owner. */
+function completeSetup(hh: LifecycleHarness): void {
+  setupState.complete(hh.handle.db, 'UTC');
+}
+
+const countOf = (hh: LifecycleHarness, table: string) => (hh.handle.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
 
 /** Starts the flow and follows the provider back to the callback, as a browser would. */
 async function signInWith(hh: LifecycleHarness, provider: string, body: Record<string, unknown> = {}) {
@@ -193,6 +206,7 @@ describe('OAuth sign-in: before the owner exists', () => {
     const minted = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', errorCallbackURL: '/login' });
     expect(minted.status).toBe(200);
     hh.handle.sqlite.prepare('DELETE FROM "user"').run();
+    hh.handle.sqlite.prepare('DELETE FROM app_settings WHERE key = ?').run(SETTING_KEYS.setupComplete);
     const st = new URL(((await minted.json()) as { url: string }).url).searchParams.get('state')!;
     const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(minted.headers.getSetCookie()));
     expect(cb.status).toBe(302);
@@ -226,12 +240,44 @@ describe('OAuth sign-in: before the owner exists', () => {
     expect(await createAdmin(hh.handle, { name: 'Other', email: 'other@example.com', password: 'correct horse battery staple' })).toEqual({ status: 'exists' });
     expect(((await (await hh.get('/api/setup/status')).json()) as { adminExists: boolean }).adminExists).toBe(true);
   });
+
+  it('refuses the start while the owner exists but setup is not complete: 403, no cookie, no state row', async () => {
+    const { h: hh } = harness({ signUp: true, owner: false });
+    seedOwner(hh, { complete: false });
+    const start = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/' });
+    expect(start.status).toBe(403);
+    expect(((await start.json()) as { code?: string }).code).toBe('OWNER_SETUP_PENDING');
+    expect(start.headers.getSetCookie()).toEqual([]);
+    expect(countOf(hh, 'verification')).toBe(0);
+    // Control: the same start succeeds once setup is complete.
+    completeSetup(hh);
+    expect((await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/' })).status).toBe(200);
+  });
+
+  it('backstop: a state minted while setup was complete creates no user, account or session once setup is pending again', async () => {
+    const { h: hh } = harness({ signUp: true });
+    state.identity = { id: 6, login: 'octocat', email: null, accessToken: 'gho_setup-pending' };
+    const minted = await hh.post('/api/auth/sign-in/social', { provider: GH, callbackURL: '/', errorCallbackURL: '/login' });
+    expect(minted.status).toBe(200);
+    hh.handle.sqlite.prepare('DELETE FROM app_settings WHERE key = ?').run(SETTING_KEYS.setupComplete);
+    expect(setupState.get(hh.handle.db).setupComplete).toBe(false);
+    const st = new URL(((await minted.json()) as { url: string }).url).searchParams.get('state')!;
+    const cb = await hh.get(`/api/auth/callback/${GH}?code=fake-code&state=${encodeURIComponent(st)}`, jarFrom(minted.headers.getSetCookie()));
+    expect(cb.status).toBe(302);
+    expect(new URL(cb.headers.get('location')!, hh.origin).pathname).toBe('/login');
+    expect(cb.headers.getSetCookie().some((c) => c.startsWith('__Host-odw.session_token='))).toBe(false);
+    // Only the seeded owner remains.
+    expect(countOf(hh, '"user"')).toBe(1);
+    expect(countOf(hh, 'account')).toBe(0);
+    expect(countOf(hh, 'session')).toBe(0);
+  });
 });
 
 describe('OAuth sign-in: identities, roles and sign-up', () => {
   it('never links to the owner by email: a profile with the owner email becomes a separate user, never owner', async () => {
     const { h: hh } = harness({ signUp: true, owner: false });
     await hh.signIn();
+    completeSetup(hh);
     state.identity = { id: 7, login: 'octocat', email: ADMIN.email, accessToken: 'gho_owner-lookalike' };
     const { callback } = await signInWith(hh, GH);
     expect(callback.status).toBe(302);
@@ -329,6 +375,7 @@ describe('OAuth sign-in: security headers (P1.5-e)', () => {
   it('the sign-in start, the provider callback redirect, the app HTML and the API all carry CSP and the security headers', async () => {
     const { h: hh } = harness({ signUp: true, owner: false });
     await hh.signIn();
+    completeSetup(hh);
     state.identity = { id: 7, login: 'octocat', email: null, accessToken: 'csp-token' };
     const { start, callback } = await signInWith(hh, GH);
     expectHeaders(start, 'POST /api/auth/sign-in/social');

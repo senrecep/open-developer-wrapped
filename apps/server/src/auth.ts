@@ -1,5 +1,5 @@
 import { passkey } from '@better-auth/passkey';
-import { authSchema, users, type OdwDatabase, type UserRole } from '@odw/db';
+import { authSchema, setupState, users, type OdwDatabase, type UserRole } from '@odw/db';
 import { betterAuth, type BetterAuthOptions } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
@@ -247,9 +247,13 @@ function sealedBy(cipher: NonNullable<CreateAuthOptions['tokenCipher']>, field: 
   }
 }
 
-/** Refuses OAuth user creation and sign-in until the instance has an owner (setup token or `odw admin create`). */
-function refuseWithoutOwner(db: OdwDatabase): void {
-  if (users.countOwners(db) === 0) {
+/**
+ * Refuses the OAuth sign-in start and OAuth user/account creation until the instance has an owner (setup token or
+ * `odw admin create`) and the owner has completed setup (POST /api/setup/complete): a half set up instance (no key
+ * backup confirmation, no timezone) takes no public accounts.
+ */
+function refuseBeforeSetup(db: OdwDatabase): void {
+  if (users.countOwners(db) === 0 || !setupState.get(db).setupComplete) {
     throw new APIError('FORBIDDEN', { message: 'This instance is not set up yet', code: 'OWNER_SETUP_PENDING' });
   }
 }
@@ -387,8 +391,9 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
           if (Object.keys(body).some((k) => !SOCIAL_SIGN_IN_BODY_KEYS.has(k))) {
             throw new APIError('BAD_REQUEST', { message: 'Unsupported sign-in option', code: 'INVALID_SOCIAL_SIGN_IN_BODY' });
           }
-          // No state row or cookie before the owner exists (the user create hook below is the backstop).
-          refuseWithoutOwner(options.db);
+          // No state row or cookie before the owner exists and setup is complete (the create hooks below are the
+          // backstop for a state minted earlier).
+          refuseBeforeSetup(options.db);
           return;
         }
         if (ctx.path !== '/update-user') return;
@@ -404,8 +409,9 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
         create: {
           async before(account) {
             if (account.providerId !== CREDENTIAL_PROVIDER_ID) {
-              // An OAuth account before the owner exists would leave the instance without one (setup counts owners).
-              refuseWithoutOwner(options.db);
+              // An OAuth account before the owner exists would leave the instance without one (setup counts owners);
+              // none either while the owner has not completed setup.
+              refuseBeforeSetup(options.db);
               // OAuth sign-in never yields the owner role: an OAuth identity is never attached to the owner's user.
               if (users.roleOf(options.db, account.userId) === 'owner') {
                 throw new APIError('FORBIDDEN', { message: 'Sign in with your password', code: 'OWNER_OAUTH_REFUSED' });
@@ -423,9 +429,10 @@ export function createAuth(options: CreateAuthOptions): OdwAuth {
       user: {
         create: {
           // Better Auth creates users only for OAuth sign-up (email sign-up is disabled; the owner is inserted directly by
-          // admin.ts). None before the owner exists: the first account of an instance is always its owner.
+          // admin.ts). None before the owner exists and setup is complete: the first account of an instance is always
+          // its owner.
           async before() {
-            refuseWithoutOwner(options.db);
+            refuseBeforeSetup(options.db);
           },
         },
         update: {
