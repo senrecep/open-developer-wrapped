@@ -15,7 +15,7 @@ import { createTestClock, type TestClock } from '../test-support/clock.js';
 import { fakeGitlabHttp, gitlabEvent, gitlabPush, GITLAB_OCTOCAT_ID, type FakeGitlabHttp } from '../test-support/fixtures/gitlab-lookup.js';
 import { fakeVerifier } from '../test-support/fixtures/lookup.js';
 import { githubLookupAdapter, gitlabLookupAdapter } from './adapters.js';
-import { createLookupService, LOOKUP_LIMITS, type LookupServiceDeps } from './service.js';
+import { createLookupService, LOOKUP_LIMITS, OWN_BUSY_RETRY_SECONDS, type LookupServiceDeps } from './service.js';
 import type { LookupOutcome, LookupRequest, LookupService } from './types.js';
 
 const HOUR = 3_600_000;
@@ -256,7 +256,7 @@ describe('gitlab.com lane: refresh with the own token', () => {
     const a = e.service.fetchOwn(own());
     const b = e.service.fetchOwn({ ...own(), externalId: '2' });
     await new Promise((r) => setTimeout(r, 10));
-    expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'unavailable' });
+    expect(await e.service.fetchOwn({ ...own(), externalId: '3' })).toEqual({ kind: 'busy', retryAfterSeconds: OWN_BUSY_RETRY_SECONDS });
     expect((await e.service.lookup(req())).kind).toBe('ok');
     release();
     expect((await a).kind).toBe('ok');
