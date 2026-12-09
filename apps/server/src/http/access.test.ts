@@ -1,10 +1,11 @@
 // Route enumeration (P1.5): walks every route the application registers and checks that only the routes in
 // access.ts are reachable without the owner role. A route added without going through the owner guard, or a public
 // route added without being listed, fails here.
-import { connectionsRepo, user } from '@odw/db';
+import { connectionsRepo, setupState, user } from '@odw/db';
 import { asConnectionId } from '@odw/domain';
 import { generateRandomString, hashPassword } from 'better-auth/crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { LOGIN_PROVIDER_IDS, socialProvidersConfig } from '../providers.js';
 import { API_BASE, FAKE_PROVIDER_ID } from '../test-support/fixtures/provider.js';
 import { ADMIN, createP2Harness, type P2Harness } from '../test-support/p2-harness.js';
 import { PUBLIC_API_ROUTES, PUBLIC_APP_ROUTES } from './access.js';
@@ -245,5 +246,79 @@ describe('a user session cannot trigger owner actions', () => {
     const session = (await (await probe(h, 'GET', '/api/auth/get-session', plain)).json()) as { user: { role: string } };
     expect(session.user.role).toBe('user');
     expect((await probe(h, 'GET', '/api/me', plain)).status).toBe(403);
+  });
+});
+
+describe('route access with OAuth sign-in configured', () => {
+  /** Routes only an instance with social sign-in registers; any signed-in account may call them (its own data). */
+  const SIGNED_IN_ROUTES = ['POST /api/me/export', 'POST /api/me/sessions/revoke-others', 'POST /api/me/delete'];
+
+  function socialHarness(): P2Harness {
+    // No sign-in completes in these walks, so no token is ever sealed (and R11 keeps secrets/ out of http/).
+    const noTokens = () => {
+      throw new Error('no OAuth token is stored in the access walk');
+    };
+    const clients = LOGIN_PROVIDER_IDS.map((id) => ({ id, clientId: `${id}-client-id`, clientSecret: `${id}-client-secret` }));
+    const h = createP2Harness({ auth: { socialProviders: socialProvidersConfig(clients, { signUp: true }), tokenCipher: { seal: noTokens, open: noTokens } } });
+    harnesses.push(h);
+    return h;
+  }
+
+  it('adds exactly the signed-in routes; every other API route stays owner-only, and those answer 401 without a session', async () => {
+    const plainHarness = createP2Harness();
+    harnesses.push(plainHarness);
+    const h = socialHarness();
+    const { owner, plain } = await signInBoth(h);
+    setupState.complete(h.handle.db, 'UTC');
+    const before = new Set(registeredRoutes(plainHarness).map(key));
+    expect(registeredRoutes(h).map(key).filter((k) => !before.has(k)).sort()).toEqual([...SIGNED_IN_ROUTES].sort());
+
+    const guarded = registeredRoutes(h).filter((r) => isApi(r) && !PUBLIC_API_ROUTES.includes(key(r)));
+    expect(guarded.length).toBeGreaterThan(40);
+    const failures: string[] = [];
+    for (const r of guarded) {
+      const path = concretePath(r.path);
+      const signedIn = SIGNED_IN_ROUTES.includes(key(r));
+      for (const method of r.method === 'ALL' ? ALL_METHODS : [r.method]) {
+        const anon = await probe(h, method, path);
+        if (anon.status !== 401) failures.push(`anonymous ${method} ${path} -> ${anon.status}`);
+        const asUser = await probe(h, method, path, plain);
+        const userBody = (await asUser.json().catch(() => null)) as { error?: string } | null;
+        if (signedIn ? [401, 403].includes(asUser.status) : asUser.status !== 403 || userBody?.error !== 'forbidden') {
+          failures.push(`user ${method} ${path} -> ${asUser.status}`);
+        }
+        if (signedIn) {
+          // `{}` carries no password: the re-authentication check refuses it (400) after the access check let it in.
+          const asOwner = await probe(h, method, path, owner);
+          if ([401, 403].includes(asOwner.status) || asOwner.status >= 500) failures.push(`owner ${method} ${path} -> ${asOwner.status}`);
+          if (asUser.status >= 500) failures.push(`user ${method} ${path} -> ${asUser.status}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+    expect((h.handle.sqlite.prepare(`SELECT count(*) AS n FROM "user"`).get() as { n: number }).n).toBe(2);
+  });
+
+  it('serves the social start and the provider callbacks to anonymous, user and owner alike, without signing anyone in', async () => {
+    const h = socialHarness();
+    const { owner, plain } = await signInBoth(h);
+    setupState.complete(h.handle.db, 'UTC');
+    const sessionsBefore = (h.handle.sqlite.prepare('SELECT count(*) AS n FROM session').get() as { n: number }).n;
+    // Three starts: well under the 10-per-minute limit of the social start.
+    for (const cookie of [undefined, plain, owner]) {
+      const start = await h.request('/api/auth/sign-in/social', {
+        method: 'POST',
+        headers: { origin: h.origin, 'content-type': 'application/json', ...(cookie !== undefined ? { cookie } : {}) },
+        body: JSON.stringify({ provider: LOGIN_PROVIDER_IDS[0], callbackURL: '/', errorCallbackURL: '/login' }),
+      });
+      expect(start.status).toBe(200);
+      expect(((await start.json()) as { url?: string }).url).toMatch(/^https:\/\//);
+      for (const id of LOGIN_PROVIDER_IDS) {
+        const cb = await probe(h, 'GET', `/api/auth/callback/${id}?code=fake-code&state=bogus-state`, cookie);
+        expect(cb.status).toBe(302);
+        expect(cb.headers.getSetCookie().some((c) => /session_token=[^;]/.test(c))).toBe(false);
+      }
+    }
+    expect((h.handle.sqlite.prepare('SELECT count(*) AS n FROM session').get() as { n: number }).n).toBe(sessionsBefore);
   });
 });

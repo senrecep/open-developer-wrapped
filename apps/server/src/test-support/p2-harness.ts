@@ -11,7 +11,7 @@ import type { Hono } from 'hono';
 import type { AnalyticsForwarder } from '../analytics/events.js';
 import { createAuditLog, type AuditLog } from '../audit/audit-log.js';
 import { createApp } from '../app.js';
-import { createAuth } from '../auth.js';
+import { createAuth, type CreateAuthOptions } from '../auth.js';
 import { createCredentialSource, type ConnectionCredentials, type CredentialSourceOptions } from '../connections/credential-source.js';
 import { dbConnectionStore, dbCredentialRowStore, dbIdentityStore, dbOptInStore } from '../connections/db-stores.js';
 import { createProviderDepsFactory, DEFAULT_DEPS_SDK, type DepsFactorySdk, type ProviderDepsFactory } from '../connections/deps-factory.js';
@@ -70,6 +70,8 @@ export interface P2HarnessOptions {
   extraInstances?: readonly string[];
   /** Analytics forwarder (ODW_ANALYTICS_SINK=umami); absent keeps the sink off. */
   analytics?: AnalyticsForwarder;
+  /** OAuth sign-in providers and their token cipher, passed to createAuth (absent: no social sign-in, as by default). */
+  auth?: Pick<CreateAuthOptions, 'socialProviders' | 'tokenCipher'>;
 }
 
 export interface P2Harness {
@@ -206,7 +208,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   const tokenPath = join(dir, 'data', 'setup-token');
   const setupToken = new SetupToken(tokenPath, () => Date.now());
   setupToken.issue();
-  const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger });
+  const auth = createAuth({ db: handle.db, publicOrigin: origin, secret: 'test-session-secret-with-enough-length-0123', logger, ...o.auth });
   const app = createApp({
     config: { publicOrigin: origin, secure: false, allowedHosts: [new URL(origin).host], webDist },
     handle,
