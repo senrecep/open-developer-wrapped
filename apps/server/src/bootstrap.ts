@@ -529,7 +529,7 @@ export async function startServer(
             clients: await loginTokenRefreshClients({
               loginProviders: secrets.loginProviders,
               bitbucket: bitbucketLogin !== undefined ? options.lookup?.bitbucket : undefined,
-              bitbucketJobMs: (await import('./lookup/bitbucket-adapter.js')).BITBUCKET_PROVIDER_TIMEOUT_MS,
+              bitbucketJobMs: bitbucketLogin !== undefined ? (await import('./lookup/bitbucket-adapter.js')).BITBUCKET_PROVIDER_TIMEOUT_MS : 0,
             }),
             logger: logger.child({ component: 'oauth_tokens' }),
           })

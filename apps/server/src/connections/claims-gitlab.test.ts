@@ -15,7 +15,7 @@ import { createAuditLog } from '../audit/audit-log.js';
 import { gitlabLookupAdapter } from '../lookup/adapters.js';
 import { createLookupService } from '../lookup/service.js';
 import { LOGIN_PROVIDER_IDS, loginTokenRefreshClients, socialProvidersConfig, type LoginProviderClient } from '../providers.js';
-import { createKeyring, MasterKey, oauthTokenCipher, openOAuthToken, sealOAuthToken, type Keyring } from '../secrets/index.js';
+import { createKeyring, MasterKey, oauthTokenCipher, openOAuthToken, type Keyring } from '../secrets/index.js';
 import { fakeGitlabHttp, gitlabPush, type FakeGitlabHttp } from '../test-support/fixtures/gitlab-lookup.js';
 import { fakeLookupHttp, OCTOCAT_ID, SYNTHETIC_LOOKUP_TOKEN, type FakeLookupHttp } from '../test-support/fixtures/lookup.js';
 import { oauthProviderHandlers, type FakeOAuthState } from '../test-support/fixtures/oauth-sign-in.js';
@@ -91,8 +91,8 @@ async function setup(o: { gitlabLane?: boolean; refreshClients?: Record<string, 
 }
 
 /** Signs in through the mocked provider; returns the session cookie, the user id and the authorize URL. */
-async function signIn(h: LifecycleHarness, provider: string, id: number, login: string) {
-  state.identity = { id, login, email: null, accessToken: `token-${provider}-${id}` };
+async function signIn(h: LifecycleHarness, provider: string, id: number, login: string, refreshToken?: string) {
+  state.identity = { id, login, email: null, accessToken: `token-${provider}-${id}`, ...(refreshToken !== undefined ? { refreshToken } : {}) };
   const start = await h.post('/api/auth/sign-in/social', { provider, callbackURL: '/me', errorCallbackURL: '/login' });
   expect(start.status).toBe(200);
   const authorize = new URL(((await start.json()) as { url: string }).url);
@@ -237,18 +237,20 @@ describe('an expired GitLab sign-in token is refreshed before the own-token refr
     );
     const w = await setup({ refreshClients });
     w.gl.route({ events: () => ({ bodyText: JSON.stringify([gitlabPush('2026-03-01T10:00:00Z', 1)]), headers: { 'x-next-page': '' } }) });
-    const alice = await signIn(w.h, GL, Number(OCTOCAT_ID), 'octocat');
+    const alice = await signIn(w.h, GL, Number(OCTOCAT_ID), 'octocat', 'gl-refresh-spent');
     expect((await glLookup(w.h)).status).toBe(200);
     expect(await (await w.h.post('/api/me/claim', {}, alice.jar)).json()).toEqual({ claimed: true, copied: 1 });
-    // The sign-in token has expired; its refresh token is stored sealed.
-    w.h.handle.sqlite
-      .prepare('UPDATE account SET refresh_token = ?, access_token_expires_at = ? WHERE user_id = ? AND provider_id = ?')
-      .run(sealOAuthToken(w.keyring, 'refresh_token', 'gl-refresh-spent'), Date.now() - 1000, alice.userId, GL);
     const stored = () =>
-      w.h.handle.sqlite.prepare('SELECT access_token AS a, refresh_token AS r FROM account WHERE user_id = ? AND provider_id = ?').get(alice.userId, GL) as {
-        a: string | null;
-        r: string | null;
-      };
+      w.h.handle.sqlite
+        .prepare('SELECT access_token AS a, refresh_token AS r, access_token_expires_at AS exp FROM account WHERE user_id = ? AND provider_id = ?')
+        .get(alice.userId, GL) as { a: string | null; r: string | null; exp: number | null };
+    // The sign-in itself stored the refresh token (sealed) and the access token's expiry (expires_in 7200).
+    const signedIn = stored();
+    expect(openOAuthToken(w.keyring, 'refresh_token', signedIn.r!)).toBe('gl-refresh-spent');
+    expect(signedIn.exp).toBeGreaterThan(Date.now() + 7000_000);
+    expect(signedIn.exp).toBeLessThanOrEqual(Date.now() + 7200_000);
+    // Two hours later: the access token has expired.
+    w.h.handle.sqlite.prepare('UPDATE account SET access_token_expires_at = ? WHERE user_id = ? AND provider_id = ?').run(Date.now() - 1000, alice.userId, GL);
     // Past the stored report's freshness, so the refresh reads the provider.
     w.clock.t += 3600_000;
     return { w, alice, tokenRequests, stored };
@@ -281,7 +283,7 @@ describe('an expired GitLab sign-in token is refreshed before the own-token refr
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'sign_in_again' });
     expect(refused.w.gl.sent.length).toBe(before);
-    expect(refused.stored()).toEqual({ a: null, r: null });
+    expect(refused.stored()).toEqual({ a: null, r: null, exp: null });
     refused.w.h.close();
     world = undefined;
     server.resetHandlers();

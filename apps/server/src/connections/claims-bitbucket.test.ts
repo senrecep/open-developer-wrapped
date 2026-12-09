@@ -252,6 +252,13 @@ describe('own report generation', () => {
   it('F2: a sign-in token expiring within the job window is refreshed (Basic client auth) before the job, which reads with the new token', async () => {
     const w = await setup({ refresh: true });
     const alice = await bbSignIn(w);
+    // The sign-in stored the access token's expiry (expires_in 7200) next to the sealed refresh token.
+    const signedIn = w.h.handle.sqlite
+      .prepare('SELECT refresh_token AS r, access_token_expires_at AS exp FROM account WHERE user_id = ? AND provider_id = ?')
+      .get(alice.userId, BB.provider) as { r: string; exp: number | null };
+    expect(openOAuthToken(w.keyring, 'refresh_token', signedIn.r)).toBe(`${alice.token}-refresh`);
+    expect(signedIn.exp).toBeGreaterThan(Date.now() + 7000_000);
+    expect(signedIn.exp).toBeLessThanOrEqual(Date.now() + 7200_000);
     // Valid for one more minute: shorter than a report job.
     w.h.handle.sqlite.prepare('UPDATE account SET access_token_expires_at = ? WHERE user_id = ? AND provider_id = ?').run(Date.now() + 60_000, alice.userId, BB.provider);
     const fresh = `bb-token-${randomBytes(6).toString('hex')}`;
