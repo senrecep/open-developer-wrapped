@@ -64,7 +64,8 @@ export const EXPORT_TABLES: Readonly<Record<string, { omitColumns: readonly stri
  * tokens, verification values, passkeys, rate-limit counters), ODW step-up tokens, encrypted provider tokens, the
  * cross-process maintenance lock, migration bookkeeping, and the instance audit log (keyed IP hashes and raw addresses
  * of every client, not part of the account holder's own data), and the public lookup cache, block list and counters
- * (public provider data about other people and keyed client hashes, not the account holder's data).
+ * (public provider data about other people and keyed client hashes, not the account holder's data), and public
+ * users' claimed lookup reports (theirs, exported by `/api/me/export`, not the owner's).
  */
 export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   '__drizzle_migrations',
@@ -83,6 +84,8 @@ export const EXPORT_EXCLUDED_TABLES: readonly string[] = [
   'lookup_snapshot',
   'lookup_block',
   'lookup_quota',
+  'lookup_claim',
+  'lookup_claim_report',
 ];
 
 /** Approximate size of one emitted chunk; rows are batched so the writer is not called once per row. */

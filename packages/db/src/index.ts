@@ -230,3 +230,12 @@ export {
   type LookupStore,
   type LookupSubjectKey,
 } from './lookup.js';
+export {
+  createClaimStore,
+  type ClaimReportRow,
+  type ClaimResult,
+  type ClaimRow,
+  type ClaimStore,
+  type ClaimSubject,
+  type SelfUnblockResult,
+} from './claims.js';

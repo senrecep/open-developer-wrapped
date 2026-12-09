@@ -1470,7 +1470,11 @@ export const LOOKUP_PAYLOAD_MAX_CHARS = 262_144;
 export const LOOKUP_LOGIN_KINDS = ['user', 'unknown', 'organization'] as const;
 export type LookupLoginKind = (typeof LOOKUP_LOGIN_KINDS)[number];
 /** Why a subject is blocked from public lookups. */
-export const LOOKUP_BLOCK_REASONS = ['subject_request', 'operator'] as const;
+/**
+ * `self`: the signed-in account holder opted out from the settings page (P2); only that reason can be lifted by the
+ * account holder, `subject_request` and `operator` only by the operator (`odw lookup unblock`).
+ */
+export const LOOKUP_BLOCK_REASONS = ['subject_request', 'operator', 'self'] as const;
 export type LookupBlockReason = (typeof LOOKUP_BLOCK_REASONS)[number];
 
 /**
@@ -1569,5 +1573,70 @@ export const lookupQuota = sqliteTable(
     index('lookup_quota_expires_idx').on(t.expiresAt),
     check('lookup_quota_count_check', sql`${t.count} >= 0`),
     instantCheck('lookup_quota_instants_check', [t.windowStart, t.expiresAt]),
+  ],
+);
+
+/** Length of a user publication slug: 16 random bytes, base64url without padding (128 bits). */
+export const CLAIM_SLUG_LENGTH = 22;
+/** Where a claimed report's figures came from: copied from the public lookup cache, or fetched with the user's own read-only sign-in token. */
+export const CLAIM_REPORT_SOURCES = ['lookup', 'own_token'] as const;
+export type ClaimReportSource = (typeof CLAIM_REPORT_SOURCES)[number];
+
+/**
+ * A signed-in public user's claim on the lookup subject that is their own sign-in account (P2). The external id is
+ * copied from the user's own OAuth `account` row on the server, never from a request. One claim per user and per
+ * subject; deleted with the user.
+ */
+export const lookupClaim = sqliteTable(
+  'lookup_claim',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    instance: text('instance').notNull(),
+    externalId: text('external_id').notNull(),
+    login: text('login').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('lookup_claim_subject_uq').on(t.provider, t.instance, t.externalId),
+    instantCheck('lookup_claim_instants_check', [t.createdAt]),
+  ],
+);
+
+/**
+ * A claimed report for one year: the same allow-listed lookup view model (`payload_json`), kept durably (the lookup
+ * cache is pruned) and private until the user publishes it. `slug` is set while it is published, null otherwise.
+ * Deleted with the claim (and so with the user).
+ */
+export const lookupClaimReport = sqliteTable(
+  'lookup_claim_report',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => lookupClaim.userId, { onDelete: 'cascade' }),
+    year: integer('year').notNull(),
+    source: text('source', { enum: CLAIM_REPORT_SOURCES }).notNull(),
+    payloadJson: text('payload_json').notNull(),
+    etag: text('etag').notNull(),
+    fetchedAt: text('fetched_at').notNull(),
+    slug: text('slug'),
+    publishedAt: text('published_at'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.year] }),
+    uniqueIndex('lookup_claim_report_slug_uq').on(t.slug),
+    check('lookup_claim_report_source_check', inList(t.source, CLAIM_REPORT_SOURCES)),
+    check(
+      'lookup_claim_report_payload_check',
+      sql`json_valid(${t.payloadJson}) AND length(${t.payloadJson}) <= ${sql.raw(String(LOOKUP_PAYLOAD_MAX_CHARS))}`,
+    ),
+    check(
+      'lookup_claim_report_slug_check',
+      sql`(${t.slug} IS NULL AND ${t.publishedAt} IS NULL) OR (${t.publishedAt} IS NOT NULL AND length(${t.slug}) = ${sql.raw(String(CLAIM_SLUG_LENGTH))} AND ${t.slug} NOT GLOB '*[^A-Za-z0-9_-]*')`,
+    ),
+    instantCheck('lookup_claim_report_instants_check', [t.fetchedAt, t.updatedAt, t.publishedAt]),
   ],
 );

@@ -1,0 +1,166 @@
+// Public users' claimed lookup reports (P2): the claim on their own lookup subject, the durable per-year copies of the
+// allow-listed lookup view model, their publication slugs, and the self opt-out from the public lookup. Every
+// statement that reads or changes a user's rows is keyed by that user's id; the caller derives the subject (external
+// id) from the user's own sign-in account row, never from a request.
+import type Database from 'better-sqlite3';
+import type { LookupSubjectKey } from './lookup.js';
+import type { ClaimReportSource } from './schema.js';
+
+export interface ClaimSubject extends LookupSubjectKey {
+  externalId: string;
+}
+
+export interface ClaimRow extends ClaimSubject {
+  userId: string;
+  login: string;
+  createdAt: string;
+}
+
+export interface ClaimReportRow {
+  year: number;
+  source: ClaimReportSource;
+  payloadJson: string;
+  etag: string;
+  fetchedAt: string;
+  slug: string | null;
+  publishedAt: string | null;
+  updatedAt: string;
+}
+
+export type ClaimResult =
+  | { kind: 'claimed'; claim: ClaimRow; copied: number }
+  /** Nothing to claim: no cached lookup report of this subject and no earlier claim. */
+  | { kind: 'no_report' }
+  /** The subject is claimed by another user (defensive: one sign-in account belongs to one user). */
+  | { kind: 'taken' }
+  /** The user already claimed a different subject. */
+  | { kind: 'other_subject' };
+
+export type SelfUnblockResult = 'unblocked' | 'not_blocked' | 'not_self';
+
+export interface ClaimStore {
+  get(userId: string): ClaimRow | null;
+  /** Claims `subject` for `userId` and copies every cached lookup report of it (all years) into the claim. */
+  claim(userId: string, subject: ClaimSubject, now: string): ClaimResult;
+  /** Deletes the claim, its reports and their publications; false when there was none. */
+  unclaim(userId: string): boolean;
+  reports(userId: string): ClaimReportRow[];
+  report(userId: string, year: number): ClaimReportRow | null;
+  /** Stores a report fetched with the user's own token (the claim must exist); updates the claim's login. */
+  putOwnReport(userId: string, row: { year: number; login: string; payloadJson: string; etag: string; fetchedAt: string }, now: string): boolean;
+  /** Publishes the user's report for `year` under `slug` (kept when already published); null when no such report. */
+  publish(userId: string, year: number, slug: string, now: string): string | null;
+  /** Unpublishes; false when the report was not published. */
+  unpublish(userId: string, year: number, now: string): boolean;
+  /** The published report behind `slug`, or null. */
+  published(slug: string): { payloadJson: string; etag: string } | null;
+  /** The block on `subject`: null, `self` (lifted by the account holder) or `other` (operator or subject request). */
+  blockState(subject: ClaimSubject): 'self' | 'other' | null;
+  /** Lifts a block only when its reason is `self`. */
+  selfUnblock(subject: ClaimSubject): SelfUnblockResult;
+}
+
+const REPORT_COLUMNS = `year, source, payload_json AS payloadJson, etag, fetched_at AS fetchedAt, slug, published_at AS publishedAt,
+  updated_at AS updatedAt`;
+
+export function createClaimStore(sqlite: Database.Database): ClaimStore {
+  const getClaim = sqlite.prepare(
+    `SELECT user_id AS userId, provider, instance, external_id AS externalId, login, created_at AS createdAt FROM lookup_claim WHERE user_id = ?`,
+  );
+  const subjectOwner = sqlite.prepare('SELECT user_id AS userId FROM lookup_claim WHERE provider = ? AND instance = ? AND external_id = ?');
+  const snapshots = sqlite.prepare(
+    `SELECT year, login, payload_json AS payloadJson, etag, fetched_at AS fetchedAt FROM lookup_snapshot
+      WHERE provider = ? AND instance = ? AND external_id = ? AND scope = 'aggregate' ORDER BY fetched_at`,
+  );
+  const insertClaim = sqlite.prepare(
+    'INSERT INTO lookup_claim (user_id, provider, instance, external_id, login, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const setLogin = sqlite.prepare('UPDATE lookup_claim SET login = ? WHERE user_id = ?');
+  // A cached copy never replaces a newer one (a report the user fetched with their own token included).
+  const upsertReport = sqlite.prepare(
+    `INSERT INTO lookup_claim_report (user_id, year, source, payload_json, etag, fetched_at, updated_at)
+     VALUES (@userId, @year, @source, @payloadJson, @etag, @fetchedAt, @now)
+     ON CONFLICT (user_id, year) DO UPDATE SET source = excluded.source, payload_json = excluded.payload_json,
+       etag = excluded.etag, fetched_at = excluded.fetched_at, updated_at = excluded.updated_at
+     WHERE excluded.fetched_at > lookup_claim_report.fetched_at`,
+  );
+  const deleteClaim = sqlite.prepare('DELETE FROM lookup_claim WHERE user_id = ?');
+  const listReports = sqlite.prepare(`SELECT ${REPORT_COLUMNS} FROM lookup_claim_report WHERE user_id = ? ORDER BY year DESC`);
+  const getReport = sqlite.prepare(`SELECT ${REPORT_COLUMNS} FROM lookup_claim_report WHERE user_id = ? AND year = ?`);
+  const setSlug = sqlite.prepare(
+    `UPDATE lookup_claim_report SET slug = ?, published_at = ?, updated_at = ? WHERE user_id = ? AND year = ? AND slug IS NULL`,
+  );
+  const clearSlug = sqlite.prepare(
+    `UPDATE lookup_claim_report SET slug = NULL, published_at = NULL, updated_at = ? WHERE user_id = ? AND year = ? AND slug IS NOT NULL`,
+  );
+  const bySlug = sqlite.prepare('SELECT payload_json AS payloadJson, etag FROM lookup_claim_report WHERE slug = ? AND published_at IS NOT NULL');
+  const blockReason = sqlite.prepare('SELECT reason FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ?');
+  const deleteSelfBlock = sqlite.prepare(`DELETE FROM lookup_block WHERE provider = ? AND instance = ? AND external_id = ? AND reason = 'self'`);
+
+  const get = (userId: string): ClaimRow | null => (getClaim.get(userId) as ClaimRow | undefined) ?? null;
+
+  return {
+    get,
+    claim: (userId, subject, now) =>
+      sqlite
+        .transaction((): ClaimResult => {
+          const existing = get(userId);
+          if (existing !== null && (existing.provider !== subject.provider || existing.instance !== subject.instance || existing.externalId !== subject.externalId)) {
+            return { kind: 'other_subject' };
+          }
+          const owner = subjectOwner.get(subject.provider, subject.instance, subject.externalId) as { userId: string } | undefined;
+          if (owner !== undefined && owner.userId !== userId) return { kind: 'taken' };
+          const rows = snapshots.all(subject.provider, subject.instance, subject.externalId) as {
+            year: number;
+            login: string;
+            payloadJson: string;
+            etag: string;
+            fetchedAt: string;
+          }[];
+          if (existing === null && rows.length === 0) return { kind: 'no_report' };
+          if (existing === null) insertClaim.run(userId, subject.provider, subject.instance, subject.externalId, rows[rows.length - 1]!.login, now);
+          else if (rows.length > 0) setLogin.run(rows[rows.length - 1]!.login, userId);
+          let copied = 0;
+          for (const r of rows) {
+            copied += upsertReport.run({ userId, year: r.year, source: 'lookup', payloadJson: r.payloadJson, etag: r.etag, fetchedAt: r.fetchedAt, now }).changes;
+          }
+          return { kind: 'claimed', claim: get(userId)!, copied };
+        })
+        .immediate(),
+    unclaim: (userId) => deleteClaim.run(userId).changes > 0,
+    reports: (userId) => listReports.all(userId) as ClaimReportRow[],
+    report: (userId, year) => (getReport.get(userId, year) as ClaimReportRow | undefined) ?? null,
+    putOwnReport: (userId, row, now) =>
+      sqlite
+        .transaction(() => {
+          if (get(userId) === null) return false;
+          setLogin.run(row.login, userId);
+          upsertReport.run({ userId, year: row.year, source: 'own_token', payloadJson: row.payloadJson, etag: row.etag, fetchedAt: row.fetchedAt, now });
+          return true;
+        })
+        .immediate(),
+    publish: (userId, year, slug, now) =>
+      sqlite
+        .transaction(() => {
+          const r = getReport.get(userId, year) as ClaimReportRow | undefined;
+          if (r === undefined) return null;
+          if (r.slug !== null) return r.slug;
+          setSlug.run(slug, now, now, userId, year);
+          return slug;
+        })
+        .immediate(),
+    unpublish: (userId, year, now) => clearSlug.run(now, userId, year).changes > 0,
+    published: (slug) => (bySlug.get(slug) as { payloadJson: string; etag: string } | undefined) ?? null,
+    blockState: (s) => {
+      const r = blockReason.get(s.provider, s.instance, s.externalId) as { reason: string } | undefined;
+      return r === undefined ? null : r.reason === 'self' ? 'self' : 'other';
+    },
+    selfUnblock: (s) => {
+      const r = blockReason.get(s.provider, s.instance, s.externalId) as { reason: string } | undefined;
+      if (r === undefined) return 'not_blocked';
+      if (r.reason !== 'self') return 'not_self';
+      deleteSelfBlock.run(s.provider, s.instance, s.externalId);
+      return 'unblocked';
+    },
+  };
+}

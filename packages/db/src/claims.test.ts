@@ -1,0 +1,146 @@
+// Claim store (P2): claims are keyed by user, never move between users, survive the lookup cache's pruning, and are
+// deleted with the user; a self opt-out survives the user's deletion and only a `self` block can be lifted by them.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createClaimStore } from './claims.js';
+import { openDatabase, runMigrations, type DatabaseHandle } from './database.js';
+import { createLookupStore, type LookupSnapshotRow } from './lookup.js';
+import { deleteUserAccount } from './wipe.js';
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const c of cleanups.splice(0).reverse()) c();
+});
+
+function fresh(): DatabaseHandle {
+  const dir = mkdtempSync(join(tmpdir(), 'odw-claims-'));
+  const handle = openDatabase(join(dir, 'odw.db'));
+  runMigrations(handle.db);
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => handle.close());
+  for (const id of ['user-a', 'user-b']) {
+    handle.sqlite.prepare(`INSERT INTO "user" (id, name, email, role) VALUES (?, ?, ?, 'user')`).run(id, id, `${id}@example.test`);
+  }
+  return handle;
+}
+
+const KEY = { provider: 'example', instance: 'https://api.example.test' };
+const A = { ...KEY, externalId: '583231' };
+const B = { ...KEY, externalId: '9919' };
+const T0 = '2026-06-01T00:00:00.000Z';
+const at = (ms: number): string => new Date(Date.parse(T0) + ms).toISOString();
+const SLUG = 'AAAAAAAAAAAAAAAAAAAAAA';
+
+function snapshot(over: Partial<LookupSnapshotRow> = {}): LookupSnapshotRow {
+  return {
+    ...A,
+    year: 2026,
+    scope: 'aggregate',
+    login: 'octocat',
+    schemaVersion: 1,
+    payloadJson: '{"v":1}',
+    etag: '"abc"',
+    fetchedAt: T0,
+    freshUntil: at(6 * 3600_000),
+    staleUntil: at(24 * 3600_000),
+    ...over,
+  };
+}
+
+describe('claim store', () => {
+  it('claims only with a cached report, copies every year, and keeps the copies after the cache is pruned', () => {
+    const h = fresh();
+    const lookup = createLookupStore(h.sqlite);
+    const claims = createClaimStore(h.sqlite);
+    expect(claims.claim('user-a', A, T0)).toEqual({ kind: 'no_report' });
+    lookup.putSnapshot(snapshot());
+    lookup.putSnapshot(snapshot({ year: 2025, payloadJson: '{"v":2025}' }));
+    const r = claims.claim('user-a', A, T0);
+    expect(r).toMatchObject({ kind: 'claimed', copied: 2, claim: { userId: 'user-a', externalId: A.externalId, login: 'octocat' } });
+    lookup.prune(at(40 * 86400_000));
+    expect(h.sqlite.prepare('SELECT count(*) AS n FROM lookup_snapshot').get()).toEqual({ n: 0 });
+    expect(claims.reports('user-a').map((x) => [x.year, x.source, x.slug])).toEqual([
+      [2026, 'lookup', null],
+      [2025, 'lookup', null],
+    ]);
+  });
+
+  it('never moves a claim to another user and refuses a second subject', () => {
+    const h = fresh();
+    const lookup = createLookupStore(h.sqlite);
+    const claims = createClaimStore(h.sqlite);
+    lookup.putSnapshot(snapshot());
+    lookup.putSnapshot(snapshot({ externalId: B.externalId, login: 'example-org' }));
+    expect(claims.claim('user-a', A, T0).kind).toBe('claimed');
+    expect(claims.claim('user-b', A, T0)).toEqual({ kind: 'taken' });
+    expect(claims.claim('user-a', B, T0)).toEqual({ kind: 'other_subject' });
+    expect(claims.reports('user-b')).toEqual([]);
+    expect(claims.get('user-b')).toBeNull();
+  });
+
+  it('publishes per user and year, keeps the slug while published, and unpublishes at once', () => {
+    const h = fresh();
+    createLookupStore(h.sqlite).putSnapshot(snapshot());
+    const claims = createClaimStore(h.sqlite);
+    claims.claim('user-a', A, T0);
+    expect(claims.publish('user-b', 2026, SLUG, T0)).toBeNull();
+    expect(claims.publish('user-a', 2024, SLUG, T0)).toBeNull();
+    expect(claims.publish('user-a', 2026, SLUG, T0)).toBe(SLUG);
+    expect(claims.publish('user-a', 2026, 'BBBBBBBBBBBBBBBBBBBBBB', T0)).toBe(SLUG);
+    expect(claims.published(SLUG)).toEqual({ payloadJson: '{"v":1}', etag: '"abc"' });
+    expect(claims.unpublish('user-b', 2026, T0)).toBe(false);
+    expect(claims.unpublish('user-a', 2026, T0)).toBe(true);
+    expect(claims.published(SLUG)).toBeNull();
+  });
+
+  it('a report fetched with the own token is not replaced by an older cached copy', () => {
+    const h = fresh();
+    const lookup = createLookupStore(h.sqlite);
+    lookup.putSnapshot(snapshot());
+    const claims = createClaimStore(h.sqlite);
+    claims.claim('user-a', A, T0);
+    expect(claims.putOwnReport('user-b', { year: 2026, login: 'x', payloadJson: '{}', etag: '"z"', fetchedAt: at(1000) }, at(1000))).toBe(false);
+    expect(claims.putOwnReport('user-a', { year: 2026, login: 'octocat', payloadJson: '{"own":1}', etag: '"own"', fetchedAt: at(1000) }, at(1000))).toBe(true);
+    claims.claim('user-a', A, at(2000));
+    expect(claims.report('user-a', 2026)).toMatchObject({ source: 'own_token', payloadJson: '{"own":1}' });
+  });
+
+  it('deleting the user deletes the claim, its reports and publications, but keeps a self opt-out', () => {
+    const h = fresh();
+    const lookup = createLookupStore(h.sqlite);
+    lookup.putSnapshot(snapshot());
+    const claims = createClaimStore(h.sqlite);
+    claims.claim('user-a', A, T0);
+    claims.publish('user-a', 2026, SLUG, T0);
+    lookup.block(KEY, A.externalId, 'self', T0);
+    expect(deleteUserAccount(h, 'user-a')).toBe(true);
+    for (const t of ['lookup_claim', 'lookup_claim_report']) {
+      expect(h.sqlite.prepare(`SELECT count(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
+    }
+    expect(claims.published(SLUG)).toBeNull();
+    expect(claims.blockState(A)).toBe('self');
+  });
+
+  it('lifts only a self block', () => {
+    const h = fresh();
+    const lookup = createLookupStore(h.sqlite);
+    const claims = createClaimStore(h.sqlite);
+    expect(claims.selfUnblock(A)).toBe('not_blocked');
+    lookup.block(KEY, A.externalId, 'operator', T0);
+    expect(claims.blockState(A)).toBe('other');
+    expect(claims.selfUnblock(A)).toBe('not_self');
+    expect(lookup.isBlocked(KEY, A.externalId)).toBe(true);
+    lookup.unblock(KEY, A.externalId);
+    lookup.block(KEY, A.externalId, 'self', T0);
+    expect(claims.selfUnblock(A)).toBe('unblocked');
+    expect(lookup.isBlocked(KEY, A.externalId)).toBe(false);
+  });
+
+  it('the rebuilt block table still refuses an unknown reason', () => {
+    const h = fresh();
+    expect(() =>
+      h.sqlite.prepare('INSERT INTO lookup_block (provider, instance, external_id, reason, created_at) VALUES (?, ?, ?, ?, ?)').run('p', 'i', '1', 'other', T0),
+    ).toThrow(/CHECK/);
+  });
+});
