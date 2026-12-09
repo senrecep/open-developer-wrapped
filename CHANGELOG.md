@@ -44,7 +44,7 @@ Decisions behind each phase are recorded in the amendment sections at the end of
   delete their own account under `/api/me/*`. Their provider tokens are stored encrypted and deleted after 90 days
   without use (audit action `connection.token_revoked`). A provider callback writes an `auth.login` audit row only
   for a sign-in the server started (its state parameter names an unexpired state row; the Cookie header is not
-  consulted), at most once per sign-in; any other callback that still signs someone in gets its row after the fact, or
+  consulted), at most once per sign-in, so audit rows from unauthenticated callbacks are bounded by the sign-in start rate limit (one denied row per started sign-in); someone who learns an in-flight state can end that sign-in (accepted by design); any other callback that still signs someone in gets its row after the fact, or
   a `503 audit_unavailable` without the session cookie.
   See docs/env-reference.md, "OAuth sign-in".
 - `GET /api/owner/health` (owner only): database, migration, worker heartbeat, queue and last maintenance run status.
