@@ -4,6 +4,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { authClient, type Me } from "../../api-client";
 import { CloseIcon, MenuIcon } from "../../ui/icons";
 import { LoadingState } from "../../ui/primitives";
+import { readLookupMarker } from "../../lookup/model";
 import { SessionGate } from "../AppShell";
 import { ThemeMenu } from "./ThemeMenu";
 import "./shell.css";
@@ -18,6 +19,9 @@ const MeHomePage = lazy(() => import("../../me/MeScreens").then((m) => ({ defaul
 const MeReportPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeReportPage })));
 const MeSettingsPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.MeSettingsPage })));
 const UserPage = lazy(() => import("../../me/MeScreens").then((m) => ({ default: m.UserPage })));
+// The hosted landing page: `/` for a signed-out visitor, only when the public lookup is on.
+const LandingScreen = lazy(() => import("../../landing/LandingScreen").then((m) => ({ default: m.LandingScreen })));
+const LOOKUP_ENABLED = readLookupMarker().enabled;
 const ME_PAGES = { home: MeHomePage, report: MeReportPage, settings: MeSettingsPage, user: UserPage } as const;
 
 /** Keeps the layout chrome on screen while a route chunk loads: a quiet status line, no spinner. */
@@ -188,8 +192,17 @@ function NavDrawer({ me }: { me: Me }) {
 
 /** The working app: rail (or a top bar with a drawer below 1024px) beside the main column. */
 export function OperateLayout() {
+  const { pathname } = useLocation();
+  const landing =
+    LOOKUP_ENABLED && pathname === "/" ? (
+      <main id="main" tabIndex={-1} className="public-main">
+        <RouteSuspense>
+          <LandingScreen />
+        </RouteSuspense>
+      </main>
+    ) : undefined;
   return (
-    <SessionGate>
+    <SessionGate loggedOut={landing}>
       {(me) => (
         <div className="operate">
           <SkipLink />

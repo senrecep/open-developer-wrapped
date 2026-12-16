@@ -6,7 +6,7 @@
 //
 // Wired today: login_start / login_done (LoginScreen), report_view (a Wrapped report), share_click (image downloads
 // on the share screen), and with ODW_PUBLIC_LOOKUP=on landing_view, lookup_submit and outbound_click (the public
-// lookup pages, lookup/LookupScreens.tsx).
+// lookup pages, lookup/LookupScreens.tsx; landing_view also from the signed-out home page, landing/LandingScreen.tsx).
 
 export type AnalyticsEventName = "landing_view" | "lookup_submit" | "report_view" | "share_click" | "login_start" | "login_done" | "outbound_click";
 export type OutboundTarget = "provider" | "docs" | "repo";

@@ -9,6 +9,13 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ## [Unreleased]
 
+### Added
+
+- With `ODW_PUBLIC_LOOKUP=on`, `/` shows a landing page to a signed-out visitor instead of sending them to `/login`:
+  a username lookup, a generated sample year (labelled as a sample), what a lookup reads and keeps, sign-in when
+  `ODW_PUBLIC_SIGNUP=on`, and footer links to the privacy policy (`ODW_PRIVACY_URL`), the erasure page and the operator
+  contact. The owner still signs in at `/login`. With the lookup off, `/` behaves as before.
+
 ### Changed
 
 - `docker/compose.yaml` now passes the hosted-mode variables (`ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, the sign-in

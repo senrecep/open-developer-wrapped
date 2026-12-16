@@ -63,7 +63,7 @@ export async function injectLookupMarker(
   } = {},
 ): Promise<void> {
   await page.route(
-    (url) => url.pathname === "/lookup" || url.pathname.startsWith("/lookup/") || url.pathname === "/privacy/erasure",
+    (url) => url.pathname === "/" || url.pathname === "/lookup" || url.pathname.startsWith("/lookup/") || url.pathname === "/privacy/erasure",
     async (route: Route) => {
       if (route.request().resourceType() !== "document") return route.fallback();
       const res = await route.fetch();
