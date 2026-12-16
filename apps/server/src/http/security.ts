@@ -48,19 +48,24 @@ export const EMBED_PATH_PREFIX = '/embed/';
 /** CSP of an embed response: an image document that may load, run, frame and style nothing. */
 export const EMBED_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 
+/** CSP of the operator's privacy page (ODW_PRIVACY_FILE): static HTML and inline styles, no scripts at all. */
+export const PRIVACY_CONTENT_SECURITY_POLICY =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 /**
  * Adds the security headers to every response, including errors and 404s. HSTS only when served over https.
  * `turnstile` (public lookup with a challenge) allows the Turnstile widget in the CSP of the `/lookup` pages only;
  * absent or false, and every other path, keeps the v1.2.5 policy byte for byte.
  */
-export function securityHeaders(options: { secure: boolean; turnstile?: boolean }): MiddlewareHandler {
+export function securityHeaders(options: { secure: boolean; turnstile?: boolean; privacyPage?: boolean }): MiddlewareHandler {
   return async (c, next) => {
     await next();
     const h = c.res.headers;
     const embed = c.req.path.startsWith(EMBED_PATH_PREFIX);
     const lookupPage = c.req.path === LOOKUP_PAGE_PREFIX || c.req.path.startsWith(`${LOOKUP_PAGE_PREFIX}/`);
     const policy = options.turnstile === true && lookupPage ? TURNSTILE_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY;
-    h.set('Content-Security-Policy', embed ? EMBED_CONTENT_SECURITY_POLICY : policy);
+    const privacy = options.privacyPage === true && c.req.path === '/privacy';
+    h.set('Content-Security-Policy', embed ? EMBED_CONTENT_SECURITY_POLICY : privacy ? PRIVACY_CONTENT_SECURITY_POLICY : policy);
     h.set('X-Content-Type-Options', 'nosniff');
     h.set('Referrer-Policy', 'no-referrer');
     h.set('X-Frame-Options', 'DENY');

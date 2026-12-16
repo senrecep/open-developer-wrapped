@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { CidrError, parseCidrList } from './client-ip.js';
@@ -31,6 +32,8 @@ export interface ServerConfig {
   setupTokenPath: string;
   keyFile: string;
   webDist: string;
+  /** ODW_PRIVACY_FILE: the operator's privacy policy (HTML), read once at startup and served at GET /privacy. Present only when set. */
+  privacyHtml?: Buffer;
   logLevel: LogLevel;
   /**
    * ODW_TRUSTED_PROXIES as canonical CIDR ranges (empty: trust nothing). Only a TCP peer inside one of them may set
@@ -426,6 +429,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     setupTokenPath: join(dataDir, 'setup-token'),
     keyFile: abs(e.APP_ENCRYPTION_KEY_FILE ?? './secrets/odw.key'),
     webDist: abs(e.ODW_WEB_DIST ?? 'apps/web/dist'),
+    ...privacyFile(env),
     logLevel: logLevel as LogLevel,
     trustedProxies,
     providers,
@@ -549,6 +553,22 @@ function parseLookupPrivacy(env: NodeJS.ProcessEnv, secure: boolean): Pick<Looku
     privacyUrl = url;
   }
   return { ...(operatorContact !== undefined ? { operatorContact } : {}), ...(privacyUrl !== undefined ? { privacyUrl } : {}) };
+}
+
+const PRIVACY_FILE_MAX_BYTES = 256 * 1024;
+
+/** ODW_PRIVACY_FILE: an absolute path to an HTML file of at most 256 KiB, read once; never echoes the contents. */
+function privacyFile(env: NodeJS.ProcessEnv): { privacyHtml?: Buffer } {
+  const path = blank(env['ODW_PRIVACY_FILE'])?.trim();
+  if (path === undefined) return {};
+  if (!isAbsolute(path)) throw new ConfigError('ODW_PRIVACY_FILE must be an absolute path');
+  try {
+    if (statSync(path).size > PRIVACY_FILE_MAX_BYTES) throw new ConfigError('ODW_PRIVACY_FILE must be at most 256 KiB');
+    return { privacyHtml: readFileSync(path) };
+  } catch (err) {
+    if (err instanceof ConfigError) throw err;
+    throw new ConfigError('ODW_PRIVACY_FILE must be a readable file');
+  }
 }
 
 /** ODW_LOOKUP_QUOTA_ALARM: `off`, `N%` (1-99) or a remaining-request count; undefined when unset. */

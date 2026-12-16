@@ -28,7 +28,7 @@ export type { KeyInfo, P2Deps } from './http/api.js';
 export interface AppDeps {
   /** Card PNG renderer for the share download and the embeds (ODW_RENDER_WORKERS > 0: the worker pool). Default inline. */
   renderPng?: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => Buffer | Promise<Buffer>;
-  config: Pick<ServerConfig, 'publicOrigin' | 'secure' | 'allowedHosts' | 'webDist'> & Partial<Pick<ServerConfig, 'trustedProxies' | 'capabilities'>>;
+  config: Pick<ServerConfig, 'publicOrigin' | 'secure' | 'allowedHosts' | 'webDist'> & Partial<Pick<ServerConfig, 'trustedProxies' | 'capabilities' | 'privacyHtml'>>;
   handle: DatabaseHandle;
   auth: OdwAuth;
   /** keyId, source and path of the active master key. The key itself never reaches the HTTP layer. */
@@ -85,7 +85,7 @@ export function createApp(deps: AppDeps): Hono {
   const lanes = lookupLanes(deps.lookup);
   const firstLane = lanes[0];
   const turnstile = lanes.some((l) => l.turnstileSiteKey !== null);
-  app.use('*', securityHeaders({ secure: config.secure, ...(turnstile ? { turnstile } : {}) }));
+  app.use('*', securityHeaders({ secure: config.secure, ...(turnstile ? { turnstile } : {}), ...(config.privacyHtml !== undefined ? { privacyPage: true } : {}) }));
   app.use('*', async (c, next) => {
     const start = performance.now();
     await next();
@@ -140,6 +140,7 @@ export function createApp(deps: AppDeps): Hono {
   if (claims !== undefined) app.on(['GET', 'HEAD'], `${USER_PAGE_PREFIX}:slug`, async (c, next) => rateLimited(c, publicGuards.api, trustedProxies) ?? next());
   app.post('/_e', beaconHandler({ forwarder: deps.analytics, trustedProxies, ...(deps.clock !== undefined ? { clock: deps.clock } : {}) }));
   mountSpa(app, config.webDist, {
+    ...(config.privacyHtml !== undefined ? { privacyHtml: config.privacyHtml } : {}),
     analytics: deps.analytics !== undefined,
     ...(firstLane !== undefined
       ? {
