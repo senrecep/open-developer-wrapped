@@ -55,3 +55,31 @@ describe('lookup report paths with a dot in the login', () => {
     expect((await off.request(`/lookup/${GITLAB.provider}/octocat`)).status).toBe(200);
   });
 });
+
+describe('ODW_PRIVACY_FILE: GET /privacy', () => {
+  const html = Buffer.from('<!doctype html><html><body><h1>Policy for example.org</h1></body></html>');
+  const privacyApp = (privacyHtml?: Buffer): Hono => {
+    const a = new Hono();
+    mountSpa(a, dist, privacyHtml !== undefined ? { privacyHtml } : {});
+    return a;
+  };
+
+  it('set: the file bytes as html with a short public cache; HEAD too', async () => {
+    const a = privacyApp(html);
+    const res = await a.request('/privacy');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(Buffer.from(await res.arrayBuffer()).equals(html)).toBe(true);
+    expect((await a.request('/privacy', { method: 'HEAD' })).status).toBe(200);
+  });
+
+  it('/privacy/erasure still goes to the SPA; unset: /privacy is the SPA fallback as before', async () => {
+    const res = await privacyApp(html).request('/privacy/erasure');
+    expect(await res.text()).toContain('<title>t</title>');
+    const unset = await privacyApp().request('/privacy');
+    expect(unset.status).toBe(200);
+    expect(unset.headers.get('cache-control')).toBe('no-cache');
+    expect(await unset.text()).toContain('<title>t</title>');
+  });
+});

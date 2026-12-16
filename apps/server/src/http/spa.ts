@@ -38,6 +38,8 @@ export interface PublicPageMeta {
 }
 
 export interface SpaOptions {
+  /** ODW_PRIVACY_FILE: served as `GET /privacy` (exact path) before the SPA; absent: `/privacy` is a client route as before. */
+  privacyHtml?: Buffer;
   /** Meta of the live public page `/p/:slug`, or undefined when the slug is not live (404 with generic meta). */
   publicPageMeta?: (slug: string) => PublicPageMeta | undefined;
   /**
@@ -191,6 +193,11 @@ export function mountSpa(app: Hono, webDist: string, options: SpaOptions = {}): 
     return signIn !== undefined ? withHeadTag(marked, signInMeta(signIn)) : marked;
   };
   const marks = options.analytics === true || lookup !== undefined || signIn !== undefined;
+
+  if (options.privacyHtml !== undefined) {
+    const body = new Uint8Array(options.privacyHtml);
+    app.on(['GET', 'HEAD'], '/privacy', (c) => c.body(body, 200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' }));
+  }
 
   app.on(['GET', 'HEAD'], '*', async (c, next) => {
     if (isHiddenPath(c.req.path)) return c.text('Not Found', 404);

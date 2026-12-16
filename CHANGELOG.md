@@ -11,6 +11,8 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Added
 
+- `ODW_PRIVACY_FILE`: an operator-supplied HTML privacy policy, read at startup and served at `GET /privacy` with a
+  script-free Content-Security-Policy. It works with or without `ODW_PUBLIC_LOOKUP`; unset, `/privacy` behaves as before.
 - With `ODW_PUBLIC_LOOKUP=on`, `/` shows a landing page to a signed-out visitor instead of sending them to `/login`:
   a username lookup, a generated sample year (labelled as a sample), what a lookup reads and keeps, sign-in when
   `ODW_PUBLIC_SIGNUP=on`, and footer links to the privacy policy (`ODW_PRIVACY_URL`), the erasure page and the operator

@@ -2,6 +2,7 @@
 // screens), API successes and errors, and the health check.
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADMIN, createLifecycleHarness, type LifecycleHarness } from '../test-support/lifecycle.js';
 import {
@@ -11,6 +12,8 @@ import {
   HSTS,
   NUMBER_FLOW_STYLE_HASH,
   PERMISSIONS_POLICY,
+  PRIVACY_CONTENT_SECURITY_POLICY,
+  securityHeaders,
 } from './security.js';
 
 let h: LifecycleHarness;
@@ -109,5 +112,22 @@ describe('security headers', () => {
     } finally {
       secure.close();
     }
+  });
+});
+
+describe('securityHeaders: operator privacy page', () => {
+  const build = (privacyPage: boolean) => {
+    const a = new Hono();
+    a.use('*', securityHeaders({ secure: false, privacyPage }));
+    a.get('*', (c) => c.text('ok'));
+    return a;
+  };
+
+  it('only /privacy gets the script-free policy, and only when the page is on', async () => {
+    const on = build(true);
+    expect((await on.request('/privacy')).headers.get('content-security-policy')).toBe(PRIVACY_CONTENT_SECURITY_POLICY);
+    expect((await on.request('/privacy/erasure')).headers.get('content-security-policy')).toBe(CONTENT_SECURITY_POLICY);
+    expect((await build(false).request('/privacy')).headers.get('content-security-policy')).toBe(CONTENT_SECURITY_POLICY);
+    expect((await on.request('/privacy')).headers.get('x-content-type-options')).toBe('nosniff');
   });
 });

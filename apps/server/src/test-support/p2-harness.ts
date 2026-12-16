@@ -39,6 +39,8 @@ export const TEST_DEPS_SDK: DepsFactorySdk = {
 };
 
 export interface P2HarnessOptions {
+  /** ODW_PRIVACY_FILE contents, served at GET /privacy. Default: none. */
+  privacyHtml?: Buffer;
   /**
    * Keyring of the credential source. Default: none — sealing a credential throws and opening one fails as an unknown
    * key. Tests that never store credentials leave it out, so they need not import the secrets module (rule R11).
@@ -215,7 +217,7 @@ export function createP2Harness(o: P2HarnessOptions = {}): P2Harness {
   const lookup = o.lookup?.({ handle, audit, logger, clock });
   const app = createApp({
     ...(lookup !== undefined ? { lookup } : {}),
-    config: { publicOrigin: origin, secure: false, allowedHosts: [new URL(origin).host], webDist },
+    config: { publicOrigin: origin, secure: false, allowedHosts: [new URL(origin).host], webDist, ...(o.privacyHtml !== undefined ? { privacyHtml: o.privacyHtml } : {}) },
     handle,
     auth,
     keyInfo: { keyId: 'kid-test-01', source: 'file', path: '/secrets/odw.key' },
