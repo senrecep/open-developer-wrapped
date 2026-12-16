@@ -15,15 +15,16 @@ export function useSession(): Me | null {
 
 /**
  * Redirects to /setup or /login when needed, then renders `children(me)`. Inside another gate (the layout's), it
- * reuses that gate's `me` and renders at once.
+ * reuses that gate's `me` and renders at once. `loggedOut`, when given, is shown to a signed-out visitor in place of
+ * the /login redirect (the hosted landing page on `/`); setup still comes first.
  */
-export function SessionGate({ children }: { children: (me: Me) => ReactNode }) {
+export function SessionGate({ children, loggedOut }: { children: (me: Me) => ReactNode; loggedOut?: ReactNode }) {
   const outer = useContext(SessionContext);
   if (outer) return <>{children(outer)}</>;
-  return <SessionLoader>{children}</SessionLoader>;
+  return <SessionLoader loggedOut={loggedOut}>{children}</SessionLoader>;
 }
 
-function SessionLoader({ children }: { children: (me: Me) => ReactNode }) {
+function SessionLoader({ children, loggedOut }: { children: (me: Me) => ReactNode; loggedOut?: ReactNode }) {
   const state = useAsync(async () => {
     const status = await api.setupStatus();
     if (!status.setupComplete) return { redirect: "/setup" as const };
@@ -38,6 +39,7 @@ function SessionLoader({ children }: { children: (me: Me) => ReactNode }) {
   }, []);
   if (state.status === "loading") return <LoadingState />;
   if (state.status === "error") return <p role="alert" className="error">Could not load your session.</p>;
+  if ("redirect" in state.value && state.value.redirect === "/login" && loggedOut !== undefined) return <>{loggedOut}</>;
   if ("redirect" in state.value) return <Navigate to={state.value.redirect} replace />;
   const me = state.value.me;
   return <SessionContext.Provider value={me}>{children(me)}</SessionContext.Provider>;

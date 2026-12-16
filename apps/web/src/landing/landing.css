@@ -1,0 +1,112 @@
+/* Hosted landing page (`/` signed out, ODW_PUBLIC_LOOKUP=on): a survey reading slip. Tokens only; both themes come
+   from tokens.css. Motion is one moment (the sample strip filling week by week), off when motion is reduced. */
+
+.landing { display: grid; gap: var(--space-6); min-width: 0; }
+.landing-wordmark:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius); }
+
+/* The slip: the title on the left, lede and lookup line on the right (7/5), then the sample year across the full
+   measure: 53 weeks in a 5-column cell are 9px squares and stop reading as a year. */
+.landing-slip {
+  display: grid; gap: var(--space-5);
+  padding: var(--space-5) 0 var(--space-4); border-bottom: var(--hairline) solid var(--rule);
+}
+@media (max-width: 1023.98px) { .landing-slip { padding-top: var(--space-4); } }
+.landing-slip-text { display: grid; gap: var(--space-4); min-width: 0; }
+@media (min-width: 1024px) {
+  .landing-slip-text { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: var(--space-5); align-items: end; }
+  .landing-slip-text > .landing-title { grid-column: 1; grid-row: 1 / span 3; align-self: end; }
+  .landing-slip-text > :not(.landing-title) { grid-column: 2; }
+}
+.landing-title {
+  margin: 0; font-family: var(--font-display); font-size: var(--text-display); font-weight: 600; line-height: 1.04;
+  letter-spacing: -0.02em; text-wrap: balance; max-width: 16ch;
+}
+.landing-lede { margin: 0; max-width: 58ch; color: var(--ink-2); font-size: var(--text-body); line-height: 1.6; }
+
+/* The lookup line: a ruled form row, the label above the rule, the action at its end. */
+.landing-line {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: end; gap: 0 var(--space-3);
+  border-bottom: 2px solid var(--rule); padding-bottom: var(--space-2);
+}
+.landing-line:not(:has(.landing-line-host)) { grid-template-columns: minmax(0, 1fr) auto; }
+.landing-line-field { display: grid; gap: var(--space-1); min-width: 0; }
+.landing-line-field label {
+  font-family: var(--font-mono); font-size: var(--text-label); letter-spacing: var(--tracking-label);
+  text-transform: uppercase; color: var(--ink-2);
+}
+.landing-line-field input, .landing-line-field select {
+  min-height: var(--touch); border: 0; background: transparent; padding: 0; color: var(--ink);
+  font-family: var(--font-mono); font-size: var(--text-title);
+}
+.landing-line-field select { padding-right: var(--space-2); cursor: pointer; }
+.landing-line-field input::placeholder { color: var(--ink-2); opacity: 0.7; }
+.landing-line-field input:focus-visible, .landing-line-field select:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 4px; border-radius: var(--radius);
+}
+.landing-line-go { white-space: nowrap; }
+.landing-line-error { grid-column: 1 / -1; margin: var(--space-2) 0 0; color: var(--danger); font-weight: 600; }
+.landing-line-note { margin: 0; color: var(--ink-2); font-size: var(--text-small); }
+@media (max-width: 639.98px) {
+  /* Stacked: the rule belongs to the field, not under the button. */
+  .landing-line, .landing-line:not(:has(.landing-line-host)) { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); border-bottom: 0; padding-bottom: 0; }
+  .landing-line-field { border-bottom: 2px solid var(--rule); }
+  .landing-line-go { width: 100%; }
+}
+
+/* The sample year. */
+.landing-sample { margin: 0; display: grid; gap: var(--space-2); min-width: 0; }
+.landing-strip { display: block; width: 100%; height: auto; }
+.landing-cell { rx: 1px; }
+.landing-cell.l0 { fill: var(--ramp-0); }
+.landing-cell.l1 { fill: var(--ramp-1); }
+.landing-cell.l2 { fill: var(--ramp-2); }
+.landing-cell.l3 { fill: var(--ramp-3); }
+.landing-cell.l4 { fill: var(--ramp-4); }
+.landing-cell.is-record { fill: var(--record); }
+.landing-sample-caption { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; color: var(--ink-2); font-size: var(--text-small); }
+.landing-sample-tag {
+  font-family: var(--font-mono); font-size: var(--text-label); letter-spacing: var(--tracking-label); text-transform: uppercase;
+  color: var(--ink); border: var(--hairline) solid var(--rule); border-radius: var(--radius); padding: 0 var(--space-1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Fills one week per step, left to right, once. */
+  .landing-strip { animation: landing-fill 1.6s steps(53, end) 0.2s both; }
+}
+@keyframes landing-fill {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+/* What a lookup reads: ruled rows, a mono label and the reading. */
+.landing-readings { display: grid; gap: var(--space-3); }
+.landing-h2 { margin: 0; font-family: var(--font-display); font-size: var(--text-title); font-weight: 600; }
+.landing-rows { margin: 0; display: grid; border-top: var(--hairline) solid var(--rule); }
+.landing-row {
+  display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--space-3); align-items: baseline;
+  padding: var(--space-3) 0; border-bottom: var(--hairline) solid var(--rule-soft);
+}
+@media (max-width: 639.98px) { .landing-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); } }
+.landing-row dt {
+  display: flex; align-items: center; gap: var(--space-2);
+  font-family: var(--font-mono); font-size: var(--text-label); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--ink-2);
+}
+.landing-row dd { margin: 0; max-width: 70ch; }
+.landing-row dd a { color: var(--accent); text-underline-offset: 3px; }
+/* Row keys: hatch for what is not collected, ochre for partial, as on every report. */
+.landing-row.is-hatched dt::before, .landing-row.is-partial dt::before {
+  content: ""; flex: none; width: 12px; height: 12px; border-radius: var(--radius);
+}
+.landing-row.is-hatched dt::before {
+  background-color: var(--hatch-a); border: var(--hairline) solid var(--ink-2);
+  background-image: repeating-linear-gradient(135deg, var(--ink-2) 0 1.5px, var(--hatch-a) 1.5px 4px);
+}
+.landing-row.is-partial dt::before { background: var(--partial); }
+
+/* Your own year (sign-in on). */
+.landing-own { display: grid; gap: var(--space-3); justify-items: start; }
+.landing-own-text { margin: 0; max-width: 62ch; }
+
+.landing-footer { border-top: var(--hairline) solid var(--rule); padding-top: var(--space-3); }
+.landing-footer-links { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin: 0; padding: 0; list-style: none; font-size: var(--text-small); }
+.landing-footer-links a { color: var(--ink-2); text-underline-offset: 3px; display: inline-flex; min-height: var(--touch); align-items: center; }
+.landing-footer-links a:hover { color: var(--ink); }
