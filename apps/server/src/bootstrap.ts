@@ -39,7 +39,15 @@ import { createMaintenance, type Maintenance } from './jobs/maintenance.js';
 import { MaintenanceLock } from './jobs/maintenance-lock.js';
 import { createScheduler } from './jobs/scheduler.js';
 import { createRedactingLogger, type Logger } from './logger.js';
-import { bitbucketSignInConfig, connectionInstanceChanged, loadProviderRegistry, loginTokenRefreshClients, socialProvidersConfig, type ProviderClientConfig } from './providers.js';
+import {
+  bitbucketSignInConfig,
+  connectionInstanceChanged,
+  loadProviderRegistry,
+  loginTokenRefreshClients,
+  providerDisplayLabel,
+  socialProvidersConfig,
+  type ProviderClientConfig,
+} from './providers.js';
 import { bootstrapKeys, deriveSessionSecret, oauthTokenCipher } from './secrets/index.js';
 import { removeIfExists, SetupToken } from './setup-token.js';
 
@@ -534,20 +542,41 @@ export async function startServer(
             logger: logger.child({ component: 'oauth_tokens' }),
           })
         : undefined;
+    // ODW_PUBLIC_LOOKUP=on without ODW_PRIVACY_FILE: the built-in policy at /privacy, rendered once from the operator's
+    // env and the features that are on; the erasure and landing pages then link to it unless ODW_PRIVACY_URL is set.
+    const lc = lookup !== undefined ? options.lookup : undefined;
+    const builtInPrivacy =
+      lc !== undefined && config.privacyHtml === undefined
+        ? Buffer.from(
+            (await import('./http/privacy-page.js')).renderPrivacyPage({
+              publicOrigin: config.publicOrigin,
+              ...(lc.operatorName !== undefined ? { operatorName: lc.operatorName } : {}),
+              ...(lc.operatorContact !== undefined ? { operatorContact: lc.operatorContact } : {}),
+              signInProviders: (auth?.socialProviderIds ?? []).map(providerDisplayLabel),
+              gitlab: lc.gitlab === true,
+              bitbucket: lc.bitbucket !== undefined,
+              turnstile: lc.turnstile !== null,
+              analytics: analytics !== undefined,
+              auditRawIp: config.capabilities.auditRawIp,
+              backupRetentionDays: config.backupDir !== null ? config.backupRetentionDays : null,
+            }),
+          )
+        : undefined;
+    const privacyUrl = lc?.privacyUrl ?? (builtInPrivacy !== undefined ? `${config.publicOrigin}/privacy` : undefined);
     const app = createApp({
       ...(lookup !== undefined ? { lookup } : {}),
       ...(ownLookup.length > 0 ? { ownLookup } : {}),
-      ...(lookup !== undefined && (options.lookup?.operatorContact !== undefined || options.lookup?.privacyUrl !== undefined)
+      ...(lc !== undefined && (lc.operatorContact !== undefined || privacyUrl !== undefined)
         ? {
             lookupPrivacy: {
-              ...(options.lookup.operatorContact !== undefined ? { operatorContact: options.lookup.operatorContact } : {}),
-              ...(options.lookup.privacyUrl !== undefined ? { privacyUrl: options.lookup.privacyUrl } : {}),
+              ...(lc.operatorContact !== undefined ? { operatorContact: lc.operatorContact } : {}),
+              ...(privacyUrl !== undefined ? { privacyUrl } : {}),
             },
           }
         : {}),
       ...(loginTokens !== undefined ? { readOwnToken: (userId: string, providerId: string) => loginTokens.get(userId, providerId) } : {}),
       ...(renderPool !== undefined ? { renderPng: (svg: string, opts: { width: number; provenance: { generatedAt: string; period: string } }) => renderPool.render(svg, opts) } : {}),
-      config,
+      config: builtInPrivacy !== undefined ? { ...config, privacyHtml: builtInPrivacy } : config,
       handle,
       auth,
       keyInfo: { keyId: keys.active.keyId, source: keys.source, path: keys.path },

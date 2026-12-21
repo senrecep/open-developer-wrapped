@@ -12,10 +12,13 @@ import { LOOKUP_USER_AGENT, startServer, type RunningServer } from '../bootstrap
 import { ConfigError, loadConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { lookupUserBody, SYNTHETIC_LOOKUP_TOKEN } from '../test-support/fixtures/lookup.js';
+import { PRIVACY_CONTENT_SECURITY_POLICY } from '../http/security.js';
 import { createTestWiring } from '../test-support/wiring.js';
 import { loadLookupConfig } from './config.js';
 
 const INDEX = '<!doctype html><html><head><title>ODW</title></head><body><div id="root"></div></body></html>';
+/** The lookup marker with only the default privacy link: the built-in /privacy page of the instance. */
+const DEFAULT_MARKER = '<meta name="odw-lookup" content="on" data-privacy-url="http://localhost:3000/privacy" />';
 const P = LOOKUP_PROVIDER.provider;
 const BB = BITBUCKET.provider;
 let dir: string;
@@ -83,7 +86,7 @@ describe('public lookup wiring', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(lookupUserBody(), { status: 200, headers: { 'content-type': 'application/json' } }));
     const s = await boot({ ODW_PUBLIC_LOOKUP: 'on', ODW_TURNSTILE: 'off', ODW_GITHUB_LOOKUP_TOKEN: SYNTHETIC_LOOKUP_TOKEN }, true);
     const page = await get(s.port, '/lookup');
-    expect(page.text).toContain('<meta name="odw-lookup" content="on" />');
+    expect(page.text).toContain(DEFAULT_MARKER);
     expect(page.text).not.toContain(SYNTHETIC_LOOKUP_TOKEN);
     expect(page.headers['x-robots-tag']).toBe('noindex');
 
@@ -134,12 +137,55 @@ describe('public lookup wiring', () => {
     const page = await get(s.port, '/login');
     expect(page.text).toMatch(new RegExp(`<meta name="odw-sign-in" content="on" data-providers="[^"]*${BB}`));
     // The lookup marker names no Bitbucket lane: there is no lookup by username.
-    expect(page.text).toContain('<meta name="odw-lookup" content="on" />');
+    expect(page.text).toContain(DEFAULT_MARKER);
     expect((await get(s.port, `/api/lookup/${BB}/octocat`)).status).toBe(404);
     // The route exists behind the signed-in guard.
     expect((await get(s.port, generate, 'POST', '{}')).status).toBe(401);
     expect((await get(s.port, '/api/me/report-jobs/AAAAAAAAAAAAAAAAAAAAAA')).status).toBe(401);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(lines.join('\n')).not.toContain(secret);
+  });
+});
+
+describe('built-in privacy policy (ODW_PUBLIC_LOOKUP=on without ODW_PRIVACY_FILE)', () => {
+  const on = { ODW_PUBLIC_LOOKUP: 'on', ODW_TURNSTILE: 'off', ODW_GITHUB_LOOKUP_TOKEN: SYNTHETIC_LOOKUP_TOKEN };
+
+  it('serves the rendered page with the operator env escaped, the script-free CSP, and links it from the marker', async () => {
+    const s = await boot({ ...on, ODW_OPERATOR_NAME: 'Octo <Cat> & Co', ODW_OPERATOR_CONTACT: 'privacy@example.org' }, true);
+    const page = await get(s.port, '/privacy');
+    expect(page.status).toBe(200);
+    expect(page.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(page.headers['content-security-policy']).toBe(PRIVACY_CONTENT_SECURITY_POLICY);
+    expect(page.text).toContain('run by Octo &lt;Cat&gt; &amp; Co');
+    expect(page.text).toContain('<a href="mailto:privacy@example.org">privacy@example.org</a>');
+    expect(page.text).toContain('<a href="http://localhost:3000/privacy/erasure">');
+    expect(page.text).not.toMatch(/<script/i);
+    const erasure = await get(s.port, '/privacy/erasure');
+    expect(erasure.text).toContain('data-privacy-url="http://localhost:3000/privacy"');
+    expect(erasure.headers['content-security-policy']).not.toBe(PRIVACY_CONTENT_SECURITY_POLICY);
+  });
+
+  it('ODW_PRIVACY_URL set: the marker keeps it, the built-in page is still served', async () => {
+    const s = await boot({ ...on, ODW_PRIVACY_URL: 'https://example.org/privacy' }, true);
+    expect((await get(s.port, '/privacy/erasure')).text).toContain('data-privacy-url="https://example.org/privacy"');
+    expect((await get(s.port, '/privacy')).text).toContain('<h1>Privacy policy</h1>');
+  });
+
+  it('ODW_PRIVACY_FILE wins over the built-in page', async () => {
+    const file = join(dir, 'policy.html');
+    writeFileSync(file, '<p>operator file</p>');
+    const s = await boot({ ...on, ODW_PRIVACY_FILE: file }, true);
+    const page = await get(s.port, '/privacy');
+    expect(page.text).toBe('<p>operator file</p>');
+    expect(page.headers['content-security-policy']).toBe(PRIVACY_CONTENT_SECURITY_POLICY);
+    // The file route never set a default link: the marker is as before.
+    expect((await get(s.port, '/privacy/erasure')).text).toContain('<meta name="odw-lookup" content="on" />');
+  });
+
+  it('lookup off: /privacy stays the SPA fallback', async () => {
+    const s = await boot({ ODW_OPERATOR_NAME: 'Example Operator' });
+    const page = await get(s.port, '/privacy');
+    expect(page.text).toBe(INDEX);
+    expect(page.headers['content-security-policy']).not.toBe(PRIVACY_CONTENT_SECURITY_POLICY);
   });
 });
