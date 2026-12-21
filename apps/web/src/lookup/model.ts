@@ -1,7 +1,7 @@
 // Public lookup (ODW_PUBLIC_LOOKUP) in the browser: pure helpers. The server marks every page with
 // `<meta name="odw-lookup" content="on" [data-turnstile-sitekey="...">]` only when the lookup is on; without the
 // marker (the self-host default) the /lookup routes do not exist and nothing here runs.
-import type { LookupUnavailableMetric } from "@odw/reports";
+import type { HeatmapModel, LookupUnavailableMetric } from "@odw/reports";
 
 export interface LookupMarker {
   enabled: boolean;
@@ -180,7 +180,7 @@ export function repoCoverageBadge(c: { partial: boolean; repositoriesRead: numbe
 }
 
 type Level = 0 | 1 | 2 | 3 | 4;
-type HeatDay = { date: string; count: number; level: Level } | null;
+type HeatDay = HeatmapModel["weeks"][number][number];
 const DAY_MS = 86_400_000;
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -213,7 +213,7 @@ export function lookupCalendarWeeks(
     weeks.push(
       Array.from({ length: 7 }, (_, i) => {
         const ms = ws + i * DAY_MS;
-        const date = isoDay(ms);
+        const date = isoDay(ms) as NonNullable<HeatDay>["date"];
         if (ms < jan1 || ms >= yearEnd || date < dataStart || date >= endExclusive) return null;
         const count = counts.get(date) ?? 0;
         return { date, count, level: level(count) };
