@@ -471,7 +471,7 @@ export function LookupReport({ report, stale, ownToken = false }: { report: Look
         <LookupCalendar report={report} dataStart={report.period.start} />
       </InstrumentPanel>
 
-      <LookupMonthly report={report} title="Contributions by month" valueLabel="Contributions" />
+      <LookupMonthly report={report} dataStart={report.period.start} title="Contributions by month" valueLabel="Contributions" />
 
       <InstrumentPanel title={`${name}'s own counts`} meta={<span className="num">{report.year}</span>}>
         <ReadingRow label={`${name}'s counts`}>
@@ -548,11 +548,11 @@ function LookupCalendar({ report, dataStart }: { report: LookupViewModel; dataSt
 }
 
 /** Twelve monthly bars with the mean of the elapsed months as "normal"; months still to come are hatched. */
-function LookupMonthly({ report, title, valueLabel }: { report: LookupViewModel; title: string; valueLabel: string }) {
+function LookupMonthly({ report, dataStart, title, valueLabel }: { report: LookupViewModel; dataStart: string; title: string; valueLabel: string }) {
   const [ref, width] = useWidth<HTMLDivElement>(720);
-  const m = useMemo(() => lookupMonthlyPoints(report.year, report.contributions.byMonth, report.period.endExclusive), [report]);
+  const m = useMemo(() => lookupMonthlyPoints(report.year, report.contributions.byMonth, dataStart, report.period.endExclusive), [report, dataStart]);
   return (
-    <InstrumentPanel title={title} meta={<span className="num">normal = {NUMBER.format(Math.round(m.normal))}/mo</span>}>
+    <InstrumentPanel title={title}>
       <div className="monthly-container" ref={ref}>
         <MonthlyChart title={title} points={m.points} normal={m.normal} width={width} valueLabel={valueLabel} />
       </div>
@@ -671,7 +671,7 @@ function EventsReport({ report, basis, stale, ownToken }: { report: LookupViewMo
             <LookupCalendar report={report} dataStart={basis.coverageStart ?? report.period.start} />
           </InstrumentPanel>
 
-          <LookupMonthly report={report} title="Public events by month" valueLabel="Events" />
+          <LookupMonthly report={report} dataStart={basis.coverageStart ?? report.period.start} title="Public events by month" valueLabel="Events" />
 
           <InstrumentPanel title="Counted from public events" meta={<span className="num">{report.year}</span>}>
             <ReadingRow label="Counts from public events">

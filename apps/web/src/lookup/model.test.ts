@@ -173,11 +173,16 @@ describe("lookup charts", () => {
   });
 
   it("marks elapsed months, the record month and the normal", () => {
-    const m = lookupMonthlyPoints(2026, [{ month: "2026-01", count: 2 }, { month: "2026-02", count: 6 }, { month: "2026-04", count: 9 }], "2026-03-15");
+    const m = lookupMonthlyPoints(2026, [{ month: "2026-01", count: 2 }, { month: "2026-02", count: 6 }, { month: "2026-04", count: 9 }], "2026-01-01", "2026-03-15");
     expect(m.points.map((p) => p.elapsed).filter(Boolean)).toHaveLength(3);
     expect(m.points.find((p) => p.record)?.month).toBe("2026-02");
     expect(m.total).toBe(8);
     expect(m.normal).toBeCloseTo(8 / 3);
-    expect(lookupMonthlyPoints(2026, [], "2027-01-01").points.some((p) => p.record)).toBe(false);
+    expect(lookupMonthlyPoints(2026, [], "2026-01-01", "2027-01-01").points.some((p) => p.record)).toBe(false);
+    // Data read from September: earlier months get no bar and do not pull the normal down.
+    const late = lookupMonthlyPoints(2026, [{ month: "2026-01", count: 0 }, { month: "2026-09", count: 30 }, { month: "2026-10", count: 30 }], "2026-09-12", "2026-11-01");
+    expect(late.points.map((p) => p.month)).toEqual(["2026-09", "2026-10", "2026-11", "2026-12"]);
+    expect(late.normal).toBe(30);
+    expect(lookupCalendarWeeks(2028, [], "2028-01-01", "2029-01-01")).toHaveLength(54);
   });
 });

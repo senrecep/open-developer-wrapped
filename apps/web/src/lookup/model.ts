@@ -240,12 +240,20 @@ export function longestRun(daily: ReadonlyArray<{ date: string; count: number }>
 const SHORT_MONTH = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
 
 /**
- * Twelve monthly bars: a month is elapsed once it has started before `endExclusive`; the record is the busiest
- * elapsed month (none when all are zero); normal is the mean of elapsed months.
+ * Monthly bars from the month of `dataStart` (earlier months were never read, so they get no bar) to December:
+ * a month is elapsed once it has started before `endExclusive`; the record is the busiest elapsed month (none
+ * when all are zero); normal is the mean of elapsed months.
  */
-export function lookupMonthlyPoints(year: number, byMonth: ReadonlyArray<{ month: string; count: number }>, endExclusive: string) {
+export function lookupMonthlyPoints(
+  year: number,
+  byMonth: ReadonlyArray<{ month: string; count: number }>,
+  dataStart: string,
+  endExclusive: string,
+) {
   const counts = new Map(byMonth.map((m) => [m.month, m.count]));
-  const points = Array.from({ length: 12 }, (_, m) => {
+  const first = dataStart.slice(0, 4) === String(year) ? Number(dataStart.slice(5, 7)) - 1 : 0;
+  const points = Array.from({ length: 12 - first }, (_, i) => {
+    const m = first + i;
     const month = `${year}-${String(m + 1).padStart(2, "0")}`;
     return { month, label: SHORT_MONTH.format(Date.UTC(year, m, 1)), value: counts.get(month) ?? 0, elapsed: `${month}-01` < endExclusive, record: false };
   });
