@@ -68,7 +68,7 @@ export function renderPrivacyPage(p: PrivacyPageInput): string {
     ...(signIn
       ? [
           [
-            'Account of a signed-in user: provider account id, display name, encrypted access and refresh tokens, sessions; claimed and own reports',
+            'Account of a signed-in user: provider account id, display name, encrypted access and refresh tokens, sessions; claimed and own reports. A report the user publishes is public at its link until they unpublish it.',
             'Signed-in users',
             'Sign-in and their own reports',
             `Until the user deletes the account. Tokens unused for ${UNUSED_TOKEN_DAYS} days are deleted.`,
@@ -76,15 +76,15 @@ export function renderPrivacyPage(p: PrivacyPageInput): string {
         ]
       : []),
     [
-      'Audit records: time, action, outcome, account id, request id, a coarse client class, a keyed hash of the IP address',
-      'Visitors and users',
+      'Audit records: time, action, outcome, the account id of a signed-in user or of the developer looked up, request id, a coarse client class, a keyed hash of the IP address',
+      'Visitors, users and developers who are looked up',
       'Security and abuse prevention',
       `${AUDIT_RETENTION_MONTHS} months.`,
     ],
     ...(p.auditRawIp ? [['Raw IP address in the audit records', 'Visitors and users', 'Abuse investigation', `${AUDIT_RAW_IP_RETENTION_DAYS} days.`]] : []),
     ['Rate-limit counters: a keyed hash of the IP address', 'Visitors', 'Limit lookups per address per day', 'One day.'],
     ...(p.analytics
-      ? [['Usage events: an event name only, sent by the server without the IP address, browser string or page address', 'Visitors', 'Count how the service is used', 'As kept by the analytics service.']]
+      ? [['Usage events: an event name and, for some events, the kind of link or provider involved, sent by the server without the IP address, browser string or page address', 'Visitors', 'Count how the service is used', 'As kept by the analytics service.']]
       : []),
     ...(p.backupRetentionDays !== null
       ? [['Database backups', 'All of the above', 'Recovery after a failure', `The last ${p.backupRetentionDays} backups (at most one per day).`]]
@@ -96,7 +96,7 @@ export function renderPrivacyPage(p: PrivacyPageInput): string {
     ...hosts.map((h) => `<li>${h}: the service reads public activity with read-only requests from its own server, so your IP address is not sent; nothing is written.</li>`),
     ...(p.bitbucket ? ['<li>Bitbucket Cloud: only a signed-in user\'s own account, read with their own read-only access. Other Bitbucket accounts cannot be looked up.</li>'] : []),
     ...(signIn ? [`<li>Sign-in providers (${p.signInProviders.map(escapeHtml).join(', ')}): signing in uses OAuth, so the provider learns that you signed in to this instance.</li>`] : []),
-    ...(p.turnstile ? ['<li>Cloudflare Turnstile: the lookup page loads a bot check from Cloudflare, and this server sends Cloudflare the challenge token.</li>'] : []),
+    ...(p.turnstile ? ['<li>Cloudflare Turnstile: the lookup page loads a bot check from Cloudflare, and Cloudflare receives your IP address and browser data from it. This server sends Cloudflare only the challenge token.</li>'] : []),
     ...(p.analytics ? ['<li>The analytics service chosen by the operator: receives the usage events above from this server.</li>'] : []),
   ];
 

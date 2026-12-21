@@ -552,7 +552,8 @@ export async function startServer(
               publicOrigin: config.publicOrigin,
               ...(lc.operatorName !== undefined ? { operatorName: lc.operatorName } : {}),
               ...(lc.operatorContact !== undefined ? { operatorContact: lc.operatorContact } : {}),
-              signInProviders: (auth?.socialProviderIds ?? []).map(providerDisplayLabel),
+              // Visitors can sign in only with public signup on; otherwise the providers serve the owner alone.
+              signInProviders: config.capabilities.publicSignup ? (auth?.socialProviderIds ?? []).map(providerDisplayLabel) : [],
               gitlab: lc.gitlab === true,
               bitbucket: lc.bitbucket !== undefined,
               turnstile: lc.turnstile !== null,

@@ -165,6 +165,14 @@ describe('built-in privacy policy (ODW_PUBLIC_LOOKUP=on without ODW_PRIVACY_FILE
     expect(erasure.headers['content-security-policy']).not.toBe(PRIVACY_CONTENT_SECURITY_POLICY);
   });
 
+  it('names sign-in providers only when visitors can sign up', async () => {
+    const login = { ...on, ODW_BITBUCKET_LOOKUP: 'on', ODW_BITBUCKET_LOGIN_CLIENT_ID: 'bb-consumer-key', ODW_BITBUCKET_LOGIN_CLIENT_SECRET: ['bb', 'synthetic', 'secret'].join('-') };
+    const owner = await boot(login, true);
+    expect((await get(owner.port, '/privacy')).text).not.toContain('Sign-in providers');
+    const open = await boot({ ...login, ODW_PUBLIC_SIGNUP: 'on' }, true);
+    expect((await get(open.port, '/privacy')).text).toContain('Sign-in providers');
+  });
+
   it('ODW_PRIVACY_URL set: the marker keeps it, the built-in page is still served', async () => {
     const s = await boot({ ...on, ODW_PRIVACY_URL: 'https://example.org/privacy' }, true);
     expect((await get(s.port, '/privacy/erasure')).text).toContain('data-privacy-url="https://example.org/privacy"');
