@@ -1,7 +1,7 @@
 // Public lookup (ODW_PUBLIC_LOOKUP) in the browser: pure helpers. The server marks every page with
 // `<meta name="odw-lookup" content="on" [data-turnstile-sitekey="...">]` only when the lookup is on; without the
 // marker (the self-host default) the /lookup routes do not exist and nothing here runs.
-import type { LookupUnavailableMetric } from "@odw/reports";
+import type { HeatmapModel, LookupUnavailableMetric } from "@odw/reports";
 
 export interface LookupMarker {
   enabled: boolean;
@@ -177,4 +177,89 @@ export function lastDayText(endExclusive: string): string {
 export function repoCoverageBadge(c: { partial: boolean; repositoriesRead: number; repositoriesTotal: number }): string {
   const ratio = `${c.repositoriesRead}/${c.repositoriesTotal} ${c.repositoriesTotal === 1 ? "repo" : "repos"}`;
   return c.partial ? `partial: ${ratio}` : ratio;
+}
+
+type Level = 0 | 1 | 2 | 3 | 4;
+type HeatDay = HeatmapModel["weeks"][number][number];
+const DAY_MS = 86_400_000;
+const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** Quartile level of a day among the non-zero days (same rule as the dashboard calendar); the busiest day is 4. */
+function levels(counts: readonly number[]): (n: number) => Level {
+  const nz = counts.filter((n) => n > 0).sort((a, b) => a - b);
+  return (n) => {
+    if (n <= 0 || nz.length === 0) return 0;
+    const atOrBelow = nz.filter((x) => x <= n).length;
+    return Math.min(4, Math.max(1, Math.ceil((4 * atOrBelow) / nz.length))) as Level;
+  };
+}
+
+/**
+ * The year as Sunday-first week columns for the calendar chart. Days before `dataStart` or from `endExclusive` on are
+ * null (not read, never drawn as zero); a read day missing from `daily` counts 0.
+ */
+export function lookupCalendarWeeks(
+  year: number,
+  daily: ReadonlyArray<{ date: string; count: number }>,
+  dataStart: string,
+  endExclusive: string,
+): HeatDay[][] {
+  const counts = new Map(daily.map((d) => [d.date, d.count]));
+  const level = levels([...counts].filter(([d]) => d >= dataStart && d < endExclusive).map(([, n]) => n));
+  const jan1 = Date.UTC(year, 0, 1);
+  const yearEnd = Date.UTC(year + 1, 0, 1);
+  const weeks: HeatDay[][] = [];
+  for (let ws = jan1 - new Date(jan1).getUTCDay() * DAY_MS; ws < yearEnd; ws += 7 * DAY_MS) {
+    weeks.push(
+      Array.from({ length: 7 }, (_, i) => {
+        const ms = ws + i * DAY_MS;
+        const date = isoDay(ms) as NonNullable<HeatDay>["date"];
+        if (ms < jan1 || ms >= yearEnd || date < dataStart || date >= endExclusive) return null;
+        const count = counts.get(date) ?? 0;
+        return { date, count, level: level(count) };
+      }),
+    );
+  }
+  return weeks;
+}
+
+/** First and last day of the longest run of consecutive days with a count, earliest run on a tie; null if none. */
+export function longestRun(daily: ReadonlyArray<{ date: string; count: number }>): { start: string; end: string; days: number } | null {
+  const days = daily.filter((d) => d.count > 0).map((d) => Date.parse(`${d.date}T00:00:00Z`)).sort((a, b) => a - b);
+  let best: { start: number; end: number } | null = null;
+  let start = days[0] ?? 0;
+  days.forEach((d, i) => {
+    if (i > 0 && d - (days[i - 1] ?? 0) !== DAY_MS) start = d;
+    if (best === null || d - start > best.end - best.start) best = { start, end: d };
+  });
+  if (best === null) return null;
+  const b: { start: number; end: number } = best;
+  return { start: isoDay(b.start), end: isoDay(b.end), days: Math.round((b.end - b.start) / DAY_MS) + 1 };
+}
+
+const SHORT_MONTH = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
+
+/**
+ * Monthly bars from the month of `dataStart` (earlier months were never read, so they get no bar) to December:
+ * a month is elapsed once it has started before `endExclusive`; the record is the busiest elapsed month (none
+ * when all are zero); normal is the mean of elapsed months.
+ */
+export function lookupMonthlyPoints(
+  year: number,
+  byMonth: ReadonlyArray<{ month: string; count: number }>,
+  dataStart: string,
+  endExclusive: string,
+) {
+  const counts = new Map(byMonth.map((m) => [m.month, m.count]));
+  const first = dataStart.slice(0, 4) === String(year) ? Number(dataStart.slice(5, 7)) - 1 : 0;
+  const points = Array.from({ length: 12 - first }, (_, i) => {
+    const m = first + i;
+    const month = `${year}-${String(m + 1).padStart(2, "0")}`;
+    return { month, label: SHORT_MONTH.format(Date.UTC(year, m, 1)), value: counts.get(month) ?? 0, elapsed: `${month}-01` < endExclusive, record: false };
+  });
+  const elapsed = points.filter((p) => p.elapsed);
+  const total = elapsed.reduce((a, p) => a + p.value, 0);
+  const top = elapsed.reduce<(typeof points)[number] | null>((b, p) => (b === null || p.value > b.value ? p : b), null);
+  if (top !== null && top.value > 0) top.record = true;
+  return { points, total, normal: elapsed.length > 0 ? total / elapsed.length : 0 };
 }

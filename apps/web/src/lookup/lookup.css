@@ -28,3 +28,5 @@
 /* P4: the coverage badge on every figure of a report counted repository by repository. */
 .lookup-coverage-badge { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lookup-coverage-badge[data-lookup-coverage-badge="partial"] { color: var(--ink); font-weight: 600; }
+.lookup-calendar { margin-top: var(--space-4); }
+.lookup-top-repos { min-width: 0; }
