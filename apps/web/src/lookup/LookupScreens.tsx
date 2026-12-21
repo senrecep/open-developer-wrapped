@@ -7,7 +7,10 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { track } from "../analytics";
 import { fetchLookup, type LookupAnswer } from "../api-client/lookup";
 import { lookupProviderIds, lookupProviderRules, providerLabel } from "../capability-presentation";
+import { HeatLegend, Heatmap } from "../components/charts/Heatmap";
+import { MonthlyChart } from "../components/charts/MonthlyChart";
 import { ThemeMenu } from "../components/shell/ThemeMenu";
+import { useWidth } from "../dashboard/useWidth";
 import {
   Banner,
   Button,
@@ -27,6 +30,9 @@ import {
   canonicalLookupLogin,
   dayText,
   lastDayText,
+  longestRun,
+  lookupCalendarWeeks,
+  lookupMonthlyPoints,
   lookupReportPath,
   lookupYearParam,
   lookupYears,
@@ -38,6 +44,7 @@ import {
   waitText,
 } from "./model";
 import { TurnstileWidget } from "./Turnstile";
+import "../public/public.css";
 import "./lookup.css";
 
 const NUMBER = new Intl.NumberFormat("en-US");
@@ -461,7 +468,10 @@ export function LookupReport({ report, stale, ownToken = false }: { report: Look
             <Reading label="Busiest day" value="0" state="zero" />
           )}
         </ReadingRow>
+        <LookupCalendar report={report} dataStart={report.period.start} />
       </InstrumentPanel>
+
+      <LookupMonthly report={report} title="Contributions by month" valueLabel="Contributions" />
 
       <InstrumentPanel title={`${name}'s own counts`} meta={<span className="num">{report.year}</span>}>
         <ReadingRow label={`${name}'s counts`}>
@@ -475,17 +485,7 @@ export function LookupReport({ report, stale, ownToken = false }: { report: Look
         </ReadingRow>
       </InstrumentPanel>
 
-      <div className="public-tables lookup-tables">
-        <RuledTable
-          caption="Contributions by month"
-          captionVisible
-          columns={[
-            { key: "month", header: "Month" },
-            { key: "count", header: "Contributions", numeric: true },
-          ]}
-          rows={c.byMonth.map((m) => ({ month: monthText(m.month), count: count(m.count) }))}
-          rowKey={(_, i) => i}
-        />
+      <div className="lookup-top-repos">
         {repos.items.length > 0 ? (
           <div className="lookup-repos">
             <RuledTable
@@ -525,6 +525,38 @@ export function LookupReport({ report, stale, ownToken = false }: { report: Look
         </p>
       </footer>
     </article>
+  );
+}
+
+/** The year's calendar as a heatmap: the busiest day outlined and the longest run bracketed (when it matches the reading). */
+function LookupCalendar({ report, dataStart }: { report: LookupViewModel; dataStart: string }) {
+  const [ref, width] = useWidth<HTMLDivElement>(960);
+  const c = report.contributions;
+  const weeks = useMemo(() => lookupCalendarWeeks(report.year, c.daily, dataStart, report.period.endExclusive), [report, c.daily, dataStart]);
+  const run = useMemo(() => longestRun(c.daily), [c.daily]);
+  const streak = run !== null && run.days > 1 && run.days === c.longestStreak ? run : null;
+  return (
+    <div className="daily lookup-calendar">
+      <div className="heatmap-container" ref={ref}>
+        <Heatmap model={{ source: "contributions", calendarLabel: c.label, caveat: null, weeks }} width={width} recordDate={c.busiestDay?.date ?? null} streak={streak} />
+      </div>
+      <div className="daily-foot">
+        <HeatLegend />
+      </div>
+    </div>
+  );
+}
+
+/** Twelve monthly bars with the mean of the elapsed months as "normal"; months still to come are hatched. */
+function LookupMonthly({ report, title, valueLabel }: { report: LookupViewModel; title: string; valueLabel: string }) {
+  const [ref, width] = useWidth<HTMLDivElement>(720);
+  const m = useMemo(() => lookupMonthlyPoints(report.year, report.contributions.byMonth, report.period.endExclusive), [report]);
+  return (
+    <InstrumentPanel title={title} meta={<span className="num">normal = {NUMBER.format(Math.round(m.normal))}/mo</span>}>
+      <div className="monthly-container" ref={ref}>
+        <MonthlyChart title={title} points={m.points} normal={m.normal} width={width} valueLabel={valueLabel} />
+      </div>
+    </InstrumentPanel>
   );
 }
 
@@ -636,7 +668,10 @@ function EventsReport({ report, basis, stale, ownToken }: { report: LookupViewMo
                 <Reading label="Busiest day" value="0" state="zero" />
               )}
             </ReadingRow>
+            <LookupCalendar report={report} dataStart={basis.coverageStart ?? report.period.start} />
           </InstrumentPanel>
+
+          <LookupMonthly report={report} title="Public events by month" valueLabel="Events" />
 
           <InstrumentPanel title="Counted from public events" meta={<span className="num">{report.year}</span>}>
             <ReadingRow label="Counts from public events">
@@ -646,19 +681,6 @@ function EventsReport({ report, basis, stale, ownToken }: { report: LookupViewMo
               <Reading label={capitalize(labels.issues[1])} value={count(p.issues.value)} detail="approximate" state={state(p.issues.value)} />
             </ReadingRow>
           </InstrumentPanel>
-
-          <div className="public-tables lookup-tables">
-            <RuledTable
-              caption="Public events by month"
-              captionVisible
-              columns={[
-                { key: "month", header: "Month" },
-                { key: "count", header: "Events", numeric: true },
-              ]}
-              rows={c.byMonth.map((m) => ({ month: monthText(m.month), count: count(m.count) }))}
-              rowKey={(_, i) => i}
-            />
-          </div>
         </>
       )}
 

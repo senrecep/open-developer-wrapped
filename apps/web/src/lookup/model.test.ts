@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   canonicalLookupLogin,
+  longestRun,
+  lookupCalendarWeeks,
+  lookupMonthlyPoints,
   dayText,
   lastDayText,
   lookupReportPath,
@@ -149,5 +152,32 @@ describe("repository coverage badge (P4)", () => {
     expect(repoCoverageBadge({ partial: false, repositoriesRead: 2, repositoriesTotal: 2 })).toBe("2/2 repos");
     expect(repoCoverageBadge({ partial: false, repositoriesRead: 1, repositoriesTotal: 1 })).toBe("1/1 repo");
     expect(repoCoverageBadge({ partial: true, repositoriesRead: 0, repositoriesTotal: 0 })).toBe("partial: 0/0 repos");
+  });
+});
+
+describe("lookup charts", () => {
+  it("lays the year out as Sunday-first weeks, null outside the read days", () => {
+    const weeks = lookupCalendarWeeks(2026, [{ date: "2026-01-02", count: 3 }], "2026-01-01", "2026-01-04");
+    // 2026-01-01 is a Thursday: the first column starts on Sunday 2025-12-28.
+    expect(weeks[0]?.map((d) => d?.date ?? null)).toEqual([null, null, null, null, "2026-01-01", "2026-01-02", "2026-01-03"]);
+    expect(weeks[0]?.[5]).toEqual({ date: "2026-01-02", count: 3, level: 4 });
+    expect(weeks[0]?.[4]?.level).toBe(0);
+    expect(weeks.flat().filter((d) => d !== null)).toHaveLength(3);
+    expect(weeks.length).toBe(53);
+  });
+
+  it("finds the longest run of active days", () => {
+    const d = (date: string, count = 1) => ({ date, count });
+    expect(longestRun([d("2026-03-01"), d("2026-03-02"), d("2026-03-05"), d("2026-03-06"), d("2026-03-07"), d("2026-03-08", 0)])).toEqual({ start: "2026-03-05", end: "2026-03-07", days: 3 });
+    expect(longestRun([d("2026-03-01", 0)])).toBeNull();
+  });
+
+  it("marks elapsed months, the record month and the normal", () => {
+    const m = lookupMonthlyPoints(2026, [{ month: "2026-01", count: 2 }, { month: "2026-02", count: 6 }, { month: "2026-04", count: 9 }], "2026-03-15");
+    expect(m.points.map((p) => p.elapsed).filter(Boolean)).toHaveLength(3);
+    expect(m.points.find((p) => p.record)?.month).toBe("2026-02");
+    expect(m.total).toBe(8);
+    expect(m.normal).toBeCloseTo(8 / 3);
+    expect(lookupMonthlyPoints(2026, [], "2027-01-01").points.some((p) => p.record)).toBe(false);
   });
 });
