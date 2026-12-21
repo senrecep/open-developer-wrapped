@@ -3,6 +3,11 @@
 > `ODW_BITBUCKET_LOOKUP`, `ODW_ANALYTICS_SINK=umami`). It is not legal advice. Replace every `<placeholder>`, delete
 > the sections for features you do not turn on, have it reviewed under `<applicable law>`, then publish it
 > yourself and set `ODW_PRIVACY_URL` to its address. ODW does not serve this file.
+>
+> **ODW serves a built-in privacy policy** at `/privacy` when `ODW_PUBLIC_LOOKUP=on` and `ODW_PRIVACY_FILE` is unset:
+> it is filled in from `ODW_OPERATOR_NAME`, `ODW_OPERATOR_CONTACT` and `ODW_PUBLIC_URL` and lists only the features
+> that are on. Use this draft when you need more (a postal address, a named legal basis, processors, response times):
+> publish your version through `ODW_PRIVACY_FILE` or `ODW_PRIVACY_URL`.
 
 # Privacy policy
 

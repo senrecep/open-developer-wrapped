@@ -512,6 +512,8 @@ export interface LookupConfig {
   operatorContact?: LookupContact;
   /** ODW_PRIVACY_URL: the operator's published privacy policy, linked from /privacy/erasure. Present only when set. */
   privacyUrl?: string;
+  /** ODW_OPERATOR_NAME: who runs the instance, named in the built-in privacy policy. Public by design. Present only when set. */
+  operatorName?: string;
 }
 
 /** ODW_OPERATOR_CONTACT, parsed: an email address or an https (http on an http instance) URL. */
@@ -533,8 +535,11 @@ function publicPageUrl(raw: string, allowHttp: boolean): string | null {
   return url.href;
 }
 
-/** ODW_OPERATOR_CONTACT and ODW_PRIVACY_URL (read only with ODW_PUBLIC_LOOKUP=on); undefined when unset. */
-function parseLookupPrivacy(env: NodeJS.ProcessEnv, secure: boolean): Pick<LookupConfig, 'operatorContact' | 'privacyUrl'> {
+/** ODW_OPERATOR_NAME: printable text (no control or format characters), 1-120 characters. */
+const OPERATOR_NAME_RE = /^[^\p{C}]{1,120}$/u;
+
+/** ODW_OPERATOR_CONTACT, ODW_PRIVACY_URL and ODW_OPERATOR_NAME (read only with ODW_PUBLIC_LOOKUP=on); undefined when unset. */
+function parseLookupPrivacy(env: NodeJS.ProcessEnv, secure: boolean): Pick<LookupConfig, 'operatorContact' | 'privacyUrl' | 'operatorName'> {
   const contact = blank(env['ODW_OPERATOR_CONTACT']);
   let operatorContact: LookupContact | undefined;
   if (contact !== undefined) {
@@ -552,7 +557,15 @@ function parseLookupPrivacy(env: NodeJS.ProcessEnv, secure: boolean): Pick<Looku
     if (url === null) throw new ConfigError('ODW_PRIVACY_URL must be an https URL without credentials');
     privacyUrl = url;
   }
-  return { ...(operatorContact !== undefined ? { operatorContact } : {}), ...(privacyUrl !== undefined ? { privacyUrl } : {}) };
+  const operatorName = blank(env['ODW_OPERATOR_NAME']);
+  if (operatorName !== undefined && !OPERATOR_NAME_RE.test(operatorName)) {
+    throw new ConfigError('ODW_OPERATOR_NAME must be printable text of at most 120 characters');
+  }
+  return {
+    ...(operatorContact !== undefined ? { operatorContact } : {}),
+    ...(privacyUrl !== undefined ? { privacyUrl } : {}),
+    ...(operatorName !== undefined ? { operatorName } : {}),
+  };
 }
 
 const PRIVACY_FILE_MAX_BYTES = 256 * 1024;
