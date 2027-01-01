@@ -26,17 +26,17 @@ describe('coverage of a lost repository copy', () => {
     expect(run()).toEqual({ failing: [], blocking: false });
   });
 
-  it('follows the status of the copy when that one is incomplete', () => {
-    expect(run({ copy: 'not_synced' }).failing).toEqual([['r1', 'not_synced'], ['r2', 'not_synced']]);
+  it('stays a gap when the copy is not fully synced', () => {
+    for (const copy of ['not_synced', 'partial', 'failed'] as const) expect(run({ copy }).failing).toContainEqual(['r1', 'access_lost']);
   });
 
   it('stays a gap when the copy is another repository', () => {
     expect(run({ canonical: 'other' })).toEqual(GAP);
   });
 
-  it('stays a gap when the copy is excluded, or its connection is disabled', () => {
+  it('stays a gap when the copy is excluded, or its connection no longer syncs', () => {
     expect(run({ change: (f) => f.excluded.push('r2') })).toEqual(GAP);
-    expect(run({ change: (f) => void (f.connections[1]!.status = 'disabled') })).toEqual(GAP);
+    for (const status of ['disabled', 'needs_auth'] as const) expect(run({ change: (f) => void (f.connections[1]!.status = status) })).toEqual(GAP);
   });
 
   it('stays a gap when the report is filtered to the lost copy', () => {

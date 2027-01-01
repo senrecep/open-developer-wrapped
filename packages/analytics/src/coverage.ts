@@ -2,9 +2,13 @@
 import { available, unavailable } from '@odw/domain';
 import { monthOf, monthsIn } from './calendar.js';
 import type { Facts } from './facts.js';
-import { rank } from './readable-coverage.js';
 import type { CoverageCell, CoverageMetrics } from './types.js';
 import { countedIn, type Window } from './window.js';
+
+const RANK: Record<CoverageCell['status'], number> = { failed: 3, not_synced: 2, partial: 1, synced: 0 };
+function rank(c: CoverageCell): number {
+  return RANK[c.status];
+}
 
 function key(repositoryId: string, month: string): string {
   return `${month}\u0000${repositoryId}`;
