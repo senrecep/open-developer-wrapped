@@ -58,6 +58,7 @@ export function analyticsInputFromRows(rows: AnalyticsRows, setupTimezone: strin
       repositories: rows.repositories.map((r) => ({
         id: r.id,
         connectionId: r.connectionId,
+        canonicalRepositoryId: r.canonicalRepositoryId,
         fullName: r.fullName,
         accessState: r.accessState,
         pushedAt: canonicalById.get(r.canonicalRepositoryId)?.pushedAt ?? null,
