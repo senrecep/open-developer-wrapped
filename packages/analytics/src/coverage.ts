@@ -2,7 +2,7 @@
 import { available, unavailable } from '@odw/domain';
 import { monthOf, monthsIn } from './calendar.js';
 import type { Facts } from './facts.js';
-import type { AnalyticsInput, CoverageCell, CoverageMetrics } from './types.js';
+import type { CoverageCell, CoverageMetrics } from './types.js';
 import { countedIn, type Window } from './window.js';
 
 const RANK: Record<CoverageCell['status'], number> = { failed: 3, not_synced: 2, partial: 1, synced: 0 };
@@ -19,15 +19,15 @@ function key(repositoryId: string, month: string): string {
  * it was pushed to in that month. A missing cell for an expected pair counts as not synced. The coverage is blocking
  * when a repository with a non-synced cell was in the previous period's top 5 lineages or was pushed to in the period.
  * A 'partial' cell (heuristic stop) is not synced and lists its repository with its reason; a cell caveat (filtered
- * mode) lists the repository under caveatRepos without changing the ratio.
+ * mode) lists the repository under caveatRepos without changing the ratio. Lost copies are already resolved.
  */
-export function computeCoverage(input: AnalyticsInput, facts: Facts, w: Window, previousTop5: ReadonlySet<string>): CoverageMetrics {
+export function computeCoverage(facts: Facts, w: Window, previousTop5: ReadonlySet<string>): CoverageMetrics {
   const { selection } = facts;
   const months = new Set(monthsIn(w.start, w.periodEnd));
   const cells = new Map<string, CoverageCell>();
   const pushedRepos = new Set<string>();
   const caveats = new Map<string, CoverageMetrics['caveatRepos'][number]>();
-  for (const cell of input.coverage) {
+  for (const cell of facts.coverage) {
     if (!months.has(cell.month) || !selection.isSelected(cell.repositoryId) || selection.isExcluded(cell.repositoryId)) continue;
     const k = key(cell.repositoryId, cell.month);
     // Duplicate rows for one cell: the worst status wins (failed > not_synced > partial > synced).

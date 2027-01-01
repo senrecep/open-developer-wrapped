@@ -4,6 +4,7 @@
 // ProviderFactory, narrowed so that this package's persisted GraphQL documents are always present.
 import type { ProviderFactory as SdkProviderFactory, Secret } from '@odw/provider-sdk';
 
+export { isRouteDeniedError } from '@odw/provider-sdk';
 export type {
   AllowedRoute,
   AuthMethodDescriptor,

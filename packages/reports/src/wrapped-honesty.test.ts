@@ -417,9 +417,10 @@ describe('the providers overlap is scoped under coverage gaps (P5-R3-02 venn)', 
     throw new Error('multi_provider has no month that leaves a gap');
   }
 
-  it('the per-provider counts are lower bounds and the overlap counts carry a visible scope note', () => {
+  it('the count of the host with the gap is a lower bound and the overlap counts carry a visible scope note', () => {
     const screen = shown(multiWithGap(), 'providers');
-    expect(screen.providers.some((p) => p.commits.kind === 'lower_bound')).toBe(true);
+    // Only the host whose month is missing is a lower bound; the other one was read in full.
+    expect(screen.providers.map((p) => p.commits.kind).sort()).toEqual(['lower_bound', 'value']);
     expect(screen.venn.length).toBeGreaterThan(0);
     // An "only on X" group can shrink once the missing data arrives (a commit moves into an overlap), so its count is
     // no lower bound: the overlap is scoped to the collected data instead.

@@ -628,9 +628,13 @@ function mergedClause(f: WrappedFigure): string {
 
 function providers(c: Ctx): Built {
   if (c.s.providersWithActivity < 2) return skip('single_provider');
+  const connectionOf = new Map(c.input.repositories.map((r) => [r.id, r.connectionId]));
+  const gapConnections = c.r.coverage.failingRepos.map((f) => connectionOf.get(f.repositoryId));
   const rows = c.s.perProvider.map((p) => {
+    // Only the host with missing data is a lower bound; a failing repository of unknown origin marks every host.
+    const gap = c.gap && gapConnections.some((id) => id === undefined || p.connectionIds.includes(id));
     const footnotes: string[] = [];
-    const commits = figure(c, p.commits, 'commits', c.gap, p.connectionIds);
+    const commits = figure(c, p.commits, 'commits', gap, p.connectionIds);
     const prs = figure(c, p.prsOpened, 'pullRequests', false, p.connectionIds);
     const reviews = figure(c, p.reviews, 'reviews', false, p.connectionIds);
     if (prs.kind === 'unavailable') footnotes.push('Pull requests are not available from this account.');
