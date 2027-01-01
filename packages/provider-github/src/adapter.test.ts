@@ -738,6 +738,24 @@ describe('partial and missing data', () => {
     expect(await failure(adapter.getLanguages!(TOOLS, signal()))).toEqual({ kind: 'NotFound', resource: 'repository' });
   });
 
+  it('languages of a name that now redirects to another repository path are not collected', async () => {
+    const headers = { 'content-type': 'application/json' };
+    const exchanges: FixtureExchange[] = [
+      {
+        request: { method: 'POST', url: `${API}/graphql`, graphql: { documentId: 'viewerRepositories', variables: { first: 50 } } },
+        response: { status: 200, headers, body: { data: { viewer: { repositories: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } },
+      },
+      {
+        request: { method: 'GET', url: `${API}/repos/octo-org/private-tools/languages` },
+        response: { status: 301, headers: { ...headers, location: `${API}/repositories/99/languages` }, body: { message: 'Moved Permanently' } },
+      },
+    ];
+    useExchanges(exchanges);
+    const { adapter, deps } = setup();
+    expect(await adapter.getLanguages!(TOOLS, signal())).toEqual({ status: 'not_collected' });
+    expect(deps.requests.map((r) => r.url.pathname)).toEqual(['/graphql', '/repos/octo-org/private-tools/languages']);
+  });
+
   it('pending organization approval and SSO on a repository request are Forbidden with their cause', async () => {
     useFixtures('pending-approval-403');
     expect(await failure(drain(setup().adapter.getCommitStats!(TOOLS, [SHA1 as Sha], signal())))).toEqual({ kind: 'Forbidden', cause: 'pending_approval' });

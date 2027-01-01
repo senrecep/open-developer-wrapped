@@ -4,6 +4,7 @@
 import {
   available,
   normalizeEmail,
+  notCollected,
   toInstantUtc,
   unavailable,
   type Availability,
@@ -92,6 +93,7 @@ import {
   type RepositoryDTO,
   type ReviewCommentDTO,
   type ReviewDTO,
+  isRouteDeniedError,
   type ViewerEmails,
 } from './sdk-seam.js';
 import {
@@ -840,6 +842,9 @@ export class GithubAdapter implements ProviderAdapter {
     try {
       r = await this.t.rest(this.t.url(repoPath(repo, '/languages')), signal);
     } catch (e) {
+      // The name now redirects to another path. A repository still listed under a new name gets it at the next discovery;
+      // otherwise the target may be a different repository, so its languages are not stored under this one.
+      if (isRouteDeniedError(e) && e.code === 'redirect_denied') return notCollected();
       if (failureOf(e)?.kind === 'Forbidden') return unavailable('insufficient_permission');
       throw e;
     }
