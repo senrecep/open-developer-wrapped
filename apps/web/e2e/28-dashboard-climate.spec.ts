@@ -106,6 +106,8 @@ test.describe("phone first screen", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   test("the readings start inside the first screen; the controls and coverage details fold away", async ({ page, mock }) => {
+    // The fixture is 2026 as the year in progress; without a fixed date the test breaks when the year turns.
+    await page.clock.setFixedTime(new Date("2026-12-15T12:00:00Z"));
     await openOverview(page, mock);
     const top = await page.locator("#readings").evaluate((el) => el.getBoundingClientRect().top);
     expect(top).toBeLessThan(844);
