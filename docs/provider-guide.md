@@ -12,7 +12,8 @@ Ground rules, enforced by code and CI rather than by convention:
 - **Read-only.** Adapters only read. The HTTP client refuses every request that is not in the adapter's own route
   allow-list, so a write cannot be sent even by mistake.
 - **No source code.** No route may return file contents, blobs, archives, diffs or compare views. Commit stats keep
-  sums only; their optional `detail` carries the commit message and signature verdict, never paths or patches.
+  sums only; their optional `detail` carries the commit message and signature verdict, never paths or patches. A file listing (paths and sizes) is allowed
+  only to compute language totals inside the adapter.
 - **No network of its own.** Adapters never call `fetch` (rule R10, `scripts/check-no-fetch.mjs`). All traffic goes
   through the `HttpClient` they receive in `ProviderDeps`.
 - **Isolation.** A provider package imports only `@odw/provider-sdk`, `@odw/domain` and npm packages (R3), never

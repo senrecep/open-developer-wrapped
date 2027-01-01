@@ -81,7 +81,7 @@ Applies to the Bitbucket Cloud provider (`https://api.bitbucket.org`, API 2.0). 
 ### Rate limit: 1,000 requests per hour
 
 - Bitbucket allows about **1,000 requests per hour per user** on `/2.0/repositories/*` (commits, branches, pull
-  requests, activity, diffstat), in a rolling one-hour window. Every credential of the same user shares this
+  requests, activity, diffstat, file listing), in a rolling one-hour window. Every credential of the same user shares this
   budget. Endpoints outside that prefix (`/2.0/user`, `/2.0/user/workspaces`) have no documented limit.
 - Bitbucket sends **no rate-limit headers** to API-token and OAuth clients, so the budget is **counted by the
   client**: the rate governor keeps a 1,000-per-hour bucket and paces it at **80 %** (`paceFraction 0.8`), about
@@ -223,12 +223,25 @@ Bitbucket has **no contribution calendar** or user activity feed. The provider c
 (`provider_does_not_support`) for Bitbucket connections; active days and streaks are computed from the synced
 commits (with the date caveat above), as for every provider.
 
-### Language is a single label
+### Language is a single label, or an estimate
 
 A Bitbucket repository has one optional `language` string, set by the repository owner, with **no byte
 breakdown** (often it is empty). The provider declares its language measure as `label`. Language shares are
 computed per repository and weighted by your activity in it (report §10.6): a labelled Bitbucket repository
-contributes its whole weight to that one language, and one without a label counts as "Other/none". When labelled
+contributes its whole weight to that one language. For a repository without a label, the sync lists the files of the
+default branch and adds up their sizes by file extension:
+
+- Only the 1,000 largest files are read (at most 10 extra requests per repository and sync), down to 20 folder levels.
+  Images, fonts, media and JSON are excluded from the listing.
+- Data and prose formats (JSON, YAML, Markdown, SQL), committed dependencies, `dist/` folders and minified files are
+  left out; other committed build output is counted. It is an estimate: GitHub's own detection also looks at file
+  contents.
+- File contents are never requested, and file paths are dropped once the language is known
+  ([privacy.md](privacy.md)).
+- A repository with no commits or no recognised file counts as "Other/none". So does one whose tree Bitbucket cannot
+  list in time (`555`) if it has no earlier data, and the sync reports it as an issue.
+
+When labelled
 repositories carry more than 30 % of the weight, the language chart is captioned as approximate ("some repos report
 only a primary language").
 

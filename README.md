@@ -6,7 +6,8 @@ self-managed), with others possible through the same provider contract. Each ins
 provider credentials and its own database. It does not need a central service and depends on no maintainer account.
 
 Principles: privacy first, read-only integrations, the fewest permissions possible, no source-code collection. When a
-provider cannot supply a number, the app says so instead of estimating it.
+provider cannot supply a number, the app says so instead of estimating it. One exception: the languages of a Bitbucket
+repository without a language label are estimated from file extensions and sizes.
 
 ## Status
 

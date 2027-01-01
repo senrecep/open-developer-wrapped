@@ -75,6 +75,20 @@ const ISO_INSTANT = '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0
 const read = (pathPattern: string, query?: QueryRules): AllowedRoute =>
   query === undefined ? { category: 'read', method: 'GET', pathPattern } : { category: 'read', method: 'GET', pathPattern, query };
 
+/** Large files that are never source; left in, they fill the page budget of an asset-heavy (mobile, web) repository. */
+const NOT_SOURCE = ['node_modules/', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ttf', '.otf', '.woff', '.mp3', '.mp4', '.pdf', '.json', '.lock'];
+
+/**
+ * The one file listing sent: files of the default branch, largest first, path and size only. Assets are excluded by
+ * name: on Bitbucket `attributes!="binary"` also drops every file without attributes, which is most source.
+ */
+export const SOURCE_LISTING = {
+  q: `type="commit_file"${NOT_SOURCE.map((part) => ` AND path!~"${part}"`).join('')}`,
+  sort: '-size',
+  max_depth: '20',
+  fields: 'next,values.path,values.size',
+} as const;
+
 const REPO = '/2.0/repositories/{workspace}/{repo_slug}';
 const PR = `${REPO}/pullrequests/{pull_request_id}`;
 
@@ -88,6 +102,14 @@ const ALLOWED_ROUTES: AllowedRoute[] = [
   read(`${REPO}/commits`, { include: REF, exclude: REF, ...PAGED }),
   read(`${REPO}/commit/{commit}`),
   read(`${REPO}/diffstat/{spec}`, PAGED),
+  // Root listing only: the trailing slash with no path parameter means a file's contents can never be requested.
+  read(`${REPO}/src/HEAD/`, {
+    q: { pattern: SOURCE_LISTING.q.replaceAll('.', '\\.'), required: true },
+    sort: { pattern: SOURCE_LISTING.sort },
+    max_depth: { pattern: SOURCE_LISTING.max_depth },
+    fields: { pattern: SOURCE_LISTING.fields.replaceAll('.', '\\.'), required: true },
+    ...PAGED,
+  }),
   read(`${REPO}/pullrequests`, {
     state: { pattern: 'OPEN|MERGED|DECLINED|SUPERSEDED', repeatable: true },
     q: { pattern: `updated_on>="${ISO_INSTANT}"` },
@@ -147,7 +169,10 @@ export const STATIC_CAPABILITIES: Record<CapabilityKey, CapabilityState> = {
     display: { label: 'Reviews', caveat: 'Derived from pull request activity' },
   }),
   reviewComments: cap('native', 'Review comments (counts only)', { costHint: 'per_item' }),
-  languages: cap('partial', 'Primary language label', { costHint: 'cheap' }),
+  languages: cap('partial', 'Primary language label', {
+    costHint: 'cheap',
+    display: { label: 'Primary language label', caveat: 'Without a label, languages are estimated from file extensions and sizes.' },
+  }),
   contributionCalendar: cap('unavailable', 'Contribution calendar', { reason: 'provider_does_not_support' }),
   commitVerification: cap('unavailable', 'Signed commits', { reason: 'provider_does_not_support' }),
 };

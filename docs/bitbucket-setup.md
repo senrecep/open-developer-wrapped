@@ -14,7 +14,7 @@ stopped on 2025-09-09, full deprecation on 2026-07-28), and Open Developer Wrapp
 
 Whatever the credential allows, Open Developer Wrapped sends only `GET` requests to Bitbucket's API (plus the OAuth
 token exchange and refresh on `bitbucket.org`). Every request passes a route allow-list that contains no write,
-source, file, archive or comment-creating endpoint ([provider-guide.md](provider-guide.md)). What Bitbucket cannot
+file-content, archive or comment-creating endpoint ([provider-guide.md](provider-guide.md)). What Bitbucket cannot
 report is listed in [api-limitations.md](api-limitations.md); what is stored is in [privacy.md](privacy.md).
 
 Examples use `https://odw.example.com` as the instance URL (`ODW_PUBLIC_URL`) and `dev@example.com` as the

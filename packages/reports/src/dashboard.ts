@@ -483,7 +483,7 @@ export function percentViaPermille(share: number): number {
 }
 
 /** Why a repository has no language data: shared by NOT_DETECTED_REASON and the Wrapped unknown-language note. */
-export const NO_LANGUAGE_DATA_WHY = '(some providers only report a language the owner set, and none was set)';
+export const NO_LANGUAGE_DATA_WHY = '(the code host reported none and no source files were recognized)';
 export const NOT_DETECTED_REASON = `These repositories carry no language data ${NO_LANGUAGE_DATA_WHY}.`;
 export const ALL_NOT_DETECTED_MESSAGE = `No language detected for this period. ${NOT_DETECTED_REASON}`;
 

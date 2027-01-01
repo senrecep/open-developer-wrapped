@@ -282,7 +282,7 @@ const LEGACY_UNKNOWN = "other/none";
 const LEGACY_OTHER = new Set(["other", "other languages"]);
 const LEGACY_TOP_N = 6;
 /** The reports package's unknown-language note (UNKNOWN_LANGUAGE_NOTE); older snapshots that fold "Other/none" lack it. */
-export const UNKNOWN_LANGUAGE_NOTE = "Unknown language: activity in repositories with no language data (some providers only report a language the owner set, and none was set).";
+export const UNKNOWN_LANGUAGE_NOTE = "Unknown language: activity in repositories with no language data (the code host reported none and no source files were recognized).";
 /** A share below 0.5%, so languagePercentText prints "<1%" for an unknown row whose whole percent is 0. */
 const UNDER_ONE_PERCENT = 0.004;
 
