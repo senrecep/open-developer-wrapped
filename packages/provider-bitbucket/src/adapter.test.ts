@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BitbucketAdapter } from './adapter.js';
 import { classify } from './classify.js';
-import { AUTH_METHOD, bitbucketManifest } from './manifest.js';
+import { AUTH_METHOD, SOURCE_LISTING, bitbucketManifest } from './manifest.js';
 import { isProviderFailure, type CommitDTO, type PullRequestDTO, type RepositoryDTO, type ReviewDTO } from './sdk-seam.js';
 import {
   API,
@@ -20,7 +20,7 @@ import {
   useExchanges,
   useFixtures,
 } from './test-support/bitbucket.js';
-import { RouteDeniedError } from '@odw/provider-sdk';
+import { RouteDeniedError, assertRequestAllowed } from '@odw/provider-sdk';
 import type { TestDeps } from '@odw/provider-sdk/testkit';
 
 beforeAll(lifecycle.beforeAll);
@@ -94,6 +94,67 @@ describe('repositories', () => {
     const { adapter } = setup();
     expect((await adapter.getRepository('octo-team/hello-world', signal())).fullName).toBe('octo-team/hello-world');
     expect(await adapter.getLanguages(HELLO, signal())).toEqual({ status: 'available', value: [{ language: 'typescript', kind: 'label', value: 1 }] });
+  });
+
+  describe('getLanguages without an owner-set label', () => {
+    const SRC = `${REPOS}/src/HEAD/`;
+    const unlabelled = http.get(REPOS, () => HttpResponse.json({ uuid: HELLO.externalRepositoryId, full_name: HELLO.fullName, name: 'hello-world', language: '' }));
+    const listing = (answer: (url: URL) => Response): void => server.use(unlabelled, http.get(SRC, ({ request }) => answer(new URL(request.url))));
+
+    it('sums file sizes per language over the pages and returns no path', async () => {
+      listing((url) => {
+        if (url.searchParams.get('page') === '2') return HttpResponse.json({ values: [{ path: 'src/b.tsx', size: 50 }, { path: 'Dockerfile', size: 5 }] });
+        const next = new URL(url);
+        next.searchParams.set('page', '2');
+        return HttpResponse.json({
+          values: [
+            { path: 'node_modules/x/index.js', size: 9000 },
+            { path: 'web/app.min.js', size: 8000 },
+            { path: 'Api/wwwroot/lib/jquery/jquery.js', size: 7500 },
+            { path: 'package-lock.json', size: 7000 },
+            { path: 'vendor/lib/x.php', size: 6000 },
+            { path: 'src/a.ts', size: 100 },
+            { path: 'src/com/x/vendor/VendorRepo.java', size: 65 },
+            { path: 'api/Program.cs', size: 70 },
+            { path: 'weird.constructor', size: 60 },
+          ],
+          next: next.href,
+        });
+      });
+      const { deps, adapter } = setup();
+      expect(await adapter.getLanguages(HELLO, signal())).toEqual({
+        status: 'available',
+        value: [
+          { language: 'TypeScript', kind: 'bytes', value: 150 },
+          { language: 'Java', kind: 'bytes', value: 65 },
+          { language: 'C#', kind: 'bytes', value: 70 },
+        ],
+      });
+      onlyGets(deps);
+    });
+
+    it('stops after 10 pages', async () => {
+      let pages = 0;
+      listing((url) => {
+        pages += 1;
+        const next = new URL(url);
+        next.searchParams.set('page', String(pages + 1));
+        return HttpResponse.json({ values: [{ path: `f${pages}.go`, size: 1 }], next: next.href });
+      });
+      const { adapter } = setup();
+      expect(await adapter.getLanguages(HELLO, signal())).toEqual({ status: 'available', value: [{ language: 'Go', kind: 'bytes', value: 10 }] });
+      expect(pages).toBe(10);
+    });
+
+    it('reports no language for an empty repository (404), unavailable for a tree Bitbucket cannot list (555), and fails on other errors', async () => {
+      const { adapter } = setup();
+      listing(() => HttpResponse.json({ type: 'error', error: { message: 'no' } }, { status: 404 }));
+      expect(await adapter.getLanguages(HELLO, signal())).toEqual({ status: 'available', value: [] });
+      listing(() => HttpResponse.json({ type: 'error', error: { message: 'no' } }, { status: 555 }));
+      expect(await adapter.getLanguages(HELLO, signal())).toEqual({ status: 'unavailable', reason: 'provider_error' });
+      listing(() => HttpResponse.json({ type: 'error', error: { message: 'no' } }, { status: 500 }));
+      expect(await failureOf(adapter.getLanguages(HELLO, signal()))).toMatchObject({ kind: 'Transient', status: 500 });
+    });
   });
 });
 
@@ -456,5 +517,23 @@ describe('manifest', () => {
     const nonGet = bitbucketManifest.allowedRoutes.filter((r) => r.method !== 'GET');
     expect(nonGet).toEqual([{ category: 'token', method: 'POST', pathPattern: '/site/oauth2/access_token', origin: 'auth' }]);
     expect(bitbucketManifest.allowedRoutes.every((r) => r.category === 'read' || r.category === 'token')).toBe(true);
+  });
+
+  it('lists source file sizes but can never request a file', () => {
+    const allowed = (path: string, query: Record<string, string>): boolean => {
+      const url = new URL(`${REPOS}${path}`);
+      for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+      try {
+        assertRequestAllowed({ manifest: bitbucketManifest, baseUrl: new URL(API), categories: ['read'] }, { method: 'GET', url, headers: {} });
+        return true;
+      } catch (e) {
+        expect(e).toBeInstanceOf(RouteDeniedError);
+        return false;
+      }
+    };
+    expect(allowed('/src/HEAD/', SOURCE_LISTING)).toBe(true);
+    for (const path of ['/src/HEAD/README.md', '/src/HEAD/src/a.ts', '/src/HEAD/%2e/README.md', '/src/main/', '/src']) expect(allowed(path, SOURCE_LISTING)).toBe(false);
+    expect(allowed('/src/HEAD/', {})).toBe(false);
+    expect(allowed('/src/HEAD/', { ...SOURCE_LISTING, format: 'rendered' })).toBe(false);
   });
 });

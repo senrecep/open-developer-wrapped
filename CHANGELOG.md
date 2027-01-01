@@ -24,6 +24,10 @@ Decisions behind each phase are recorded in the amendment sections at the end of
 
 ### Changed
 
+- Bitbucket repositories without an owner-set language no longer count as "Unknown language": the sync estimates their
+  languages from the sizes and extensions of the files on the default branch. It uses a new read-only route that lists
+  paths and sizes (at most 10 requests per repository and sync, no new permission); paths are not stored and file
+  contents are never requested. Existing repositories pick it up on the next sync.
 - `docker/compose.yaml` now passes the hosted-mode variables (`ODW_PUBLIC_LOOKUP`, `ODW_PUBLIC_SIGNUP`, the sign-in
   apps, Turnstile, analytics, audit and their tuning) from `docker/.env` to the server, and the split overlay's worker
   now gets `ODW_DB_BUSY_TIMEOUT_MS` too. Left unset, each reaches the server empty, which means unset: features stay off.

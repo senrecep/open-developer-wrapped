@@ -102,8 +102,8 @@ export const ABOUT_SECTIONS: ReadonlyArray<{ id: AboutSectionId; title: string; 
     title: "Languages",
     body: (
       <p>
-        Language shares are estimated from the file extensions of the files your commits changed, so they are approximate. Files without a recognised
-        extension are grouped as other.
+        Language shares come from each repository's overall language mix, weighted by your activity in it, so they are not a measure of the code you wrote.
+        A Bitbucket repository without a language label is estimated from its file extensions and sizes. Repositories without language data show as unknown.
       </p>
     ),
   },

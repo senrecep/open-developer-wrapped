@@ -190,7 +190,7 @@ describe('buildWrapped acceptance', () => {
     expect(screen.languages.reduce((a, l) => a + (l.percent ?? 0), 0)).toBe(100);
     // The raw basis: unknown-language activity stays in the total (150 of 386 commits).
     expect(screen.languages.find((l) => l.kind === 'unknown')?.percent).toBe(39);
-    expect(screen.notes).toEqual(['Unknown language: activity in repositories with no language data (some providers only report a language the owner set, and none was set).']);
+    expect(screen.notes).toEqual(['Unknown language: activity in repositories with no language data (the code host reported none and no source files were recognized).']);
     expect(screen.ariaSummary).toBe("Your repositories' language mix: Go 26%, TypeScript 26%, Rust 2%, Shell 2%, C# 1%, Python 1%, Other languages 3%, Unknown language 39%.");
     for (const i of screen.insights) expect(i.text).not.toMatch(/wrote code|of your code/);
     // Go and TypeScript tie at 26% and unknown-language activity is larger: no ranking, the row's percent.

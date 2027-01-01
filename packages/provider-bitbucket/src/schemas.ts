@@ -113,6 +113,8 @@ export const bbPrCommit = z.object({ hash: z.string() });
 
 export const bbDiffstat = z.object({ lines_added: z.number().int().nonnegative().nullish(), lines_removed: z.number().int().nonnegative().nullish() });
 
+export const bbSourceFile = z.object({ path: z.string(), size: z.number().int().nonnegative().nullish() });
+
 export const bbTokenResponse = z.object({
   access_token: z.string().min(1),
   refresh_token: optString,

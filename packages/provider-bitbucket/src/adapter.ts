@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { mergedAtFromActivity, reviewsFrom } from './activity.js';
 import { BitbucketAuth, type BitbucketOAuthOptions } from './auth.js';
 import { decodeCursor, encodeCursor } from './cursor.js';
-import { ADAPTER_VERSION, INSTANCE_BASE_URL, SEMANTICS, STATIC_CAPABILITIES, bitbucketManifest } from './manifest.js';
+import { languageOfPath } from './file-languages.js';
+import { ADAPTER_VERSION, INSTANCE_BASE_URL, SEMANTICS, SOURCE_LISTING, STATIC_CAPABILITIES, bitbucketManifest } from './manifest.js';
 import { contributor, externalUserIdOf, instant, mapCommit, mapPullRequest, mapRepository, sha } from './mappers.js';
 import {
   bbActivity,
@@ -18,6 +19,7 @@ import {
   bbPrCommit,
   bbPullRequest,
   bbRepository,
+  bbSourceFile,
   bbUser,
   bbWorkspaceEntry,
   paged,
@@ -57,6 +59,8 @@ import {
 const ALL_PR_STATES = ['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED'] as const;
 const PR_PAGELEN = '50';
 const PAGELEN = '100';
+/** shortcut: only the 1,000 largest files are read, raise it if large repositories look skewed. */
+const MAX_SOURCE_PAGES = 10;
 const SEGMENT_RE = /^[A-Za-z0-9_.~-]{1,255}$/;
 
 function failureOf(e: unknown): ProviderError | null {
@@ -440,12 +444,35 @@ export class BitbucketAdapter implements ProviderAdapter {
 
   // ---------- languages ----------
 
-  /** Bitbucket stores one primary language label per repository (set by the owner), not a byte breakdown. */
+  /** The one language label the repository owner set, or bytes per language from the file listing when there is none. */
   async getLanguages(repo: RepoRef, signal: AbortSignal): Promise<Availability<LanguageDTO[]>> {
     const r = await this.t.get(this.t.url(repoPath(repo.fullName)), signal);
     const language = parseOrThrow(bbRepository, r.body, 'repository').language;
-    if (typeof language !== 'string' || language.trim().length === 0) return available([]);
+    if (typeof language !== 'string' || language.trim().length === 0) return this.languagesFromFiles(repo, signal);
     return available([{ language: language.trim(), kind: 'label', value: 1 }]);
+  }
+
+  /** File paths are read only to pick a language and never leave this method. */
+  private async languagesFromFiles(repo: RepoRef, signal: AbortSignal): Promise<Availability<LanguageDTO[]>> {
+    const first = this.t.url(`${repoPath(repo.fullName)}/src/HEAD/`, [...Object.entries(SOURCE_LISTING), ['pagelen', PAGELEN]]);
+    const bytes = new Map<string, number>();
+    let pages = 0;
+    try {
+      for await (const p of this.pages('source_files', repo.externalRepositoryId, first, undefined, signal, bbSourceFile, (f) => f)) {
+        for (const f of p.items) {
+          const language = languageOfPath(f.path);
+          if (language !== null) bytes.set(language, (bytes.get(language) ?? 0) + (f.size ?? 0));
+        }
+        pages += 1;
+        if (pages === MAX_SOURCE_PAGES) break;
+      }
+    } catch (e) {
+      const err = failureOf(e);
+      // 555: Bitbucket could not list the tree in time, and a retry would not either. 404: a repository without commits.
+      if (err?.kind === 'Transient' && err.status === 555) return unavailable('provider_error');
+      if (err?.kind !== 'NotFound') throw e;
+    }
+    return available([...bytes].filter(([, value]) => value > 0).map(([language, value]) => ({ language, kind: 'bytes', value })));
   }
 }
 

@@ -67,6 +67,12 @@ When enabled, only the sums are kept: lines added, lines removed and the number 
 response also lists the **path of every changed file**; those paths are **never stored**: they are dropped while
 the response is parsed, before anything is written, and are not logged.
 
+### Bitbucket languages: file names are read, not stored
+
+When a Bitbucket repository has no language set by its owner, the sync asks Bitbucket for the **paths and sizes** of
+the files on its default branch and adds up the sizes by file extension. Only the totals per language are stored. The
+paths are dropped while the response is parsed and are not logged, and file contents are never requested.
+
 ### GitLab line stats: off by default
 
 GitLab's commit list carries no line counts either, so each commit costs one extra request. GitLab line stats are
@@ -93,8 +99,9 @@ handled like any other: parsed, then dropped unless you chose to store messages.
 The GitHub App and fine-grained token need the **Contents: read** permission only because GitHub ties commit history
 to it ([github-setup.md](github-setup.md)).
 
-The Bitbucket allow-list follows the same rules: read routes only, with no source, file, diff, patch, archive or
-download endpoint and no write method; the only `POST` routes are the OAuth token exchange and refresh. The
+The Bitbucket allow-list follows the same rules: read routes only, with no file-content, diff, patch, archive or
+download endpoint and no write method. Its one source route lists the repository root (paths and sizes) and cannot name
+a file; the only `POST` routes are the OAuth token exchange and refresh. The
 diffstat route above is called only for connections that enabled line stats, and keeps sums only. Bitbucket's
 pull request read scope also allows commenting, a scope Bitbucket offers no read-only alternative for; Open
 Developer Wrapped never sends such a request ([bitbucket-setup.md](bitbucket-setup.md)).

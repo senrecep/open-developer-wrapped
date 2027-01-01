@@ -308,7 +308,7 @@ describe("chart layout", () => {
 
   it("adds the unknown-language note to an older snapshot whose folded Unknown row has none", () => {
     const legacy = [{ name: "TypeScript", share: 0.7 }, { name: "Other/none", share: 0.3 }];
-    expect(UNKNOWN_LANGUAGE_NOTE).toBe("Unknown language: activity in repositories with no language data (some providers only report a language the owner set, and none was set).");
+    expect(UNKNOWN_LANGUAGE_NOTE).toBe("Unknown language: activity in repositories with no language data (the code host reported none and no source files were recognized).");
     expect(languageNotes(legacy, [])).toEqual([UNKNOWN_LANGUAGE_NOTE]);
     // A current snapshot already carries the note: never twice.
     expect(languageNotes([{ name: "Unknown language", share: 0.3, percent: 30, kind: "unknown" }], [UNKNOWN_LANGUAGE_NOTE])).toEqual([UNKNOWN_LANGUAGE_NOTE]);
