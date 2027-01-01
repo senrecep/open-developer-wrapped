@@ -6,7 +6,7 @@ import { deriveCoverageCells, MAX_COVERAGE_MONTHS, type CoverageRepository, type
 const NOW = '2026-12-05T12:00:00.000Z' as InstantUtc;
 
 function repo(o: Partial<CoverageRepository> = {}): CoverageRepository {
-  return { id: 'r1', connectionId: 'conn-a', canonicalRepositoryId: o.id ?? 'r1', fullName: 'octocat/app', accessState: 'accessible', pushedAt: null, ...o };
+  return { id: 'r1', connectionId: 'conn-a', fullName: 'octocat/app', accessState: 'accessible', pushedAt: null, ...o };
 }
 
 function checkpoint(o: Partial<CheckpointRecord> = {}): CheckpointRecord {
@@ -92,31 +92,6 @@ describe('deriveCoverageCells', () => {
     const inRange = list.filter((c) => c.month >= '2026-06');
     expect(statuses(inRange)).toEqual([row.status]);
     expect([...new Set(inRange.map((c) => c.reason))]).toEqual([row.reason]);
-  });
-
-  describe('a lost repository with a copy on another connection', () => {
-    const lost = repo({ canonicalRepositoryId: 'canon', accessState: 'lost' });
-    const copy = (id: string, o: Partial<CoverageRepository> = {}) => repo({ id, connectionId: 'conn-b', canonicalRepositoryId: 'canon', ...o });
-    const walk = (repositoryId: string, o: Partial<CheckpointRecord> = {}) => checkpoint({ id: `cp-${repositoryId}`, connectionId: 'conn-b', repositoryId, ...o });
-    const lostCells = (repositories: CoverageRepository[], checkpoints: CheckpointRecord[], openIssues: CoverageSources['openIssues'] = []) =>
-      cells({ repositories, checkpoints: [checkpoint(), ...checkpoints], openIssues }).filter((c) => c.repositoryId === 'r1');
-
-    it('follows the copy that is still read', () => {
-      expect(statuses(lostCells([lost, copy('r2')], [walk('r2')]))).toEqual(['synced']);
-      expect(statuses(lostCells([lost, copy('r2')], [walk('r2')], [{ repositoryId: 'r2', code: 'heuristic_stop' }]))).toEqual(['partial']);
-      expect(statuses(lostCells([lost, copy('r2')], [walk('r2', { status: 'failed' })]))).toEqual(['failed']);
-    });
-
-    it('prefers a synced copy over a failed one, in either order', () => {
-      const walks = [walk('r2'), walk('r3', { status: 'failed' })];
-      expect(statuses(lostCells([lost, copy('r2'), copy('r3')], walks))).toEqual(['synced']);
-      expect(statuses(lostCells([lost, copy('r3'), copy('r2')], walks))).toEqual(['synced']);
-    });
-
-    it('stays failed when the other copy is lost too or is another repository', () => {
-      expect(statuses(lostCells([lost, copy('r2', { accessState: 'lost' })], [walk('r2')]))).toEqual(['failed']);
-      expect(statuses(lostCells([lost, copy('r2', { canonicalRepositoryId: 'other' })], [walk('r2')]))).toEqual(['failed']);
-    });
   });
 
   it('starts at the checkpoint range start and marks a push month', () => {

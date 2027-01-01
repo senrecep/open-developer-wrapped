@@ -9,8 +9,6 @@ import { instantOrNull } from './to-domain.js';
 export interface CoverageRepository {
   id: string;
   connectionId: string;
-  /** Shared by the copies of one repository that several connections see. */
-  canonicalRepositoryId: string;
   fullName: string;
   accessState: string;
   /** Canonical repository `pushed_at`, when the provider reported one. */
@@ -99,8 +97,7 @@ function repositoryStatus(
  * that is earlier — through the current month. Months before the walk's range start were never asked for and are
  * 'not_synced' unless the repository failed. Deleted repositories have no cells. An open heuristic stop turns the
  * non-failed cells from the range start onward into 'partial' (reason 'heuristic_stop'); filtered mode (an open
- * 'filtered_mode' issue or a filtered checkpoint) adds caveat 'filtered_mode' to every cell of the repository. A lost
- * repository that another connection still reads is no gap: its cells follow that copy.
+ * 'filtered_mode' issue or a filtered checkpoint) adds caveat 'filtered_mode' to every cell of the repository.
  */
 export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
   const currentMonth = toLocalDate(src.now, src.timezone).slice(0, 7);
@@ -120,19 +117,11 @@ export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
     else if (i.code === FILTERED_MODE) filtered.add(i.repositoryId);
   }
 
-  const statusOf = (repo: CoverageRepository) => repositoryStatus(repo, checkpointByRepo.get(repo.id), jobByRepo.get(repo.id));
-  const readableCopy = new Map<string, CoverageRepository>();
-  for (const repo of src.repositories) {
-    if (repo.accessState !== 'accessible') continue;
-    if (!readableCopy.has(repo.canonicalRepositoryId) || statusOf(repo).status === 'synced') readableCopy.set(repo.canonicalRepositoryId, repo);
-  }
-
   const cells: CoverageCell[] = [];
   for (const repo of src.repositories) {
     if (repo.accessState !== 'accessible' && repo.accessState !== 'lost') continue;
-    const walked = repo.accessState === 'lost' ? (readableCopy.get(repo.canonicalRepositoryId) ?? repo) : repo;
-    const checkpoint = checkpointByRepo.get(walked.id);
-    const { status, reason } = statusOf(walked);
+    const checkpoint = checkpointByRepo.get(repo.id);
+    const { status, reason } = repositoryStatus(repo, checkpoint, jobByRepo.get(repo.id));
     const rangeMonth = monthOfInstant(checkpoint?.rangeStart, src.timezone) ?? defaultRangeStartMonth(currentMonth);
     const pushedMonth = monthOfInstant(repo.pushedAt, src.timezone);
     const rangeStart = Math.min(monthIndex(rangeMonth), current);
@@ -142,7 +131,7 @@ export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
       const beforeRange = i < rangeStart;
       let cellStatus: CoverageCell['status'] = beforeRange && (status === 'synced' || status === 'partial') ? 'not_synced' : status;
       // A walk stopped by the cost heuristic covered only part of its range: never complete, never 'failed'.
-      const partial = !beforeRange && cellStatus !== 'failed' && stopped.has(walked.id);
+      const partial = !beforeRange && cellStatus !== 'failed' && stopped.has(repo.id);
       if (partial) cellStatus = 'partial';
       const cellReason = partial ? HEURISTIC_STOP : cellStatus === 'failed' || cellStatus === 'partial' ? reason : undefined;
       cells.push({
@@ -152,7 +141,7 @@ export function deriveCoverageCells(src: CoverageSources): CoverageCell[] {
         month,
         status: cellStatus,
         ...(cellReason !== undefined ? { reason: cellReason } : {}),
-        ...(filtered.has(walked.id) ? { caveat: FILTERED_MODE } : {}),
+        ...(filtered.has(repo.id) ? { caveat: FILTERED_MODE } : {}),
         pushedInMonth: month === pushedMonth,
       });
     }

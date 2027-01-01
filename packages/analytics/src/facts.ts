@@ -15,8 +15,9 @@ import type {
 } from '@odw/domain';
 import { buildAliasIndex, buildCanonical, groupObservations, matchRef, priorityOf, type AliasIndex } from './canonical.js';
 import { localDateOrNull, localHour } from './calendar.js';
+import { readableCoverage } from './readable-coverage.js';
 import { buildSelection, type Selection } from './selection.js';
-import type { AnalyticsInput, AnalyticsParams, CanonicalBuild, RepoShaState } from './types.js';
+import type { AnalyticsInput, AnalyticsParams, CanonicalBuild, CoverageCell, RepoShaState } from './types.js';
 
 export type CommitStatus = 'in_scope' | 'orphaned' | 'out_of_scope' | 'excluded' | 'unselected';
 
@@ -68,6 +69,8 @@ export interface ReviewFact {
 export interface Facts {
   build: CanonicalBuild;
   selection: Selection;
+  /** Coverage cells with the lost repository copies resolved (see readableCoverage). */
+  coverage: CoverageCell[];
   aliases: AliasIndex;
   commits: CommitFact[];
   /** Authored, selected, non-excluded PRs (deduplicated per canonical PR). */
@@ -282,7 +285,7 @@ export function buildFacts(input: AnalyticsInput, params: AnalyticsParams): Fact
   for (const r of reviews) if (r.date !== null) bump(r.date, false, Math.max(1, r.review.multiplicity));
   for (const c of comments) bump(c.date, false);
 
-  return { build, selection, aliases, commits, prs, reviews, comments, authoredCanonical, days };
+  return { build, selection, coverage: readableCoverage(input, selection), aliases, commits, prs, reviews, comments, authoredCanonical, days };
 }
 
 /**

@@ -194,7 +194,7 @@ export function computeSignals(state: ComputeState, input: AnalyticsInput, param
     perProvider: providers,
     prMergedAtUnknownShare: merged.length + mergedUnknown === 0 ? 0 : mergedUnknown / (merged.length + mergedUnknown),
     biggestPr: biggestPr(state),
-    streakMayBeLonger: streakMayBeLonger(state, input),
+    streakMayBeLonger: streakMayBeLonger(state),
   };
 }
 
@@ -233,7 +233,7 @@ function newRepoSignals(state: ComputeState, input: AnalyticsInput, params: Anal
   const active = ranking.filter((l) => l.commits > 0 || l.prs > 0);
   const horizon = monthOf(addMonths(w.start, -12));
   const earliestSynced = new Map<string, string>();
-  for (const c of input.coverage) {
+  for (const c of facts.coverage) {
     if (c.status !== 'synced') continue;
     const cur = earliestSynced.get(c.repositoryId);
     if (cur === undefined || c.month < cur) earliestSynced.set(c.repositoryId, c.month);
@@ -292,8 +292,8 @@ function biggestPr(state: ComputeState): BiggestPr | null {
   return { repositoryFullName: facts.selection.fullNameOf(best.p.pr.repositoryId), number: best.p.pr.number, measure, value: best.v };
 }
 
-function streakMayBeLonger(state: ComputeState, input: AnalyticsInput): boolean {
-  const { result: r, counted, window: w } = state;
+function streakMayBeLonger(state: ComputeState): boolean {
+  const { result: r, facts, counted, window: w } = state;
   const s = r.activity.longestStreak;
   if (s.status !== 'available' || s.value.start === null || s.value.end === null) return false;
   if (s.value.start === w.start && s.value.previousPeriodDataAvailable.status !== 'available') return true;
@@ -301,5 +301,5 @@ function streakMayBeLonger(state: ComputeState, input: AnalyticsInput): boolean 
   const to = monthOf(addDays(s.value.end, 1));
   const repos = new Set<string>();
   for (const c of counted) for (const repo of c.scopedRepos) repos.add(repo);
-  return input.coverage.some((c) => c.status !== 'synced' && repos.has(c.repositoryId) && c.month >= from && c.month <= to);
+  return facts.coverage.some((c) => c.status !== 'synced' && repos.has(c.repositoryId) && c.month >= from && c.month <= to);
 }

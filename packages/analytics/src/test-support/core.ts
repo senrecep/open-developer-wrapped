@@ -118,6 +118,7 @@ export interface RepoOptions {
   fullName?: string;
   canonical?: string;
   isFork?: boolean;
+  accessState?: Repository['accessState'];
 }
 
 export interface CommitOptions {
@@ -230,7 +231,7 @@ export class FixtureBuilder {
       webUrl: `${BASE_URL}/octo-org/${id}`,
       isFork: available(o.isFork ?? false),
       isArchived: available(false),
-      accessState: 'accessible',
+      accessState: o.accessState ?? 'accessible',
       source: source(conn.providerId, conn.connectionId, `ext-${id}`),
     });
     return this;

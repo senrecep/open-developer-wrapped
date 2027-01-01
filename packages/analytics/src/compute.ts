@@ -114,12 +114,12 @@ function lastSync(connections: readonly ConnectionInfo[]): InstantUtc | null {
  * The streak may extend before the period start only if the month before the start was synced for every repository
  * active in the first 7 days of the period (§10.2, issue 52). A missing coverage cell counts as not synced.
  */
-function previousPeriodDataAvailable(input: AnalyticsInput, facts: Facts, w: Window): Availability<true> {
+function previousPeriodDataAvailable(facts: Facts, w: Window): Availability<true> {
   const firstWeekEnd = addDays(w.start, 7);
   const repos = new Set<string>();
   for (const c of countedIn(facts, w)) if (c.date < firstWeekEnd) for (const r of c.scopedRepos) repos.add(r);
   const month = monthOf(addDays(w.start, -1));
-  const synced = new Set(input.coverage.filter((c) => c.month === month && c.status === 'synced').map((c) => c.repositoryId));
+  const synced = new Set(facts.coverage.filter((c) => c.month === month && c.status === 'synced').map((c) => c.repositoryId));
   for (const r of repos) if (!synced.has(r)) return unavailable('previous_period_not_collected');
   return available(true);
 }
@@ -201,7 +201,7 @@ function activityMetrics(
   const allDays = [...facts.days].filter(([, v]) => basisCount(v) > 0).map(([d]) => d);
   const runs = runsOf(allDays);
   const longest: Availability<StreakResult> = gated(dayGate, () =>
-    available(longestStreak(runs, w.start, w.periodEnd, previousPeriodDataAvailable(input, facts, w))),
+    available(longestStreak(runs, w.start, w.periodEnd, previousPeriodDataAvailable(facts, w))),
   );
   const last = lastSync(facts.selection.connections);
   const current = gated(dayGate, () => {
@@ -466,7 +466,7 @@ function windowValues(facts: Facts, gate: Gate, w: Window, params: AnalyticsPara
 function yoy(input: AnalyticsInput, facts: Facts, gate: Gate, w: Window, params: AnalyticsParams, currentCoverage: CoverageMetrics): Availability<YoyResult> {
   return gated(gate.check('commits'), () => {
     const prev = previousWindow(params.period.kind, w);
-    const prevCoverage = computeCoverage(input, facts, prev, new Set());
+    const prevCoverage = computeCoverage(facts, prev, new Set());
     const cur = windowValues(facts, gate, w, params);
     const old = windowValues(facts, gate, prev, params);
     const curRatio = currentCoverage.ratio.status === 'available' ? currentCoverage.ratio.value : null;
@@ -525,7 +525,7 @@ export function computeWithFacts(input: AnalyticsInput, params: AnalyticsParams)
 
   const prev = previousWindow(params.period.kind, w);
   const previousTop5 = new Set(lineageRanking(facts, prev).slice(0, 5).map((l) => l.lineageId));
-  const coverage = computeCoverage(input, facts, w, previousTop5);
+  const coverage = computeCoverage(facts, w, previousTop5);
 
   const commits = commitMetrics(facts, gate, w, counted, params, coverage);
   const activity = activityMetrics(input, facts, gate, w, counted, params, todayTz);
